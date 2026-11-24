@@ -20,7 +20,7 @@ import {
   generateRestaurantSalesReportPdf,
 } from "@/lib/restaurantSalesReport";
 import { money } from "@/lib/payments";
-import type { Notice, Property, Reservation, Room } from "@/lib/types";
+import type { HousekeepingShiftReport, Notice, Property, Reservation, Room } from "@/lib/types";
 import type { Sale } from "@/lib/restaurant";
 
 function useReportData() {
@@ -33,6 +33,7 @@ function useReportData() {
     reservations: useStored<Reservation[]>(keys.reservations(c), []),
     notices: useStored<Notice[]>(keys.notices(c), []),
     sales: useStored<Sale[]>(keys.sales(c), []),
+    housekeepingReports: useStored<HousekeepingShiftReport[]>(keys.housekeepingReports(c), []),
   };
 }
 
@@ -51,6 +52,7 @@ export function ReportButton() {
           d.sales,
           undefined,
           printedBy,
+          d.housekeepingReports,
         ).save(`GILNET-Report-${new Date().toISOString().slice(0, 10)}.pdf`)
       }
     >

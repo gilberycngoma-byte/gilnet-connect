@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { visibleNoticesFor } from "@/components/gpm/notices";
+import { visibleNoticesFor } from "@/lib/notice-utils";
 import {
   getAppPreferences,
   getDefaultAppPreferences,
@@ -68,6 +68,16 @@ describe("check-in notice preferences", () => {
     }
   });
 
+  it("enables all floating shortcuts by default", () => {
+    const defaults = getDefaultAppPreferences("Admin");
+    expect(defaults).toMatchObject({
+      roomBubble: true,
+      restaurantBubble: true,
+      attendanceBubble: true,
+      bookingBubble: true,
+    });
+  });
+
   it("hides check-in notices unless a staff member opts in", () => {
     expect(visibleNoticesFor(notices, "Housekeeping", false).map((notice) => notice.id)).toEqual([
       "general",
@@ -86,19 +96,10 @@ describe("check-in notice preferences", () => {
     expect(countUnreadNotices(notices, "Housekeeping", true, "staff@example.com")).toBe(2);
   });
 
-  it("enables floating bubbles by default and stores each staff member's choice", () => {
-    expect(getDefaultAppPreferences("Admin")).toMatchObject({
-      floatingAttendanceBubble: true,
-      floatingMessagesBubble: true,
-      floatingNoticesBubble: true,
-    });
+  it("stores app preferences per staff member", () => {
+    updateAppPreferences("HOTEL1", "staff-1", { messageNotifications: false }, "Admin");
 
-    updateAppPreferences("HOTEL1", "staff-1", { floatingMessagesBubble: false }, "Admin");
-
-    expect(getAppPreferences("HOTEL1", "staff-1", "Admin")).toMatchObject({
-      floatingAttendanceBubble: true,
-      floatingMessagesBubble: false,
-      floatingNoticesBubble: true,
-    });
+    expect(getAppPreferences("HOTEL1", "staff-1", "Admin").messageNotifications).toBe(false);
+    expect(getAppPreferences("HOTEL1", "staff-2", "Admin").messageNotifications).toBe(true);
   });
 });

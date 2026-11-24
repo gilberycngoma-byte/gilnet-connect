@@ -57,6 +57,8 @@ describe("staff management form", () => {
           name: "Amina Banda",
           email: "staff@company.example",
           role: "Maintenance",
+          department: "Maintenance",
+          shift_pattern: "Morning",
         },
       });
       expect(within(form).getByRole("alert")).toHaveTextContent("Email service unavailable");

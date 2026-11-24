@@ -1,6 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderHook } from "@testing-library/react";
 import { read, remove, useStored, write } from "@/lib/db";
+import { migrateLocalData } from "@/lib/migrate";
+import { keys } from "@/lib/db";
+import type { GuestProfile, Reservation, Room } from "@/lib/types";
+import type { MenuItem } from "@/lib/restaurant";
 
 afterEach(() => {
   localStorage.clear();
@@ -8,6 +12,37 @@ afterEach(() => {
 });
 
 describe("offline store fallback", () => {
+  it("does not seed a new property with sample operational data", () => {
+    migrateLocalData("LUS001");
+
+    const rooms = read<Room[]>(keys.rooms("LUS001"), []);
+    const reservations = read<Reservation[]>(keys.reservations("LUS001"), []);
+    const guests = read<GuestProfile[]>(keys.guestProfiles("LUS001"), []);
+    const menu = read<MenuItem[]>(keys.menu("LUS001"), []);
+
+    expect(rooms).toEqual([]);
+    expect(reservations).toEqual([]);
+    expect(guests).toEqual([]);
+    expect(menu).toEqual([]);
+  });
+
+  it("removes known sample records without removing actual property records", () => {
+    write(keys.rooms("COP001"), [
+      { number: "4", type: "Standard", status: "Occupied", reservationId: "gilbert-demo-stay" },
+      { number: "5", type: "Deluxe", status: "Available" },
+    ]);
+    write(keys.reservations("COP001"), [
+      { id: "demo-reservation-1", guest_name: "Sample Guest" },
+      { id: "real-reservation", guest_name: "Actual Guest" },
+    ]);
+
+    migrateLocalData("COP001");
+
+    expect(read<Room[]>(keys.rooms("COP001"), []).map((room) => room.number)).toEqual(["5"]);
+    expect(read<Reservation[]>(keys.reservations("COP001"), []).map((row) => row.id)).toEqual([
+      "real-reservation",
+    ]);
+  });
   it("keeps local writes readable when browser storage is full", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     vi.spyOn(localStorage, "setItem").mockImplementation(() => {

@@ -13,11 +13,13 @@ import {
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AppShell } from "@/components/gpm/AppShell";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { supabase } from "@/integrations/supabase/client";
 import { can, useSession } from "@/lib/auth";
 import {
   fetchPropertySubscription,
   selectPropertySubscriptionPlan,
+  updatePropertyBillingContact,
   type PropertySubscriptionData,
 } from "@/lib/subscriptions";
 
@@ -31,6 +33,8 @@ export function PaymentPage() {
   const [selectedPlanId, setSelectedPlanId] = useState("");
   const [checkoutStep, setCheckoutStep] = useState(false);
   const [paymentMethod, setPaymentMethod] = useState("Card");
+  const [billingEmail, setBillingEmail] = useState("");
+  const [billingPhone, setBillingPhone] = useState("");
   const [showMoreMethods, setShowMoreMethods] = useState(false);
   const [error, setError] = useState("");
   const [statusMessage, setStatusMessage] = useState("");
@@ -50,6 +54,8 @@ export function PaymentPage() {
       const result = await fetchPropertySubscription(supabase);
       if (requestId !== loadRequest.current) return;
       setData(result);
+      setBillingEmail(result.property.billingEmail ?? "");
+      setBillingPhone(result.property.billingPhone ?? "");
       setSelectedPlanId(result.subscription?.plan_id ?? "");
     } catch (cause: unknown) {
       if (requestId === loadRequest.current) {
@@ -58,7 +64,7 @@ export function PaymentPage() {
     } finally {
       if (requestId === loadRequest.current) setLoading(false);
     }
-  }, [session?.property_code, session?.role]);
+  }, [session?.role]);
 
   useEffect(() => {
     void loadPlans();
@@ -82,6 +88,39 @@ export function PaymentPage() {
       );
     } catch (cause: unknown) {
       setError(cause instanceof Error ? cause.message : "Could not save this property plan.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const saveBillingContact = async () => {
+    const email = billingEmail.trim();
+    const phone = billingPhone.trim();
+    if (!email && !phone) {
+      setError("Enter a billing email address or phone number.");
+      return;
+    }
+
+    setSaving(true);
+    setError("");
+    setStatusMessage("");
+    try {
+      await updatePropertyBillingContact(supabase, email || null, phone || null);
+      setData((current) =>
+        current
+          ? {
+              ...current,
+              property: {
+                ...current.property,
+                billingEmail: email || null,
+                billingPhone: phone || null,
+              },
+            }
+          : current,
+      );
+      setStatusMessage("Subscription billing contact saved.");
+    } catch (cause: unknown) {
+      setError(cause instanceof Error ? cause.message : "Could not save the billing contact.");
     } finally {
       setSaving(false);
     }
@@ -137,6 +176,9 @@ export function PaymentPage() {
                     <p className="font-semibold">{data.property.name}</p>
                     {data.property.billingEmail && (
                       <p className="mt-1 text-muted-foreground">{data.property.billingEmail}</p>
+                    )}
+                    {data.property.billingPhone && (
+                      <p className="mt-1 text-muted-foreground">{data.property.billingPhone}</p>
                     )}
                   </div>
                 )}
@@ -270,9 +312,15 @@ export function PaymentPage() {
                 {data && (
                   <p className="mt-4 text-sm">
                     <span className="font-semibold">{data.property.name}</span>
-                    {session?.role === "Admin" && data.property.billingEmail && (
-                      <span className="text-muted-foreground"> · {data.property.billingEmail}</span>
-                    )}
+                    {session?.role === "Admin" &&
+                      (data.property.billingEmail || data.property.billingPhone) && (
+                        <span className="text-muted-foreground">
+                          {" · "}
+                          {[data.property.billingEmail, data.property.billingPhone]
+                            .filter(Boolean)
+                            .join(" · ")}
+                        </span>
+                      )}
                   </p>
                 )}
               </div>
@@ -293,6 +341,56 @@ export function PaymentPage() {
                   >
                     {statusMessage}
                   </p>
+                )}
+
+                {data && session?.role === "Admin" && (
+                  <section className="space-y-3 rounded-2xl border border-brand-border bg-background p-4">
+                    <div>
+                      <h3 className="font-semibold">Subscription billing contact</h3>
+                      <p className="mt-1 text-sm text-muted-foreground">
+                        Add an email address, phone number, or both for this property. You can add
+                        these details here if they were missed during setup.
+                      </p>
+                    </div>
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <div>
+                        <label htmlFor="subscription-billing-email" className="text-sm font-medium">
+                          Billing email
+                        </label>
+                        <Input
+                          id="subscription-billing-email"
+                          type="email"
+                          autoComplete="email"
+                          value={billingEmail}
+                          onChange={(event) => setBillingEmail(event.target.value)}
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="subscription-billing-phone" className="text-sm font-medium">
+                          Billing phone number
+                        </label>
+                        <Input
+                          id="subscription-billing-phone"
+                          type="tel"
+                          autoComplete="tel"
+                          value={billingPhone}
+                          onChange={(event) => setBillingPhone(event.target.value)}
+                        />
+                      </div>
+                    </div>
+                    <Button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => void saveBillingContact()}
+                    >
+                      {saving ? "Saving…" : "Save billing contact"}
+                    </Button>
+                    {!data.property.billingEmail && !data.property.billingPhone && (
+                      <p className="text-sm text-amber-700">
+                        Add at least one contact before selecting a subscription plan.
+                      </p>
+                    )}
+                  </section>
                 )}
 
                 {loading ? (
@@ -383,7 +481,11 @@ export function PaymentPage() {
                     <Button
                       type="button"
                       className="h-11 w-full rounded-xl"
-                      disabled={!selectedPlanId || saving}
+                      disabled={
+                        !selectedPlanId ||
+                        saving ||
+                        (!data.property.billingEmail && !data.property.billingPhone)
+                      }
                       onClick={() => {
                         setError("");
                         setStatusMessage("");

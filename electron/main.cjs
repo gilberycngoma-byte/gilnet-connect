@@ -1,4 +1,13 @@
-const { app, BrowserWindow, dialog, ipcMain, Menu, safeStorage, screen, shell } = require("electron");
+const {
+  app,
+  BrowserWindow,
+  dialog,
+  ipcMain,
+  Menu,
+  safeStorage,
+  screen,
+  shell,
+} = require("electron");
 const fsSync = require("node:fs");
 const fs = require("node:fs/promises");
 const path = require("path");
@@ -42,8 +51,9 @@ process.on("exit", (code) => logStartup(`Process exiting with code ${code}`));
 
 const { autoUpdater } = require("electron-updater");
 let mainWindow = null;
-let bubbleWindow = null;
 let serviceKeyWindow = null;
+let floatingBubbleWindow = null;
+let floatingBubbleDimTimer = null;
 let localAppServer = null;
 let closeRequested = false;
 let closeBackupReady = false;
@@ -59,6 +69,173 @@ autoUpdater.allowPrerelease = false;
 
 let appUrl = app.isPackaged ? "" : "http://localhost:5173";
 let appOrigin = appUrl ? new URL(appUrl).origin : "";
+const FLOATING_BUBBLE_ROUTES = new Set([
+  "/dashboard",
+  "/restaurant",
+  "/attendance",
+  "/reservations",
+]);
+const FLOATING_BUBBLE_INACTIVITY_MS = 10 * 60 * 1000;
+const DEFAULT_FLOATING_BUBBLES = {
+  roomBubble: true,
+  restaurantBubble: true,
+  attendanceBubble: true,
+  bookingBubble: true,
+};
+let floatingBubbleOptions = { ...DEFAULT_FLOATING_BUBBLES };
+let floatingBubbleSignedIn = false;
+
+function updateFloatingBubbleBounds() {
+  if (!floatingBubbleWindow || floatingBubbleWindow.isDestroyed()) return;
+  const enabledCount = Object.values(floatingBubbleOptions).filter(Boolean).length;
+  const height = enabledCount * 60 + 8;
+  const display =
+    mainWindow && !mainWindow.isDestroyed()
+      ? screen.getDisplayMatching(mainWindow.getBounds())
+      : screen.getPrimaryDisplay();
+  const area = display.workArea;
+  floatingBubbleWindow.setBounds({
+    x: area.x + area.width - 82,
+    y: area.y + Math.round((area.height - height) / 2),
+    width: 82,
+    height,
+  });
+}
+
+function sendFloatingBubbleState() {
+  if (!floatingBubbleWindow || floatingBubbleWindow.isDestroyed()) return;
+  floatingBubbleWindow.webContents.send("gilnet-bubble-state", {
+    bubbles: floatingBubbleOptions,
+    dimmed: false,
+  });
+  updateFloatingBubbleBounds();
+}
+
+function setFloatingBubbleDimmed(dimmed) {
+  if (floatingBubbleWindow && !floatingBubbleWindow.isDestroyed()) {
+    floatingBubbleWindow.webContents.send("gilnet-bubble-dim", dimmed);
+  }
+}
+
+function resetFloatingBubbleActivity() {
+  if (floatingBubbleDimTimer) clearTimeout(floatingBubbleDimTimer);
+  setFloatingBubbleDimmed(false);
+  if (floatingBubbleWindow && !floatingBubbleWindow.isDestroyed()) {
+    floatingBubbleDimTimer = setTimeout(
+      () => setFloatingBubbleDimmed(true),
+      FLOATING_BUBBLE_INACTIVITY_MS,
+    );
+  }
+}
+
+function closeFloatingBubbleWindow() {
+  if (floatingBubbleDimTimer) clearTimeout(floatingBubbleDimTimer);
+  floatingBubbleDimTimer = null;
+  if (floatingBubbleWindow && !floatingBubbleWindow.isDestroyed()) {
+    floatingBubbleWindow.close();
+  }
+}
+
+function createFloatingBubbleWindow() {
+  if (floatingBubbleWindow && !floatingBubbleWindow.isDestroyed()) return;
+  floatingBubbleWindow = new BrowserWindow({
+    width: 82,
+    height: 248,
+    frame: false,
+    transparent: true,
+    backgroundColor: "#00000000",
+    alwaysOnTop: true,
+    skipTaskbar: true,
+    resizable: false,
+    movable: false,
+    minimizable: false,
+    maximizable: false,
+    focusable: false,
+    hasShadow: false,
+    show: false,
+    webPreferences: {
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      preload: path.join(__dirname, "bubble-preload.cjs"),
+    },
+  });
+  floatingBubbleWindow.setAlwaysOnTop(true, "screen-saver");
+  floatingBubbleWindow.on("closed", () => {
+    floatingBubbleWindow = null;
+    if (floatingBubbleDimTimer) clearTimeout(floatingBubbleDimTimer);
+    floatingBubbleDimTimer = null;
+  });
+  void floatingBubbleWindow
+    .loadFile(path.join(__dirname, "bubbles.html"))
+    .then(() => {
+      if (!floatingBubbleWindow || floatingBubbleWindow.isDestroyed()) return;
+      sendFloatingBubbleState();
+      floatingBubbleWindow.showInactive();
+      resetFloatingBubbleActivity();
+    })
+    .catch((error) => logStartup("Could not load desktop floating shortcuts", error));
+}
+
+ipcMain.handle("gilnet-set-floating-bubbles", (event, state) => {
+  assertTrustedRenderer(event);
+  const keys = Object.keys(DEFAULT_FLOATING_BUBBLES);
+  if (
+    !state ||
+    typeof state.signedIn !== "boolean" ||
+    keys.some((key) => typeof state[key] !== "boolean")
+  ) {
+    throw new Error("The floating shortcut settings are invalid.");
+  }
+  floatingBubbleSignedIn = state.signedIn;
+  floatingBubbleOptions = Object.fromEntries(keys.map((key) => [key, state[key]]));
+  if (!floatingBubbleSignedIn || !Object.values(floatingBubbleOptions).some(Boolean)) {
+    closeFloatingBubbleWindow();
+    return;
+  }
+  createFloatingBubbleWindow();
+  sendFloatingBubbleState();
+  resetFloatingBubbleActivity();
+});
+
+ipcMain.on("gilnet-bubble-activity", (event) => {
+  if (
+    event.sender !== floatingBubbleWindow?.webContents ||
+    event.senderFrame !== event.sender.mainFrame
+  ) {
+    logStartup("Rejected activity from an untrusted floating shortcut renderer");
+    return;
+  }
+  resetFloatingBubbleActivity();
+});
+
+ipcMain.on("gilnet-bubble-navigate", (event, route) => {
+  if (
+    event.sender !== floatingBubbleWindow?.webContents ||
+    event.senderFrame !== event.sender.mainFrame
+  ) {
+    logStartup("Rejected navigation from an untrusted floating shortcut renderer");
+    return;
+  }
+  if (typeof route !== "string" || !FLOATING_BUBBLE_ROUTES.has(route)) {
+    logStartup("Rejected an unapproved floating shortcut destination");
+    return;
+  }
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    logStartup("Could not navigate from a floating shortcut because the app window is unavailable");
+    return;
+  }
+  resetFloatingBubbleActivity();
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+  mainWindow.webContents.send("gilnet-bubble-navigate", route);
+});
+
+ipcMain.on("gilnet-user-activity", (event) => {
+  assertTrustedRenderer(event);
+  resetFloatingBubbleActivity();
+});
 
 ipcMain.handle("gilnet-check-for-updates", async (event) => {
   assertTrustedRenderer(event);
@@ -118,64 +295,6 @@ ipcMain.handle("gilnet-auth-open-url", async (event, value) => {
   await shell.openExternal(value);
 });
 
-function createBubbleWindow() {
-  if (bubbleWindow && !bubbleWindow.isDestroyed()) return;
-  bubbleWindow = new BrowserWindow({
-    width: 64,
-    height: 180,
-    frame: false,
-    transparent: true,
-    alwaysOnTop: true,
-    skipTaskbar: true,
-    resizable: false,
-    movable: true,
-    hasShadow: false,
-    focusable: false,
-    webPreferences: {
-      contextIsolation: true,
-      nodeIntegration: false,
-      sandbox: true,
-      preload: path.join(__dirname, "bubble-preload.cjs"),
-    },
-  });
-  bubbleWindow.setIgnoreMouseEvents(false);
-  bubbleWindow.setMenu(null);
-  const bounds = bubbleWindow.getBounds();
-  bubbleWindow.setPosition(
-    Math.max(0, screen.getPrimaryDisplay().workAreaSize.width - bounds.width - 20),
-    Math.max(0, screen.getPrimaryDisplay().workAreaSize.height - 220),
-  );
-  void bubbleWindow.loadFile(path.join(__dirname, "bubbles.html")).catch((error) => {
-    logStartup("Could not load desktop quick-access bubbles", error);
-  });
-}
-
-function openMainRoute(route) {
-  if (!["/attendance", "/messages", "/notices"].includes(route)) return;
-  if (!mainWindow || mainWindow.isDestroyed()) return;
-  if (mainWindow.isMinimized()) mainWindow.restore();
-  mainWindow.show();
-  mainWindow.focus();
-  const target = new URL(appUrl);
-  target.pathname = route;
-  target.search = "";
-  void mainWindow.loadURL(target.toString());
-}
-
-ipcMain.on("gilnet-open-bubble-route", (event, route) => {
-  if (event.sender !== bubbleWindow?.webContents) return;
-  openMainRoute(route);
-});
-
-ipcMain.on("gilnet-set-bubbles", (event, value) => {
-  try {
-    assertTrustedRenderer(event);
-  } catch {
-    return;
-  }
-  if (!bubbleWindow || bubbleWindow.isDestroyed()) createBubbleWindow();
-  bubbleWindow?.webContents.send("gilnet-bubble-state", value);
-});
 ipcMain.handle("gilnet-auth-register-listener", (event) => {
   assertTrustedRenderer(event);
   authCallbackListenerReady = true;
@@ -552,8 +671,7 @@ if (!hasSingleInstanceLock) {
       main.on("close", (event) => {
         if (isQuitting) return;
         event.preventDefault();
-        main.hide();
-        if (!bubbleWindow || bubbleWindow.isDestroyed()) createBubbleWindow();
+        main.minimize();
       });
 
       const showOfflineFallback = () => {
@@ -638,6 +756,7 @@ if (!hasSingleInstanceLock) {
   app.on("before-quit", () => {
     logStartup("Electron app is quitting");
     isQuitting = true;
+    closeFloatingBubbleWindow();
     if (closeBackupTimeout) clearTimeout(closeBackupTimeout);
     if (localAppServer) {
       void localAppServer

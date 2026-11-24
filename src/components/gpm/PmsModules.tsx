@@ -1,0 +1,1728 @@
+import { useMemo, useState } from "react";
+import {
+  AlertTriangle,
+  CalendarDays,
+  CheckCircle2,
+  PackagePlus,
+  Plus,
+  Search,
+  ShieldAlert,
+  Users,
+} from "lucide-react";
+import { toast } from "sonner";
+import { AppShell } from "@/components/gpm/AppShell";
+import { MenuInventoryDialog } from "@/components/gpm/MenuInventoryDialog";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { can, useSession } from "@/lib/auth";
+import { keys, uid, useStored, write } from "@/lib/db";
+import { money } from "@/lib/payments";
+import {
+  BOOKING_SOURCES,
+  type BookingSource,
+  type GateLog,
+  type GuestProfile,
+  type MaintenanceRequest,
+  type Reservation,
+  type Room,
+} from "@/lib/types";
+import { settleOrder, type MenuItem, type Sale } from "@/lib/restaurant";
+import { addReservation, reservationOverlaps } from "@/lib/actions";
+import { usePropertyActivity } from "@/lib/activity";
+
+function todayIso() {
+  return new Date().toISOString().slice(0, 10);
+}
+
+export function CalendarModule() {
+  const session = useSession();
+  const code = session?.property_code ?? "";
+  const rooms = useStored<Room[]>(keys.rooms(code), []);
+  const reservations = useStored<Reservation[]>(keys.reservations(code), []);
+  const [rangeStart, setRangeStart] = useState(todayIso());
+  const [booking, setBooking] = useState<{ room: string; date: string } | null>(null);
+  const [guestName, setGuestName] = useState("");
+  const [checkIn, setCheckIn] = useState(todayIso());
+  const [checkOut, setCheckOut] = useState(
+    new Date(Date.now() + 86400000).toISOString().slice(0, 10),
+  );
+  const [guests, setGuests] = useState("1");
+  const [amount, setAmount] = useState("0");
+  const [bookingSource, setBookingSource] = useState<BookingSource>("Phone");
+  const days = useMemo(
+    () =>
+      Array.from({ length: 30 }, (_, index) => {
+        const date = new Date(`${rangeStart}T12:00:00`);
+        date.setDate(date.getDate() + index);
+        return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+      }),
+    [rangeStart],
+  );
+  const booked = (room: string, date: string) =>
+    reservations.find(
+      (reservation) =>
+        reservation.status !== "Cancelled" &&
+        reservation.status !== "No-Show" &&
+        (reservation.room_number ?? reservation.preferred_room) === room &&
+        reservation.check_in_date <= date &&
+        reservation.check_out_date > date,
+    );
+  const occupiedToday = days.filter((day) => rooms.some((room) => booked(room.number, day))).length;
+  const occupancyByDay = (day: string) => {
+    if (!rooms.length) return 0;
+    return Math.round(
+      (rooms.filter((room) => booked(room.number, day)).length / rooms.length) * 100,
+    );
+  };
+
+  const moveRange = (daysToMove: number) => {
+    const date = new Date(`${rangeStart}T12:00:00`);
+    date.setDate(date.getDate() + daysToMove);
+    setRangeStart(
+      `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`,
+    );
+  };
+
+  const openBooking = (room: string, date: string) => {
+    const nextDate = new Date(`${date}T12:00:00`);
+    nextDate.setDate(nextDate.getDate() + 1);
+    const nextIso = `${nextDate.getFullYear()}-${String(nextDate.getMonth() + 1).padStart(2, "0")}-${String(nextDate.getDate()).padStart(2, "0")}`;
+    if (reservationOverlaps(room, date, nextIso)) {
+      return;
+    }
+    setBooking({ room, date });
+    setCheckIn(date);
+    setCheckOut(nextIso);
+  };
+
+  const saveBooking = () => {
+    if (!booking) return;
+    try {
+      addReservation({
+        guest_name: guestName.trim(),
+        check_in_date: checkIn,
+        check_out_date: checkOut,
+        num_guests: Math.max(1, Number(guests) || 1),
+        total_amount: Math.max(0, Number(amount) || 0),
+        preferred_room: booking.room,
+        payment_plan: "Pay Later",
+        amount_paid: 0,
+        booking_source: bookingSource,
+      });
+      toast.success(`Booking saved for Room ${booking.room}`);
+      setBooking(null);
+      setGuestName("");
+      setGuests("1");
+      setAmount("0");
+      setBookingSource("Phone");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not save booking.");
+    }
+  };
+
+  return (
+    <AppShell title="Reservation Calendar" allow="frontdesk" hidePageHeading>
+      <div className="mb-6 flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <p className="text-xs font-semibold uppercase tracking-wide text-primary">30-day view</p>
+          <h1 className="mt-2 text-3xl font-semibold">Reservation Calendar</h1>
+        </div>
+        <div className="flex items-center gap-2">
+          <Button variant="outline" onClick={() => moveRange(-30)}>
+            Previous 30 days
+          </Button>
+          <Button variant="outline" onClick={() => setRangeStart(todayIso())}>
+            Today
+          </Button>
+          <Button variant="outline" onClick={() => moveRange(30)}>
+            Next 30 days
+          </Button>
+        </div>
+      </div>
+      <div className="mb-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <div className="rounded-xl border bg-card p-3">
+          <p className="text-xs text-muted-foreground">Rooms</p>
+          <p className="mt-1 text-2xl font-bold">{rooms.length}</p>
+        </div>
+        <div className="rounded-xl border bg-card p-3">
+          <p className="text-xs text-muted-foreground">Booked dates</p>
+          <p className="mt-1 text-2xl font-bold">{occupiedToday}</p>
+        </div>
+        <div className="rounded-xl border bg-card p-3 sm:col-span-2">
+          <p className="text-xs text-muted-foreground">Today&apos;s occupancy</p>
+          <p className="mt-1 text-2xl font-bold">{occupancyByDay(todayIso())}%</p>
+        </div>
+      </div>
+      <div className="overflow-auto rounded-2xl border bg-card">
+        <table className="min-w-[1180px] border-collapse text-xs">
+          <thead>
+            <tr>
+              <th className="sticky left-0 z-10 bg-card p-3 text-left">Room</th>
+              {days.map((day) => (
+                <th key={day} className="border-l p-2 text-center font-medium">
+                  {new Date(`${day}T12:00:00`).toLocaleDateString(undefined, {
+                    day: "numeric",
+                    month: "short",
+                  })}
+                  <span className="mt-1 block text-[10px] text-muted-foreground">
+                    {occupancyByDay(day)}% occupied
+                  </span>
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {rooms.map((room) => (
+              <tr key={room.number} className="border-t">
+                <th className="sticky left-0 z-10 bg-card p-3 text-left">Room {room.number}</th>
+                {days.map((day) => {
+                  const reservation = booked(room.number, day);
+                  return (
+                    <td
+                      key={day}
+                      onClick={() => {
+                        if (!reservation) openBooking(room.number, day);
+                      }}
+                      className={`h-12 min-w-10 cursor-pointer border-l p-1 text-center ${
+                        reservation
+                          ? reservation.status === "Confirmed Check-In"
+                            ? "bg-emerald-100 text-emerald-900"
+                            : "bg-sky-100 text-sky-900"
+                          : "bg-background hover:bg-brand-soft"
+                      }`}
+                      title={
+                        reservation
+                          ? `${reservation.guest_name} · ${reservation.status} · ${reservation.booking_source ?? "Not specified"}`
+                          : `Room ${room.number} available · Click to book`
+                      }
+                    >
+                      {reservation ? reservation.guest_name.slice(0, 8) : ""}
+                    </td>
+                  );
+                })}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <Dialog
+        open={!!booking}
+        onOpenChange={(open) => {
+          if (!open) setBooking(null);
+        }}
+      >
+        <DialogContent className="rounded-3xl">
+          <DialogHeader>
+            <DialogTitle>Book Room {booking?.room}</DialogTitle>
+          </DialogHeader>
+          <div className="space-y-3">
+            <div>
+              <Label htmlFor="calendar-guest">Guest name</Label>
+              <Input
+                id="calendar-guest"
+                className="mt-1"
+                value={guestName}
+                onChange={(event) => setGuestName(event.target.value)}
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <Label htmlFor="calendar-checkin">Check-in</Label>
+                <Input
+                  id="calendar-checkin"
+                  type="date"
+                  className="mt-1"
+                  value={checkIn}
+                  onChange={(event) => setCheckIn(event.target.value)}
+                />
+              </div>
+              <div>
+                <Label htmlFor="calendar-checkout">Check-out</Label>
+                <Input
+                  id="calendar-checkout"
+                  type="date"
+                  className="mt-1"
+                  min={checkIn}
+                  value={checkOut}
+                  onChange={(event) => setCheckOut(event.target.value)}
+                />
+              </div>
+              <div>
+                <Label htmlFor="calendar-guests">Guests</Label>
+                <Input
+                  id="calendar-guests"
+                  type="number"
+                  min={1}
+                  className="mt-1"
+                  value={guests}
+                  onChange={(event) => setGuests(event.target.value)}
+                />
+              </div>
+              <div>
+                <Label htmlFor="calendar-total">Total (K)</Label>
+                <Input
+                  id="calendar-total"
+                  type="number"
+                  min={0}
+                  className="mt-1"
+                  value={amount}
+                  onChange={(event) => setAmount(event.target.value)}
+                />
+              </div>
+              <div className="col-span-2">
+                <Label htmlFor="calendar-booking-source">Booking source</Label>
+                <Select
+                  value={bookingSource}
+                  onValueChange={(value) => {
+                    const source = BOOKING_SOURCES.find((item) => item === value);
+                    if (source) setBookingSource(source);
+                  }}
+                >
+                  <SelectTrigger id="calendar-booking-source" className="mt-1">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {BOOKING_SOURCES.map((source) => (
+                      <SelectItem key={source} value={source}>
+                        {source}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+            {booking && reservationOverlaps(booking.room, checkIn, checkOut) && (
+              <p
+                role="alert"
+                className="rounded-lg bg-red-50 p-3 text-sm font-semibold text-red-700"
+              >
+                Room {booking.room} already booked for these dates.
+              </p>
+            )}
+            <Button
+              className="w-full rounded-full"
+              disabled={
+                !guestName.trim() ||
+                checkOut <= checkIn ||
+                !!reservationOverlaps(booking?.room ?? "", checkIn, checkOut)
+              }
+              onClick={saveBooking}
+            >
+              Save reservation
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+    </AppShell>
+  );
+}
+
+export function GuestMemoryModule() {
+  const session = useSession();
+  const code = session?.property_code ?? "";
+  const guests = useStored<GuestProfile[]>(keys.guestProfiles(code), []);
+  const reservations = useStored<Reservation[]>(keys.reservations(code), []);
+  const [search, setSearch] = useState("");
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [note, setNote] = useState("");
+  const [documentUrl, setDocumentUrl] = useState("");
+  const shown = guests.filter((guest) =>
+    `${guest.full_name} ${guest.phone} ${guest.id_number ?? ""}`
+      .toLowerCase()
+      .includes(search.toLowerCase()),
+  );
+  const selected = shown.find((guest) => guest.id === selectedId) ?? shown[0];
+  const stays = selected
+    ? reservations.filter(
+        (reservation) => reservation.guest_name.toLowerCase() === selected.full_name.toLowerCase(),
+      )
+    : [];
+
+  const addNote = () => {
+    if (!selected || !note.trim()) return;
+    write(
+      keys.guestProfiles(code),
+      guests.map((guest) =>
+        guest.id === selected.id ? { ...guest, notes: [...guest.notes, note.trim()] } : guest,
+      ),
+    );
+    setNote("");
+    toast.success("Guest note saved");
+  };
+
+  const updateGuest = (patch: Partial<GuestProfile>) => {
+    if (!selected) return;
+    write(
+      keys.guestProfiles(code),
+      guests.map((guest) => (guest.id === selected.id ? { ...guest, ...patch } : guest)),
+    );
+  };
+
+  return (
+    <AppShell title="Guest Memory" allow="frontdesk" hidePageHeading>
+      <div className="mb-6">
+        <p className="text-xs font-semibold uppercase tracking-wide text-primary">
+          Permanent guest records
+        </p>
+        <h1 className="mt-2 text-3xl font-semibold">Guest Memory</h1>
+      </div>
+      <div className="grid gap-5 lg:grid-cols-[320px_minmax(0,1fr)]">
+        <section className="rounded-2xl border bg-card p-4">
+          <div className="relative">
+            <Search className="absolute left-3 top-3 h-4 w-4 text-muted-foreground" />
+            <Input
+              className="pl-9"
+              placeholder="Search name or phone"
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+            />
+          </div>
+          <div className="mt-4 space-y-2">
+            {shown.map((guest) => (
+              <button
+                key={guest.id}
+                type="button"
+                onClick={() => setSelectedId(guest.id)}
+                className={`w-full rounded-xl border p-3 text-left ${
+                  selected?.id === guest.id ? "border-primary bg-brand-soft" : "bg-background"
+                }`}
+              >
+                <span className="flex items-center gap-2 font-semibold">
+                  {guest.full_name}
+                  {guest.vip && (
+                    <span className="rounded bg-amber-100 px-2 py-0.5 text-xs text-amber-800">
+                      VIP
+                    </span>
+                  )}
+                  {guest.blacklist && (
+                    <span className="rounded bg-red-100 px-2 py-0.5 text-xs text-red-800">
+                      Blacklisted
+                    </span>
+                  )}
+                </span>
+                <span className="mt-1 block text-xs text-muted-foreground">
+                  {guest.phone} · {guest.total_stays} stays · {money(guest.total_spent)}
+                </span>
+              </button>
+            ))}
+          </div>
+        </section>
+        {selected ? (
+          <section className="rounded-2xl border bg-card p-5">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h2 className="text-2xl font-bold">{selected.full_name}</h2>
+                <p className="text-sm text-muted-foreground">
+                  {selected.phone} · {selected.address ?? "Address not recorded"}
+                </p>
+              </div>
+              {selected.blacklist && (
+                <span className="flex items-center gap-2 rounded-xl bg-red-50 px-3 py-2 text-sm font-semibold text-red-700">
+                  <AlertTriangle className="h-4 w-4" /> Manager approval required
+                </span>
+              )}
+            </div>
+            <div className="mt-4 flex flex-wrap gap-2">
+              <Button
+                size="sm"
+                variant={selected.vip ? "default" : "outline"}
+                onClick={() => updateGuest({ vip: !selected.vip })}
+              >
+                {selected.vip ? "VIP Guest" : "Mark as VIP"}
+              </Button>
+              <Button
+                size="sm"
+                variant={selected.blacklist ? "destructive" : "outline"}
+                onClick={() => updateGuest({ blacklist: !selected.blacklist })}
+              >
+                {selected.blacklist ? "Remove Blacklist" : "Blacklist Guest"}
+              </Button>
+            </div>
+            <div className="mt-5 grid gap-3 sm:grid-cols-3">
+              <div className="rounded-xl bg-brand-soft p-4">
+                <p className="text-xs text-muted-foreground">Total stays</p>
+                <p className="text-2xl font-bold">{selected.total_stays}</p>
+              </div>
+              <div className="rounded-xl bg-brand-soft p-4">
+                <p className="text-xs text-muted-foreground">Total spent</p>
+                <p className="text-2xl font-bold">{money(selected.total_spent)}</p>
+              </div>
+              <div className="rounded-xl bg-brand-soft p-4">
+                <p className="text-xs text-muted-foreground">Preferences</p>
+                <p className="mt-1 text-sm">{selected.preferences.join(", ") || "None"}</p>
+              </div>
+            </div>
+            <div className="mt-6">
+              <h3 className="font-semibold">Stay history</h3>
+              {!stays.length ? (
+                <p className="mt-2 text-sm text-muted-foreground">
+                  No stays recorded in this workspace.
+                </p>
+              ) : (
+                stays.map((stay) => (
+                  <div
+                    key={stay.id}
+                    className="mt-2 flex justify-between rounded-xl border p-3 text-sm"
+                  >
+                    <span>
+                      Room {stay.room_number ?? stay.preferred_room ?? "—"} · {stay.check_in_date} →{" "}
+                      {stay.check_out_date}
+                    </span>
+                    <span className="font-semibold">{stay.status}</span>
+                  </div>
+                ))
+              )}
+            </div>
+            <div className="mt-6">
+              <h3 className="font-semibold">Guest documents</h3>
+              {selected.document_url ? (
+                <a
+                  className="mt-2 block text-sm font-semibold text-primary underline"
+                  href={selected.document_url}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  Open NRC / Passport document
+                </a>
+              ) : (
+                <p className="mt-2 text-sm text-muted-foreground">
+                  No NRC or passport document recorded.
+                </p>
+              )}
+              <div className="mt-3 flex gap-2">
+                <Input
+                  aria-label="Guest document URL"
+                  placeholder="NRC or passport document URL"
+                  value={documentUrl}
+                  onChange={(event) => setDocumentUrl(event.target.value)}
+                />
+                <Button
+                  variant="outline"
+                  disabled={!documentUrl.trim()}
+                  onClick={() => {
+                    updateGuest({ document_url: documentUrl.trim() });
+                    setDocumentUrl("");
+                    toast.success("Guest document link saved");
+                  }}
+                >
+                  Save
+                </Button>
+              </div>
+            </div>
+            <div className="mt-6">
+              <h3 className="font-semibold">Permanent notes</h3>
+              <ul className="mt-2 space-y-2">
+                {selected.notes.map((item, index) => (
+                  <li key={index} className="rounded-lg bg-muted/50 p-3 text-sm">
+                    {item}
+                  </li>
+                ))}
+              </ul>
+              <div className="mt-3 flex gap-2">
+                <Textarea
+                  aria-label="Guest note"
+                  placeholder="Add a guest note"
+                  value={note}
+                  onChange={(event) => setNote(event.target.value)}
+                />
+                <Button onClick={addNote}>Add note</Button>
+              </div>
+            </div>
+          </section>
+        ) : (
+          <section className="grid min-h-64 place-items-center rounded-2xl border text-muted-foreground">
+            No guest selected
+          </section>
+        )}
+      </div>
+    </AppShell>
+  );
+}
+
+export function MaintenanceModule() {
+  const session = useSession();
+  const code = session?.property_code ?? "";
+  const maintenance = useStored<MaintenanceRequest[]>(keys.maintenanceRequests(code), []);
+  const rooms = useStored<Room[]>(keys.rooms(code), []);
+  const schedules = useStored<
+    Array<{
+      id: string;
+      room_number: string;
+      area: MaintenanceRequest["area"];
+      due_date: string;
+      task: string;
+    }>
+  >(keys.preventiveMaintenance(code), []);
+  const [room, setRoom] = useState("");
+  const [area, setArea] = useState<MaintenanceRequest["area"]>("AC");
+  const [issue, setIssue] = useState("");
+  const [priority, setPriority] = useState<MaintenanceRequest["priority"]>("Medium");
+  const [costs, setCosts] = useState<Record<string, string>>({});
+  const [scheduleRoom, setScheduleRoom] = useState("");
+  const [scheduleArea, setScheduleArea] = useState<MaintenanceRequest["area"]>("AC");
+  const [scheduleDue, setScheduleDue] = useState(todayIso());
+  const [scheduleTask, setScheduleTask] = useState("");
+
+  const report = () => {
+    if (!room.trim() || !issue.trim()) return;
+    const request: MaintenanceRequest = {
+      id: uid(),
+      property_code: code,
+      room_number: room.trim(),
+      area,
+      issue: issue.trim(),
+      reported_by: session?.user_name ?? "Staff",
+      priority,
+      status: "Reported",
+      created_at: new Date().toISOString(),
+    };
+    write(keys.maintenanceRequests(code), [request, ...maintenance]);
+    if (priority === "Urgent") {
+      write(
+        keys.rooms(code),
+        rooms.map((item) =>
+          item.number === room.trim() ? { ...item, status: "Out of Order" } : item,
+        ),
+      );
+    }
+    setRoom("");
+    setIssue("");
+    toast.success(
+      priority === "Urgent"
+        ? "Urgent issue reported · Room blocked"
+        : "Maintenance request reported",
+    );
+  };
+
+  const updateStatus = (id: string, status: MaintenanceRequest["status"]) => {
+    const request = maintenance.find((item) => item.id === id);
+    const cost = request ? Number(costs[id] ?? request.cost ?? 0) : 0;
+    write(
+      keys.maintenanceRequests(code),
+      maintenance.map((item) =>
+        item.id === id
+          ? {
+              ...item,
+              status,
+              cost,
+              cost_approved: status === "Fixed" ? item.cost_approved : false,
+              fixed_date: status === "Fixed" ? todayIso() : item.fixed_date,
+            }
+          : item,
+      ),
+    );
+  };
+
+  const approveCost = (id: string) => {
+    if (!["Admin", "Manager", "Supervisor"].includes(session?.role ?? "")) return;
+    write(
+      keys.maintenanceRequests(code),
+      maintenance.map((item) => (item.id === id ? { ...item, cost_approved: true } : item)),
+    );
+    toast.success("Maintenance cost approved");
+  };
+
+  const addSchedule = () => {
+    if (!scheduleRoom.trim() || !scheduleTask.trim()) return;
+    write(keys.preventiveMaintenance(code), [
+      {
+        id: uid(),
+        room_number: scheduleRoom.trim(),
+        area: scheduleArea,
+        due_date: scheduleDue,
+        task: scheduleTask.trim(),
+      },
+      ...schedules,
+    ]);
+    setScheduleRoom("");
+    setScheduleTask("");
+    toast.success("Preventive maintenance scheduled");
+  };
+
+  return (
+    <AppShell title="Maintenance" allow="rooms" hidePageHeading>
+      <div className="mb-6">
+        <p className="text-xs font-semibold uppercase tracking-wide text-primary">
+          Room faults and preventive work
+        </p>
+        <h1 className="mt-2 text-3xl font-semibold">Maintenance Board</h1>
+      </div>
+      <section className="grid gap-3 rounded-2xl border bg-card p-5 md:grid-cols-[120px_160px_minmax(200px,1fr)_150px_auto]">
+        <div>
+          <Label htmlFor="maint-room">Room</Label>
+          <Input
+            id="maint-room"
+            className="mt-1"
+            value={room}
+            onChange={(event) => setRoom(event.target.value)}
+          />
+        </div>
+        <div>
+          <Label htmlFor="maint-area">Area</Label>
+          <select
+            id="maint-area"
+            className="mt-1 h-9 w-full rounded-md border bg-background px-3 text-sm"
+            value={area}
+            onChange={(event) => setArea(event.target.value as MaintenanceRequest["area"])}
+          >
+            {["Room", "Bathroom", "TV", "AC", "Plumbing", "Electrical", "WiFi"].map((item) => (
+              <option key={item}>{item}</option>
+            ))}
+          </select>
+        </div>
+        <div>
+          <Label htmlFor="maint-issue">Issue</Label>
+          <Input
+            id="maint-issue"
+            className="mt-1"
+            value={issue}
+            onChange={(event) => setIssue(event.target.value)}
+          />
+        </div>
+        <div>
+          <Label htmlFor="maint-priority">Priority</Label>
+          <select
+            id="maint-priority"
+            className="mt-1 h-9 w-full rounded-md border bg-background px-3 text-sm"
+            value={priority}
+            onChange={(event) => setPriority(event.target.value as MaintenanceRequest["priority"])}
+          >
+            {["Low", "Medium", "High", "Urgent"].map((item) => (
+              <option key={item}>{item}</option>
+            ))}
+          </select>
+        </div>
+        <div className="flex items-end">
+          <Button className="w-full" onClick={report}>
+            <Plus className="h-4 w-4" /> Report
+          </Button>
+        </div>
+      </section>
+      <section className="mt-5 rounded-2xl border bg-card p-5">
+        <h2 className="font-bold">Preventive maintenance schedule</h2>
+        <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-[120px_150px_150px_minmax(180px,1fr)_auto]">
+          <div>
+            <Label htmlFor="schedule-room">Room</Label>
+            <Input
+              id="schedule-room"
+              className="mt-1"
+              value={scheduleRoom}
+              onChange={(event) => setScheduleRoom(event.target.value)}
+            />
+          </div>
+          <div>
+            <Label htmlFor="schedule-area">Area</Label>
+            <select
+              id="schedule-area"
+              className="mt-1 h-9 w-full rounded-md border bg-background px-3 text-sm"
+              value={scheduleArea}
+              onChange={(event) =>
+                setScheduleArea(event.target.value as MaintenanceRequest["area"])
+              }
+            >
+              {["Room", "Bathroom", "TV", "AC", "Plumbing", "Electrical", "WiFi"].map((item) => (
+                <option key={item}>{item}</option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <Label htmlFor="schedule-due">Due date</Label>
+            <Input
+              id="schedule-due"
+              type="date"
+              className="mt-1"
+              value={scheduleDue}
+              onChange={(event) => setScheduleDue(event.target.value)}
+            />
+          </div>
+          <div>
+            <Label htmlFor="schedule-task">Task</Label>
+            <Input
+              id="schedule-task"
+              className="mt-1"
+              placeholder="e.g. AC Service"
+              value={scheduleTask}
+              onChange={(event) => setScheduleTask(event.target.value)}
+            />
+          </div>
+          <div className="flex items-end">
+            <Button onClick={addSchedule}>Schedule</Button>
+          </div>
+        </div>
+        <div className="mt-4 grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
+          {schedules.map((schedule) => (
+            <article
+              key={schedule.id}
+              className={`rounded-xl border p-3 text-sm ${schedule.due_date <= todayIso() ? "border-red-300 bg-red-50" : "bg-brand-soft"}`}
+            >
+              <p className="font-semibold">
+                Room {schedule.room_number} · {schedule.area}
+              </p>
+              <p className="mt-1">{schedule.task}</p>
+              <p
+                className={`mt-2 text-xs ${schedule.due_date <= todayIso() ? "font-semibold text-red-700" : "text-muted-foreground"}`}
+              >
+                Due {schedule.due_date}
+                {schedule.due_date <= todayIso() ? " · Overdue" : ""}
+              </p>
+            </article>
+          ))}
+          {!schedules.length && (
+            <p className="text-sm text-muted-foreground">No preventive maintenance scheduled.</p>
+          )}
+        </div>
+      </section>
+      <div className="mt-6 grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+        {!maintenance.length && (
+          <p className="col-span-full rounded-2xl border p-10 text-center text-muted-foreground">
+            No maintenance requests.
+          </p>
+        )}
+        {maintenance.map((item) => (
+          <article key={item.id} className="rounded-2xl border bg-card p-5 shadow-sm">
+            <div className="flex items-start justify-between">
+              <div>
+                <p className="text-xs text-muted-foreground">
+                  Room {item.room_number} · {item.area}
+                </p>
+                <h2 className="mt-1 font-semibold">{item.issue}</h2>
+              </div>
+              <ShieldAlert
+                className={item.priority === "Urgent" ? "text-red-600" : "text-amber-600"}
+              />
+            </div>
+            <p className="mt-3 text-sm">
+              Status: <span className="font-semibold">{item.status}</span>
+            </p>
+            {item.status === "Fixed" && (
+              <p className="mt-2 text-xs">
+                Cost: <b>{money(item.cost ?? 0)}</b> ·{" "}
+                {item.cost_approved ? "Approved" : "Approval required"}
+              </p>
+            )}
+            {item.status !== "Fixed" && (
+              <div className="mt-3">
+                <Label htmlFor={`maint-cost-${item.id}`}>Repair cost (K)</Label>
+                <Input
+                  id={`maint-cost-${item.id}`}
+                  type="number"
+                  min={0}
+                  className="mt-1"
+                  value={costs[item.id] ?? String(item.cost ?? "")}
+                  onChange={(event) =>
+                    setCosts((current) => ({ ...current, [item.id]: event.target.value }))
+                  }
+                />
+              </div>
+            )}
+            <div className="mt-4 flex flex-wrap gap-2">
+              {item.status === "Reported" && (
+                <Button size="sm" onClick={() => updateStatus(item.id, "In Progress")}>
+                  Start
+                </Button>
+              )}
+              {item.status === "In Progress" && (
+                <Button size="sm" onClick={() => updateStatus(item.id, "Waiting Parts")}>
+                  Waiting parts
+                </Button>
+              )}
+              {item.status !== "Fixed" && (
+                <Button size="sm" variant="outline" onClick={() => updateStatus(item.id, "Fixed")}>
+                  <CheckCircle2 className="h-4 w-4" /> Fixed
+                </Button>
+              )}
+              {item.status === "Fixed" &&
+                !item.cost_approved &&
+                ["Admin", "Manager", "Supervisor"].includes(session?.role ?? "") && (
+                  <Button size="sm" onClick={() => approveCost(item.id)}>
+                    Approve cost
+                  </Button>
+                )}
+            </div>
+          </article>
+        ))}
+      </div>
+    </AppShell>
+  );
+}
+
+export function BarModule() {
+  const session = useSession();
+  const code = session?.property_code ?? "";
+  const menu = useStored<MenuItem[]>(keys.menu(code), []);
+  const rooms = useStored<Room[]>(keys.rooms(code), []);
+  const barItems = menu.filter((item) => item.category === "Bar" || item.category === "Soft Drink");
+  const occupied = rooms.filter((room) => room.status === "Occupied");
+  const [room, setRoom] = useState("");
+  const [inventoryOpen, setInventoryOpen] = useState(false);
+
+  const sell = (item: MenuItem) => {
+    try {
+      settleOrder(
+        [{ name: item.name, menu_item_id: item.id, price: item.price, quantity: 1 }],
+        room ? "Room Charge" : "Cash",
+        room,
+        { service: "Bar" },
+      );
+      toast.success(`${item.name} sold`);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not record the bar sale.");
+    }
+  };
+
+  return (
+    <AppShell title="Bar POS" allow="restaurant" hidePageHeading>
+      <div className="mb-6 flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <p className="text-xs font-semibold uppercase tracking-wide text-primary">
+            Fast bar service
+          </p>
+          <h1 className="mt-2 text-3xl font-semibold">Bar POS</h1>
+        </div>
+        {can(session?.role, "menu_manage") && (
+          <Button type="button" variant="outline" onClick={() => setInventoryOpen(true)}>
+            <PackagePlus /> Manage bar items / stock
+          </Button>
+        )}
+        <label className="text-sm">
+          Room charge
+          <select
+            className="mt-1 block min-w-48 rounded-md border bg-card px-3 py-2"
+            value={room}
+            onChange={(event) => setRoom(event.target.value)}
+          >
+            <option value="">Cash / walk-in</option>
+            {occupied.map((entry) => (
+              <option key={entry.number} value={entry.number}>
+                Room {entry.number} · {entry.guestName}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+        {barItems.map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            disabled={item.stock === 0}
+            onClick={() => sell(item)}
+            className="rounded-2xl border bg-card p-5 text-left shadow-sm transition hover:border-primary disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            <span className="block font-semibold">{item.name}</span>
+            <span className="mt-2 block text-2xl font-bold text-primary">{money(item.price)}</span>
+            <span
+              className={`mt-2 block text-xs ${(item.stock ?? 0) <= 5 ? "font-semibold text-red-600" : "text-muted-foreground"}`}
+            >
+              Stock: {item.stock ?? "—"}
+            </span>
+          </button>
+        ))}
+      </div>
+      <MenuInventoryDialog
+        open={inventoryOpen}
+        onOpenChange={setInventoryOpen}
+        menu={menu}
+        categories={["Bar", "Soft Drink"]}
+      />
+    </AppShell>
+  );
+}
+
+export function SecurityModule() {
+  const session = useSession();
+  const code = session?.property_code ?? "";
+  const gateLogs = useStored<GateLog[]>(keys.gateLogs(code), []);
+  const patrolLogs = useStored<import("@/lib/types").PatrolLog[]>(keys.patrolLogs(code), []);
+  const incidentLogs = useStored<import("@/lib/types").IncidentReport[]>(keys.incidents(code), []);
+  const keyRecords = useStored<import("@/lib/types").KeyRecord[]>(keys.keys(code), []);
+  const [name, setName] = useState("");
+  const [phone, setPhone] = useState("");
+  const [idNumber, setIdNumber] = useState("");
+  const [vehiclePlate, setVehiclePlate] = useState("");
+  const [room, setRoom] = useState("");
+  const [purpose, setPurpose] = useState("");
+  const [patrolArea, setPatrolArea] = useState<"Parking" | "Corridor" | "Pool">("Parking");
+  const [patrolNote, setPatrolNote] = useState("");
+  const [incidentRoom, setIncidentRoom] = useState("");
+  const [incidentType, setIncidentType] = useState<
+    "Theft" | "Noise" | "Damage" | "Fight" | "Suspicious Activity"
+  >("Suspicious Activity");
+  const [incidentDescription, setIncidentDescription] = useState("");
+  const [incidentAction, setIncidentAction] = useState("");
+  const [incidentPhoto, setIncidentPhoto] = useState<string | null>(null);
+  const [keyRoom, setKeyRoom] = useState("");
+  const [keyNumber, setKeyNumber] = useState("");
+
+  const createLog = () => {
+    if (!name.trim() || !room.trim()) {
+      toast.error("Enter the visitor name and visiting room.");
+      return;
+    }
+    const log: GateLog = {
+      id: uid(),
+      property_code: code,
+      visitor_name: name.trim(),
+      phone: phone.trim(),
+      id_number: idNumber.trim() || null,
+      vehicle_plate: vehiclePlate.trim() || null,
+      visiting_room: room.trim(),
+      purpose: purpose.trim() || "Visit",
+      check_in_time: new Date().toISOString(),
+      security_officer: session?.user_name ?? "Security",
+    };
+    write(keys.gateLogs(code), [log, ...gateLogs]);
+    setName("");
+    setPhone("");
+    setIdNumber("");
+    setVehiclePlate("");
+    setRoom("");
+    setPurpose("");
+    toast.success("Visitor added to gate log");
+  };
+
+  const checkout = (id: string) => {
+    write(
+      keys.gateLogs(code),
+      gateLogs.map((log) =>
+        log.id === id ? { ...log, check_out_time: new Date().toISOString() } : log,
+      ),
+    );
+  };
+
+  const recordPatrol = () => {
+    write(keys.patrolLogs(code), [
+      {
+        id: uid(),
+        property_code: code,
+        officer: session?.user_name ?? "Security",
+        area: patrolArea,
+        time: new Date().toISOString(),
+        note: patrolNote.trim() || "Patrol completed",
+      },
+      ...patrolLogs,
+    ]);
+    setPatrolNote("");
+    toast.success("Night patrol recorded");
+  };
+
+  const reportIncident = () => {
+    if (!incidentDescription.trim()) {
+      toast.error("Describe the incident before saving the report.");
+      return;
+    }
+    write(keys.incidents(code), [
+      {
+        id: uid(),
+        property_code: code,
+        date: new Date().toISOString(),
+        room: incidentRoom.trim() || null,
+        type: incidentType,
+        reported_by: session?.user_name ?? "Security",
+        description: incidentDescription.trim(),
+        action_taken: incidentAction.trim(),
+        ...(incidentPhoto ? { photo_url: incidentPhoto } : {}),
+      },
+      ...incidentLogs,
+    ]);
+    setIncidentRoom("");
+    setIncidentDescription("");
+    setIncidentAction("");
+    setIncidentPhoto(null);
+    toast.success("Incident report recorded");
+  };
+
+  const recordKey = () => {
+    if (!keyRoom.trim() || !keyNumber.trim()) return;
+    write(keys.keys(code), [
+      {
+        id: uid(),
+        property_code: code,
+        room_number: keyRoom.trim(),
+        key_number: keyNumber.trim(),
+        status: "At Reception",
+        updated_at: new Date().toISOString(),
+        updated_by: session?.user_name ?? "Security",
+      },
+      ...keyRecords,
+    ]);
+    setKeyRoom("");
+    setKeyNumber("");
+    toast.success("Key recorded");
+  };
+
+  return (
+    <AppShell title="Gate Security" allow="rooms" hidePageHeading>
+      <div className="mb-6">
+        <p className="text-xs font-semibold uppercase tracking-wide text-primary">
+          Visitor control
+        </p>
+        <h1 className="mt-2 text-3xl font-semibold">Gate Log</h1>
+      </div>
+      <section className="grid gap-3 rounded-2xl border bg-card p-5 md:grid-cols-4">
+        <div>
+          <Label htmlFor="visitor-name">Visitor name</Label>
+          <Input
+            id="visitor-name"
+            className="mt-1"
+            value={name}
+            onChange={(event) => setName(event.target.value)}
+          />
+        </div>
+        <div>
+          <Label htmlFor="visitor-phone">Phone</Label>
+          <Input
+            id="visitor-phone"
+            className="mt-1"
+            value={phone}
+            onChange={(event) => setPhone(event.target.value)}
+          />
+        </div>
+        <div>
+          <Label htmlFor="visitor-id-number">ID number</Label>
+          <Input
+            id="visitor-id-number"
+            className="mt-1"
+            value={idNumber}
+            onChange={(event) => setIdNumber(event.target.value)}
+          />
+        </div>
+        <div>
+          <Label htmlFor="visitor-vehicle-plate">Vehicle plate</Label>
+          <Input
+            id="visitor-vehicle-plate"
+            className="mt-1"
+            value={vehiclePlate}
+            onChange={(event) => setVehiclePlate(event.target.value)}
+          />
+        </div>
+        <div>
+          <Label htmlFor="visitor-room">Visiting room</Label>
+          <Input
+            id="visitor-room"
+            className="mt-1"
+            value={room}
+            onChange={(event) => setRoom(event.target.value)}
+          />
+        </div>
+        <div>
+          <Label htmlFor="visitor-purpose">Purpose</Label>
+          <Input
+            id="visitor-purpose"
+            className="mt-1"
+            value={purpose}
+            onChange={(event) => setPurpose(event.target.value)}
+          />
+        </div>
+        <div className="flex items-end">
+          <Button className="w-full" onClick={createLog}>
+            <Plus className="h-4 w-4" /> Log visitor
+          </Button>
+        </div>
+      </section>
+      <div className="mt-6 overflow-x-auto rounded-2xl border bg-card">
+        <table className="w-full min-w-[1000px] text-left text-sm">
+          <thead className="border-b text-muted-foreground">
+            <tr>
+              {[
+                "Visitor",
+                "Vehicle plate",
+                "Room",
+                "Purpose",
+                "Check-in",
+                "Officer",
+                "Status",
+                "",
+              ].map((heading) => (
+                <th key={heading} className="p-3">
+                  {heading}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {gateLogs.map((log) => (
+              <tr key={log.id} className="border-b">
+                <td className="p-3 font-medium">
+                  {log.visitor_name}
+                  <span className="block text-xs text-muted-foreground">
+                    {log.phone}
+                    {log.id_number ? ` · ID ${log.id_number}` : ""}
+                  </span>
+                </td>
+                <td className="p-3">{log.vehicle_plate ?? "—"}</td>
+                <td className="p-3">{log.visiting_room}</td>
+                <td className="p-3">{log.purpose}</td>
+                <td className="p-3">{new Date(log.check_in_time).toLocaleTimeString()}</td>
+                <td className="p-3">{log.security_officer}</td>
+                <td className="p-3">{log.check_out_time ? "Checked out" : "On property"}</td>
+                <td className="p-3">
+                  {!log.check_out_time && (
+                    <Button size="sm" variant="outline" onClick={() => checkout(log.id)}>
+                      Check-out
+                    </Button>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <div className="mt-6 grid gap-5 lg:grid-cols-2">
+        <section className="rounded-2xl border bg-card p-5">
+          <h2 className="font-bold">Night patrol</h2>
+          <div className="mt-3 grid gap-3 sm:grid-cols-2">
+            <div>
+              <Label htmlFor="patrol-area">Area</Label>
+              <select
+                id="patrol-area"
+                className="mt-1 h-9 w-full rounded-md border bg-background px-3 text-sm"
+                value={patrolArea}
+                onChange={(event) =>
+                  setPatrolArea(event.target.value as "Parking" | "Corridor" | "Pool")
+                }
+              >
+                {["Parking", "Corridor", "Pool"].map((area) => (
+                  <option key={area}>{area}</option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <Label htmlFor="patrol-note">Note</Label>
+              <Input
+                id="patrol-note"
+                className="mt-1"
+                value={patrolNote}
+                onChange={(event) => setPatrolNote(event.target.value)}
+              />
+            </div>
+          </div>
+          <Button className="mt-3" onClick={recordPatrol}>
+            Patrol Done
+          </Button>
+          <div className="mt-4 space-y-2">
+            {patrolLogs.slice(0, 8).map((patrol) => (
+              <article key={patrol.id} className="rounded-xl border p-3 text-sm">
+                <p className="font-semibold">
+                  {patrol.area} · {new Date(patrol.time).toLocaleString()}
+                </p>
+                <p className="mt-1 text-xs text-muted-foreground">
+                  {patrol.officer}: {patrol.note}
+                </p>
+              </article>
+            ))}
+          </div>
+        </section>
+        <section className="rounded-2xl border bg-card p-5">
+          <h2 className="font-bold">Key management</h2>
+          <div className="mt-3 grid gap-3 sm:grid-cols-3">
+            <div>
+              <Label htmlFor="key-room">Room</Label>
+              <Input
+                id="key-room"
+                className="mt-1"
+                value={keyRoom}
+                onChange={(event) => setKeyRoom(event.target.value)}
+              />
+            </div>
+            <div>
+              <Label htmlFor="key-number">Key number</Label>
+              <Input
+                id="key-number"
+                className="mt-1"
+                value={keyNumber}
+                onChange={(event) => setKeyNumber(event.target.value)}
+              />
+            </div>
+            <div className="flex items-end">
+              <Button onClick={recordKey}>Record Key</Button>
+            </div>
+          </div>
+          <div className="mt-4 space-y-2">
+            {keyRecords.map((key) => (
+              <article
+                key={key.id}
+                className="flex items-center justify-between rounded-xl border p-3 text-sm"
+              >
+                <span>
+                  <b>Room {key.room_number}</b> · Key {key.key_number}
+                </span>
+                <select
+                  aria-label={`Key ${key.key_number} status`}
+                  className="rounded-md border bg-background px-2 py-1 text-xs"
+                  value={key.status}
+                  onChange={(event) =>
+                    write(
+                      keys.keys(code),
+                      keyRecords.map((entry) =>
+                        entry.id === key.id
+                          ? {
+                              ...entry,
+                              status: event.target.value as import("@/lib/types").KeyRecordStatus,
+                              updated_at: new Date().toISOString(),
+                              updated_by: session?.user_name ?? "Security",
+                            }
+                          : entry,
+                      ),
+                    )
+                  }
+                >
+                  {["At Reception", "With Guest", "With Cleaner", "Lost"].map((status) => (
+                    <option key={status}>{status}</option>
+                  ))}
+                </select>
+              </article>
+            ))}
+          </div>
+        </section>
+      </div>
+      <section className="mt-6 rounded-2xl border bg-card p-5">
+        <h2 className="font-bold">Incident reports</h2>
+        <div className="mt-3 grid gap-3 sm:grid-cols-2">
+          <div>
+            <Label htmlFor="incident-room">Room (optional)</Label>
+            <Input
+              id="incident-room"
+              className="mt-1"
+              value={incidentRoom}
+              onChange={(event) => setIncidentRoom(event.target.value)}
+            />
+          </div>
+          <div>
+            <Label htmlFor="incident-type">Type</Label>
+            <select
+              id="incident-type"
+              className="mt-1 h-9 w-full rounded-md border bg-background px-3 text-sm"
+              value={incidentType}
+              onChange={(event) =>
+                setIncidentType(
+                  event.target.value as
+                    "Theft" | "Noise" | "Damage" | "Fight" | "Suspicious Activity",
+                )
+              }
+            >
+              {["Suspicious Activity", "Theft", "Noise", "Damage", "Fight"].map((type) => (
+                <option key={type}>{type}</option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <Label htmlFor="incident-description">Description</Label>
+            <Input
+              id="incident-description"
+              className="mt-1"
+              value={incidentDescription}
+              onChange={(event) => setIncidentDescription(event.target.value)}
+            />
+          </div>
+          <div>
+            <Label htmlFor="incident-action">Action taken</Label>
+            <Input
+              id="incident-action"
+              className="mt-1"
+              value={incidentAction}
+              onChange={(event) => setIncidentAction(event.target.value)}
+            />
+          </div>
+          <div>
+            <Label htmlFor="incident-photo">Capture suspicious activity</Label>
+            <Input
+              id="incident-photo"
+              type="file"
+              accept="image/*"
+              capture="environment"
+              className="mt-1"
+              onChange={(event) => {
+                const file = event.target.files?.[0];
+                if (!file) return;
+                const reader = new FileReader();
+                reader.onload = () => {
+                  if (typeof reader.result === "string") setIncidentPhoto(reader.result);
+                  else toast.error("Could not read the incident photo.");
+                };
+                reader.onerror = () => toast.error("Could not read the incident photo.");
+                reader.readAsDataURL(file);
+              }}
+            />
+            {incidentPhoto && (
+              <img
+                src={incidentPhoto}
+                alt="Incident evidence preview"
+                className="mt-2 h-28 rounded-xl object-cover"
+              />
+            )}
+          </div>
+        </div>
+        <Button className="mt-3" onClick={reportIncident}>
+          Record Incident
+        </Button>
+        <div className="mt-4 space-y-2">
+          {incidentLogs.map((incident) => (
+            <article key={incident.id} className="rounded-xl border p-3 text-sm">
+              <p className="font-semibold">
+                {incident.type} · {new Date(incident.date).toLocaleString()} · Room{" "}
+                {incident.room ?? "—"}
+              </p>
+              <p className="mt-1">{incident.description}</p>
+              {incident.photo_url && (
+                <img
+                  src={incident.photo_url}
+                  alt="Incident evidence"
+                  className="mt-2 h-32 rounded-xl object-cover"
+                />
+              )}
+              <p className="mt-1 text-xs text-muted-foreground">
+                Action: {incident.action_taken || "None recorded"} · {incident.reported_by}
+              </p>
+            </article>
+          ))}
+        </div>
+      </section>
+    </AppShell>
+  );
+}
+
+export function ActivityModule() {
+  const session = useSession();
+  const code = session?.property_code ?? "";
+  const { activities: logs, connection, error } = usePropertyActivity(code);
+  const [query, setQuery] = useState("");
+  const shown = logs.filter((log) =>
+    `${log.user_name} ${log.role} ${log.action} ${log.room_number ?? ""}`
+      .toLowerCase()
+      .includes(query.toLowerCase()),
+  );
+
+  return (
+    <AppShell title="Activity Log" allow="reports" hidePageHeading>
+      <div className="mb-6 flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <p className="text-xs font-semibold uppercase tracking-wide text-primary">
+            Property activity ·{" "}
+            {connection === "live"
+              ? "Live"
+              : connection === "connecting"
+                ? "Connecting"
+                : "Offline"}
+          </p>
+          <h1 className="mt-2 text-3xl font-semibold">Activity Log</h1>
+        </div>
+        <Input
+          aria-label="Filter activity"
+          className="w-full max-w-sm"
+          placeholder="Filter by user, role or room"
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+        />
+      </div>
+      {error && (
+        <p
+          role="status"
+          className="mb-4 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950"
+        >
+          {error}
+        </p>
+      )}
+      <div className="overflow-x-auto rounded-2xl border bg-card">
+        <table className="w-full min-w-[720px] text-left text-sm">
+          <thead className="border-b text-muted-foreground">
+            <tr>
+              {["Time", "User", "Role", "Action", "Room", "Amount"].map((heading) => (
+                <th key={heading} className="p-3">
+                  {heading}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {!shown.length && (
+              <tr>
+                <td colSpan={6} className="p-8 text-center text-muted-foreground">
+                  No activity recorded.
+                </td>
+              </tr>
+            )}
+            {shown.map((log) => (
+              <tr key={log.id} className="border-b">
+                <td className="p-3">{new Date(log.timestamp).toLocaleString()}</td>
+                <td className="p-3 font-medium">{log.user_name}</td>
+                <td className="p-3">{log.role}</td>
+                <td className="p-3">{log.action}</td>
+                <td className="p-3">{log.room_number ?? "—"}</td>
+                <td className="p-3">{log.amount == null ? "—" : money(log.amount)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </AppShell>
+  );
+}
+
+export function ChannelManagerModule() {
+  const session = useSession();
+  const code = session?.property_code ?? "";
+  const storedConnections = useStored<
+    Record<string, { lastSync: string | null; enabled: boolean }>
+  >(keys.channelConnections(code), {
+    "Booking.com": { lastSync: null, enabled: false },
+    Airbnb: { lastSync: null, enabled: false },
+    Expedia: { lastSync: null, enabled: false },
+    Agoda: { lastSync: null, enabled: false },
+  });
+  const [connections, setConnections] = useState(storedConnections);
+  const rooms = useStored<Room[]>(keys.rooms(code), []);
+  const reservations = useStored<Reservation[]>(keys.reservations(code), []);
+  const syncLog = useStored<
+    Array<{ id: string; channel: string; action: string; status: string; created_at: string }>
+  >(keys.channelSyncLogs(code), []);
+
+  const toggle = (channel: string) => {
+    const now = new Date().toISOString();
+    const next = {
+      ...connections,
+      [channel]: {
+        lastSync: connections[channel].enabled ? connections[channel].lastSync : now,
+        enabled: !connections[channel].enabled,
+      },
+    };
+    setConnections(next);
+    write(keys.channelConnections(code), next);
+  };
+
+  return (
+    <AppShell title="Channel Manager" allow="updates" hidePageHeading>
+      <div className="mb-6">
+        <p className="text-xs font-semibold uppercase tracking-wide text-primary">{code}</p>
+        <h1 className="mt-2 text-3xl font-semibold">Channel Manager</h1>
+      </div>
+      <div className="grid gap-4 md:grid-cols-2">
+        {Object.entries(connections).map(([channel, connection]) => (
+          <section key={channel} className="rounded-2xl border bg-card p-5">
+            <div className="flex items-center justify-between">
+              <h2 className="text-xl font-semibold">{channel}</h2>
+              <span
+                className={`rounded-full px-3 py-1 text-xs font-semibold ${connection.enabled ? "bg-emerald-100 text-emerald-800" : "bg-muted text-muted-foreground"}`}
+              >
+                {connection.enabled ? "Connected" : "Disconnected"}
+              </span>
+            </div>
+            <p className="mt-3 text-sm text-muted-foreground">
+              Property and API credentials are managed server-side.
+            </p>
+            <p className="mt-2 text-xs text-muted-foreground">
+              Last sync:{" "}
+              {connection.lastSync ? new Date(connection.lastSync).toLocaleString() : "Never"}
+            </p>
+            <Button
+              className="mt-4"
+              variant={connection.enabled ? "outline" : "default"}
+              onClick={() => toggle(channel)}
+            >
+              {connection.enabled ? "Disconnect" : "Configure and connect"}
+            </Button>
+          </section>
+        ))}
+      </div>
+      <section className="mt-6 rounded-2xl border bg-card p-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="font-bold">Mock channel booking</h2>
+            <p className="text-xs text-muted-foreground">
+              Simulate an incoming reservation and block the room.
+            </p>
+          </div>
+          <Button
+            variant="outline"
+            onClick={() => {
+              const room = rooms.find((item) => item.status === "Available");
+              if (!room) {
+                toast.error("No vacant room is available.");
+                return;
+              }
+              const checkIn = todayIso();
+              const next = new Date(`${checkIn}T12:00:00`);
+              next.setDate(next.getDate() + 1);
+              const checkOut = `${next.getFullYear()}-${String(next.getMonth() + 1).padStart(2, "0")}-${String(next.getDate()).padStart(2, "0")}`;
+              write(keys.reservations(code), [
+                {
+                  id: uid(),
+                  property_code: code,
+                  guest_name: "Channel Booking",
+                  room_number: room.number,
+                  preferred_room: room.number,
+                  check_in_date: checkIn,
+                  check_out_date: checkOut,
+                  num_guests: 1,
+                  status: "Reserved",
+                  payment_status: "Unpaid",
+                  total_amount: room.price ?? 0,
+                  confirmed_by: null,
+                  confirmed_at: null,
+                  cancellation_reason: null,
+                  noShowReason: null,
+                  noShowFee: null,
+                  noShowAt: null,
+                  created_at: new Date().toISOString(),
+                },
+                ...reservations,
+              ]);
+              write(keys.channelSyncLogs(code), [
+                {
+                  id: uid(),
+                  channel: "Booking.com",
+                  action: `Mock reservation blocked Room ${room.number}`,
+                  status: "Success",
+                  created_at: new Date().toISOString(),
+                },
+                ...syncLog,
+              ]);
+              toast.success(`Channel booking blocked Room ${room.number}`);
+            }}
+          >
+            Simulate Booking
+          </Button>
+        </div>
+        {syncLog.length > 0 && (
+          <div className="mt-4 space-y-2">
+            {syncLog.slice(0, 8).map((log) => (
+              <article key={log.id} className="rounded-xl border p-3 text-sm">
+                <p className="font-semibold">
+                  {log.channel} · {log.status}
+                </p>
+                <p className="text-xs text-muted-foreground">
+                  {log.action} · {new Date(log.created_at).toLocaleString()}
+                </p>
+              </article>
+            ))}
+          </div>
+        )}
+      </section>
+    </AppShell>
+  );
+}
+
+export function NightAuditModule() {
+  const session = useSession();
+  const code = session?.property_code ?? "";
+  const rooms = useStored<Room[]>(keys.rooms(code), []);
+  const reservations = useStored<Reservation[]>(keys.reservations(code), []);
+  const sales = useStored<Sale[]>(keys.sales(code), []);
+  const reports = useStored<
+    Array<{
+      id: string;
+      date: string;
+      rooms_sold: number;
+      occupancy: number;
+      revenue: number;
+      check_ins: number;
+      check_outs: number;
+    }>
+  >(keys.nightAuditReports(code), []);
+  const occupied = rooms.filter((room) => room.status === "Occupied").length;
+  const revenue = sales.reduce(
+    (total, sale) => total + (sale.method === "Complimentary" ? 0 : sale.total),
+    0,
+  );
+  const checkIns = reservations.filter(
+    (reservation) => reservation.status === "Confirmed Check-In",
+  ).length;
+  const checkOuts = reservations.filter(
+    (reservation) => reservation.status === "Checked-Out",
+  ).length;
+
+  const runAudit = () => {
+    const date = todayIso();
+    if (reports.some((report) => report.date === date)) {
+      toast.error("Night audit has already run today.");
+      return;
+    }
+    write(keys.nightAuditReports(code), [
+      {
+        id: uid(),
+        date,
+        rooms_sold: occupied,
+        occupancy: rooms.length ? Math.round((occupied / rooms.length) * 100) : 0,
+        revenue,
+        check_ins: checkIns,
+        check_outs: checkOuts,
+      },
+      ...reports,
+    ]);
+    toast.success("Night audit report generated");
+  };
+
+  return (
+    <AppShell title="Night Audit" allow="billing" hidePageHeading>
+      <div className="mb-6">
+        <p className="text-xs font-semibold uppercase tracking-wide text-primary">
+          End-of-day close
+        </p>
+        <h1 className="mt-2 text-3xl font-semibold">Night Audit</h1>
+      </div>
+      <section className="rounded-2xl border bg-card p-6">
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          {[
+            ["Rooms sold", occupied],
+            ["Occupancy", `${rooms.length ? Math.round((occupied / rooms.length) * 100) : 0}%`],
+            ["Revenue", money(revenue)],
+            ["Check-ins / Check-outs", `${checkIns} / ${checkOuts}`],
+          ].map(([label, value]) => (
+            <div key={String(label)} className="rounded-xl bg-brand-soft p-4">
+              <p className="text-xs text-muted-foreground">{label}</p>
+              <p className="mt-2 text-2xl font-bold">{value}</p>
+            </div>
+          ))}
+        </div>
+        <Button
+          className="mt-6"
+          disabled={reports.some((report) => report.date === todayIso())}
+          onClick={runAudit}
+        >
+          {reports.some((report) => report.date === todayIso())
+            ? "Audit already generated today"
+            : "Run Night Audit"}
+        </Button>
+        {reports.length > 0 && (
+          <div className="mt-6 overflow-x-auto">
+            <table className="w-full text-left text-sm">
+              <thead className="border-b">
+                <tr>
+                  {["Date", "Rooms Sold", "Occupancy", "Revenue", "Check-ins", "Check-outs"].map(
+                    (heading) => (
+                      <th key={heading} className="p-3">
+                        {heading}
+                      </th>
+                    ),
+                  )}
+                </tr>
+              </thead>
+              <tbody>
+                {reports.map((report) => (
+                  <tr key={report.id} className="border-b">
+                    <td className="p-3">{report.date}</td>
+                    <td className="p-3">{report.rooms_sold}</td>
+                    <td className="p-3">{report.occupancy}%</td>
+                    <td className="p-3">{money(report.revenue)}</td>
+                    <td className="p-3">{report.check_ins}</td>
+                    <td className="p-3">{report.check_outs}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+    </AppShell>
+  );
+}

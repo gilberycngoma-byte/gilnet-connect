@@ -13,6 +13,7 @@ if (!["major", "minor", "patch"].includes(bump) || !releaseNotes) {
 const packagePath = path.join(root, "package.json");
 const lockPath = path.join(root, "package-lock.json");
 const versionPath = path.join(root, "src", "lib", "version.ts");
+const appVersionPath = path.join(root, "src", "version.js");
 const manifestPath = path.join(root, "public", "version.json");
 const installerBaseUrl = "https://qyawsbiipskhpstnemno.supabase.co/storage/v1/object/public/installers";
 const packageJson = JSON.parse(await readFile(packagePath, "utf8"));
@@ -38,8 +39,13 @@ if (bump === "major") {
 const version = `${major}.${minor}.${patch}`;
 
 const versionSource = await readFile(versionPath, "utf8");
-if (!versionSource.includes(`APP_VERSION = "${currentVersion}"`)) {
-  throw new Error("package.json and src/lib/version.ts versions do not match.");
+const appVersionSource = await readFile(appVersionPath, "utf8");
+if (
+  !versionSource.includes('export { APP_VERSION } from "../version.js";') ||
+  !appVersionSource.includes('import packageMetadata from "../package.json";') ||
+  !appVersionSource.includes("export const APP_VERSION = packageMetadata.version;")
+) {
+  throw new Error("The app version must be derived from package.json.");
 }
 const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
 if (manifest.latestStable !== packageJson.version) {
@@ -55,9 +61,10 @@ manifest.forced = false;
 manifest.publicUrl = `${installerBaseUrl}/GILNET-GPM-CONNECT-${version}-Setup.exe`;
 manifest.apkUrl = `${installerBaseUrl}/GILNET-GPM-CONNECT.apk`;
 
-const nextVersionSource = versionSource
-  .replace(`APP_VERSION = "${currentVersion}"`, `APP_VERSION = "${version}"`)
-  .replace(/BUILD_DATE = "\d{4}-\d{2}-\d{2}"/, `BUILD_DATE = "${new Date().toISOString().slice(0, 10)}"`);
+const nextVersionSource = versionSource.replace(
+  /BUILD_DATE = "\d{4}-\d{2}-\d{2}"/,
+  `BUILD_DATE = "${new Date().toISOString().slice(0, 10)}"`,
+);
 await writeFile(packagePath, `${JSON.stringify(packageJson, null, 2)}\n`, "utf8");
 await writeFile(lockPath, `${JSON.stringify(packageLock, null, 2)}\n`, "utf8");
 await writeFile(versionPath, nextVersionSource, "utf8");

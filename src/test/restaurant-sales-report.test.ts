@@ -118,6 +118,12 @@ describe("restaurant sales reports", () => {
       formula: "D5+H5+J5",
       result: 2,
     });
+    expect(worksheet?.getCell("K5").alignment).toMatchObject({
+      horizontal: "center",
+      vertical: "middle",
+    });
+    expect(worksheet?.getCell("C5").alignment?.horizontal).toBe("center");
+    expect(worksheet?.getCell("K6").alignment?.horizontal).toBe("center");
     expect(worksheet?.pageSetup.orientation).toBe("landscape");
     expect(worksheet?.pageSetup.paperSize).toBe(9);
     expect(worksheet?.pageSetup.fitToWidth).toBe(1);

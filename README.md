@@ -82,6 +82,20 @@ npx cap copy android
 
 The bundled login screen opens offline, but Supabase authentication, password/PIN verification, and cloud synchronization require internet access. Android sync retries when the native network reconnects and when the app returns to the foreground. Non-overlapping offline field changes merge automatically; conflicting edits to the same field stay queued for review to avoid losing either version. Set `VITE_SUPABASE_URL` to `https://qyawsbiipskhpstnemno.supabase.co` and provide the project's public `VITE_SUPABASE_PUBLISHABLE_KEY` in the local `.env` before building. Never bundle a service-role key.
 
+## In-app updates
+
+The root app checks the public `app_updates` table on startup, when connectivity returns, and when a native app resumes. Apply `supabase/migrations/20261121010000_app_updates.sql` to the existing Supabase project before publishing updates. The web app refreshes through its service worker; Android opens the HTTPS APK release link, after which the user opens the downloaded APK and confirms installation. Packaged Electron checks its existing `electron-updater` feed at startup and offers the same update popup; choosing **Update Now** downloads the Windows installer and restarts the app.
+
+The GitHub Actions workflow runs on pushes to `main`, increments the patch version, deploys the web app, creates a signed APK release, builds the Windows Electron installer, publishes its installer feed to the public `installers` Storage bucket, and registers update metadata in Supabase. Configure these repository secrets: `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, `SUPABASE_SERVICE_KEY`, `NETLIFY_AUTH_TOKEN`, `NETLIFY_SITE_ID`, `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD`. The Android keystore must be the same signing key used by the APKs already installed on devices. Keep the existing Electron `installers` bucket publicly readable so `electron-updater` can fetch `latest.yml` and the installer. Never add keystore contents or passwords to the repository.
+
+An APK or Windows desktop already installed before the startup checker was added will not show the new popup until it installs an update-enabled release once. Existing Electron installs can use **Account > Check for Updates** to receive that first release. Android also does not permit silent installation; users must approve the downloaded APK in the system installer.
+
+## Super Admin security dashboard
+
+The `/security-dashboard` page is available only to authenticated users with the Supabase Auth `app_metadata.super_admin` claim. Its Edge Function also requires an `aal2` session, so Super Admin TOTP MFA must be configured and completed before metrics are returned. Apply `supabase/migrations/20261121120000_gpm_security_dashboard.sql` and deploy `gpm-security-dashboard` after applying the existing backup and login-lockout migrations.
+
+The dashboard reports live public-table RLS flags, the latest recorded backup, aggregate lockout counters, whether a rate-limit table is detected, and a point-in-time database connectivity check. It does not prove that RLS policies enforce property isolation, that request rate limits are active, or provide historical uptime. Those controls require separate live configuration and verification.
+
 ## First-time user guide
 
 The in-app First-time Guide is available from the login screen and the operations menu on desktop and mobile. It covers sign-in, role-based workspaces, bookings, rooms, tasks, messages, offline sync, privacy, and payments. Pending changes retry quietly while the app is open and when connectivity returns. A new message must sync under its original sender's account; if another account is signed in, the queued message stays local and retries later rather than being sent as the wrong person.

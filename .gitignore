@@ -19,6 +19,7 @@ android/app/src/main/assets/capacitor.config.json
 android/app/src/main/assets/capacitor.plugins.json
 supabase/.temp/
 .output
+.netlify/
 .vinxi
 .tanstack/**
 .nitro

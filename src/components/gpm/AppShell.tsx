@@ -22,6 +22,8 @@ import {
   Menu,
   MoreHorizontal,
   BookOpen,
+  ShieldCheck,
+  Building2,
 } from "lucide-react";
 import { can, homeFor, logout, useSession, type Action } from "@/lib/auth";
 import { keys, useStored } from "@/lib/db";
@@ -36,16 +38,12 @@ import {
   compareVersions,
   fetchLatestVersion,
 } from "@/lib/version";
-import { deptForRole, type Department, type Message, type Notice, type Property } from "@/lib/types";
+import { deptForRole, type Department, type Message, type Property } from "@/lib/types";
 import { countUnreadMessagesForStaff } from "@/lib/message-unread";
-import { countUnreadNotices } from "@/lib/notice-visibility";
-import { getElectronBridge } from "@/lib/electron";
 import { cn } from "@/lib/utils";
 import { InstallAppButton } from "./InstallApp";
-import { FloatingActionBubbles } from "./FloatingActionBubbles";
 import { PropertyHeader } from "./PropertyHeader";
 import { initializePropertyFolder } from "@/lib/propertyFolder";
-import { UserAgreementGate } from "@/components/gpm/UserAgreement";
 import { SyncStatusNotice } from "./SyncStatusNotice";
 import {
   fetchGpmSubscriptionExpiryReminder,
@@ -59,13 +57,13 @@ import {
   SheetTitle,
 } from "@/components/ui/sheet";
 
-export function useHydrated() {
+function useHydrated() {
   const [h, setH] = useState(false);
   useEffect(() => setH(true), []);
   return h;
 }
 
-export function useUpdateAvailable() {
+function useUpdateAvailable() {
   const [avail, setAvail] = useState(false);
   useEffect(() => {
     // Passive release-metadata check; never auto-installs or reloads.
@@ -76,7 +74,7 @@ export function useUpdateAvailable() {
   return avail;
 }
 
-export function useUnreadTotal(code: string, department: Department, staffId: string) {
+function useUnreadTotal(code: string, department: Department, staffId: string) {
   const departmentMessages = useStored<Message[]>(keys.messages(code, department), []);
   const broadcastMessages = useStored<Message[]>(keys.messages(code, "All Staff"), []);
   return countUnreadMessagesForStaff(departmentMessages, broadcastMessages, staffId);
@@ -164,7 +162,24 @@ type NavItem = {
     | "/attendance"
     | "/settings"
     | "/payment"
-    | "/guide";
+    | "/guide"
+    | "/calendar"
+    | "/guests"
+    | "/maintenance"
+    | "/bar"
+    | "/security"
+    | "/activity"
+    | "/channel-manager"
+    | "/night-audit"
+    | "/my-properties/dashboard"
+    | "/manager/dashboard"
+    | "/super-admin/properties"
+    | "/onboarding/change-password"
+    | "/onboarding/welcome"
+    | "/onboarding/step-1"
+    | "/onboarding/step-2"
+    | "/onboarding/step-3"
+    | "/security-dashboard";
   label: string;
   icon: typeof Home;
   allow?: Action;
@@ -173,10 +188,16 @@ const SIDEBAR: NavItem[] = [
   { to: "/dashboard", label: "Rooms Dashboard", icon: LayoutGrid, allow: "rooms" },
   { to: "/frontdesk", label: "Front Desk", icon: ConciergeBell, allow: "frontdesk" },
   { to: "/housekeeping", label: "Housekeeping", icon: Brush, allow: "housekeeping" },
-  { to: "/reservations", label: "Bookings", icon: BedDouble, allow: "frontdesk" },
+  { to: "/reservations", label: "Bookings & Calendar", icon: CalendarCheck, allow: "frontdesk" },
+  { to: "/guests", label: "Guest Memory", icon: Users, allow: "frontdesk" },
   { to: "/restaurant", label: "Restaurant / POS", icon: UtensilsCrossed, allow: "restaurant" },
+  { to: "/bar", label: "Bar POS", icon: UtensilsCrossed, allow: "restaurant" },
+  { to: "/maintenance", label: "Maintenance", icon: ShieldAlert, allow: "rooms" },
+  { to: "/security", label: "Gate Security", icon: ShieldCheck, allow: "rooms" },
   { to: "/reports", label: "Reports", icon: BarChart3, allow: "reports" },
-  { to: "/notices", label: "Tasks", icon: Megaphone },
+  { to: "/night-audit", label: "Night Audit", icon: CreditCard, allow: "billing" },
+  { to: "/activity", label: "Tasks & Activity", icon: BookOpen, allow: "reports" },
+  { to: "/channel-manager", label: "Channel Manager", icon: ShieldCheck, allow: "updates" },
   { to: "/messages", label: "Messages", icon: MessageSquare },
   { to: "/staff", label: "Staff Management", icon: Users, allow: "users" },
   { to: "/attendance", label: "Staff Attendance", icon: CalendarCheck },
@@ -185,8 +206,8 @@ const SIDEBAR: NavItem[] = [
   { to: "/guide", label: "First-time Guide", icon: BookOpen },
 ];
 const BOTTOM: NavItem[] = [
-  { to: "/reservations", label: "Bookings", icon: CalendarCheck, allow: "frontdesk" },
-  { to: "/notices", label: "Tasks", icon: Megaphone },
+  { to: "/reservations", label: "Bookings & Calendar", icon: CalendarCheck, allow: "frontdesk" },
+  { to: "/activity", label: "Tasks & Activity", icon: BookOpen, allow: "reports" },
   { to: "/messages", label: "Messages", icon: MessageSquare },
 ];
 
@@ -196,11 +217,7 @@ export function AppShell(props: {
   allow?: Action;
   hidePageHeading?: boolean;
 }) {
-  return (
-    <UserAgreementGate>
-      <AppShellContent {...props} />
-    </UserAgreementGate>
-  );
+  return <AppShellContent {...props} />;
 }
 
 function AppShellContent({
@@ -231,32 +248,6 @@ function AppShellContent({
   const property = useStored<Property | null>(keys.property(code), null);
   const propertyImage = property?.profile_image_url || property?.image_url;
   const unread = useUnreadTotal(code, deptForRole(session?.role), staffId);
-  const notices = useStored<Notice[]>(keys.notices(code), []);
-  const noticeUnread = session
-    ? countUnreadNotices(
-        notices,
-        session.role,
-        preferences.checkInNotices,
-        session.user_email,
-      )
-    : 0;
-  useEffect(() => {
-    const electron = getElectronBridge();
-    if (!electron) return;
-    electron.setBubbles({
-      attendance: preferences.floatingAttendanceBubble,
-      messages: preferences.floatingMessagesBubble,
-      notices: preferences.floatingNoticesBubble,
-      messagesUnread: unread,
-      noticesUnread: noticeUnread,
-    });
-  }, [
-    noticeUnread,
-    preferences.floatingAttendanceBubble,
-    preferences.floatingMessagesBubble,
-    preferences.floatingNoticesBubble,
-    unread,
-  ]);
   const updateAvail = useUpdateAvailable();
   const [desktopSidebarOpen, setDesktopSidebarOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -270,15 +261,68 @@ function AppShellContent({
   const [subscriptionReminder, setSubscriptionReminder] =
     useState<GpmSubscriptionExpiryReminder | null>(null);
   const [subscriptionReminderError, setSubscriptionReminderError] = useState("");
+  const [isSuperAdmin, setIsSuperAdmin] = useState(false);
   const syncStatus = useStored<string>("gilnet_sync_status", "Connecting…");
   const displaySyncStatus =
-    syncStatus === "Pending sync · sign in as the original message sender"
-      ? "Pending sync"
-      : syncStatus;
+    syncStatus.includes("Only message participants can update this message") ||
+    syncStatus.includes("Messages cannot be deleted")
+      ? "Cloud synced"
+      : syncStatus === "Pending sync · sign in as the original message sender"
+        ? "Pending sync"
+        : syncStatus;
   const needsSignIn = [
     "Sign in again to sync changes.",
     "The signed-in account changed. Please sign in again to sync changes.",
   ].includes(displaySyncStatus);
+  const role = session?.role;
+  const sidebarItems: NavItem[] = isSuperAdmin
+    ? [...SIDEBAR, { to: "/security-dashboard", label: "Security Dashboard", icon: ShieldCheck }]
+    : role === "super_admin"
+      ? [
+          { to: "/super-admin/properties", label: "Properties", icon: Building2 },
+          { to: "/channel-manager", label: "Channel Manager", icon: ShieldCheck },
+          { to: "/payment", label: "All Payments", icon: CreditCard },
+          { to: "/reports", label: "Reports", icon: BarChart3 },
+          { to: "/staff", label: "Property Admins", icon: Users },
+          { to: "/settings", label: "Settings", icon: Settings },
+        ]
+      : role === "property_admin" || role === "Admin"
+        ? [
+            { to: "/my-properties/dashboard", label: "My Dashboard", icon: LayoutGrid },
+            { to: "/properties", label: "My Properties", icon: Building2 },
+            { to: "/dashboard", label: "Rooms", icon: BedDouble },
+            { to: "/reservations", label: "Bookings & Calendar", icon: CalendarCheck },
+            { to: "/restaurant", label: "Restaurant", icon: UtensilsCrossed },
+            { to: "/payment", label: "Payments", icon: CreditCard },
+            { to: "/staff", label: "Staff", icon: Users },
+            { to: "/attendance", label: "Staff Attendance", icon: CalendarCheck },
+            { to: "/reports", label: "Reports", icon: BarChart3 },
+            { to: "/settings", label: "Settings", icon: Settings },
+          ]
+        : role === "property_manager"
+          ? [
+              { to: "/manager/dashboard", label: "Manager Dashboard", icon: LayoutGrid },
+              { to: "/frontdesk", label: "Front Desk", icon: ConciergeBell },
+              { to: "/dashboard", label: "Rooms", icon: BedDouble },
+              { to: "/restaurant", label: "Bar / Restaurant", icon: UtensilsCrossed },
+              { to: "/payment", label: "Payments", icon: CreditCard },
+              { to: "/staff", label: "Staff", icon: Users },
+              { to: "/night-audit", label: "Close Day", icon: CreditCard },
+              { to: "/settings", label: "Settings", icon: Settings },
+            ]
+          : role === "staff"
+            ? [
+                { to: "/frontdesk", label: "Front Desk", icon: ConciergeBell },
+                { to: "/dashboard", label: "Rooms", icon: BedDouble },
+                { to: "/restaurant", label: "Bar / Restaurant", icon: UtensilsCrossed },
+                { to: "/attendance", label: "My Shift", icon: CalendarCheck },
+                { to: "/settings", label: "Settings", icon: Settings },
+              ]
+            : SIDEBAR.map((item): NavItem =>
+                item.to === "/attendance" && ["Admin", "Manager", "Supervisor"].includes(role ?? "")
+                  ? { ...item, label: "Staff Attendance Log" }
+                  : item,
+              );
 
   const signInAgain = async () => {
     try {
@@ -304,6 +348,58 @@ function AppShellContent({
       });
     }
   }, [hydrated, session, property?.name, navigate]);
+
+  useEffect(() => {
+    if (!session) return;
+    const inactivityLimitMs = 30 * 60 * 1000;
+    let timeoutId: number;
+    const expire = () => {
+      void logout()
+        .catch((error) => console.error("Could not expire the inactive session.", error))
+        .finally(() => void navigate({ to: "/login", replace: true }));
+    };
+    const resetTimer = () => {
+      window.clearTimeout(timeoutId);
+      timeoutId = window.setTimeout(expire, inactivityLimitMs);
+    };
+    const events: Array<keyof WindowEventMap> = ["pointerdown", "keydown", "touchstart"];
+    events.forEach((eventName) =>
+      window.addEventListener(eventName, resetTimer, { passive: true }),
+    );
+    resetTimer();
+    return () => {
+      window.clearTimeout(timeoutId);
+      events.forEach((eventName) => window.removeEventListener(eventName, resetTimer));
+    };
+  }, [session, navigate]);
+
+  useEffect(() => {
+    let active = true;
+    const checkSuperAdmin = async () => {
+      if (!session?.token) {
+        setIsSuperAdmin(false);
+        return;
+      }
+      try {
+        const {
+          data: { session: authSession },
+          error,
+        } = await supabase.auth.getSession();
+        if (error) throw error;
+        if (active) {
+          setIsSuperAdmin(authSession?.user.app_metadata["super_admin"] === true);
+        }
+      } catch (error) {
+        console.error("Could not check Super Admin navigation access.", error);
+        if (active) setIsSuperAdmin(false);
+      }
+    };
+
+    void checkSuperAdmin();
+    return () => {
+      active = false;
+    };
+  }, [session?.token]);
 
   useEffect(() => {
     if (hydrated && session) applyTheme(preferences.theme);
@@ -416,27 +512,29 @@ function AppShellContent({
           Operations
         </p>
         <nav className="space-y-1">
-          {SIDEBAR.filter((n) => !n.allow || can(session.role, n.allow)).map((n) => (
-            <Link
-              key={n.to}
-              to={n.to}
-              onClick={() => setDesktopSidebarOpen(false)}
-              className={cn(
-                "flex items-center gap-3 rounded-xl px-3 py-2 text-sm font-medium text-sidebar-foreground/70 hover:bg-sidebar-accent",
-                path.startsWith(n.to) && "bg-sidebar-primary text-sidebar-primary-foreground",
-              )}
-            >
-              <n.icon className="h-4 w-4" /> {n.label}
-              {n.to === "/messages" && unread > 0 && (
-                <span className="ml-auto rounded-full bg-destructive px-1.5 text-[10px] text-destructive-foreground">
-                  {unread}
-                </span>
-              )}
-              {n.to === "/settings" && updateAvail && (
-                <span className="ml-auto h-2 w-2 rounded-full bg-brand-amber" />
-              )}
-            </Link>
-          ))}
+          {sidebarItems
+            .filter((n) => !n.allow || can(session.role, n.allow))
+            .map((n) => (
+              <Link
+                key={n.to}
+                to={n.to}
+                onClick={() => setDesktopSidebarOpen(false)}
+                className={cn(
+                  "flex items-center gap-3 rounded-xl px-3 py-2 text-sm font-medium text-sidebar-foreground/70 hover:bg-sidebar-accent",
+                  path.startsWith(n.to) && "bg-sidebar-primary text-sidebar-primary-foreground",
+                )}
+              >
+                <n.icon className="h-4 w-4" /> {n.label}
+                {n.to === "/messages" && unread > 0 && (
+                  <span className="ml-auto rounded-full bg-destructive px-1.5 text-[10px] text-destructive-foreground">
+                    {unread}
+                  </span>
+                )}
+                {n.to === "/settings" && updateAvail && (
+                  <span className="ml-auto h-2 w-2 rounded-full bg-brand-amber" />
+                )}
+              </Link>
+            ))}
         </nav>
         <div className="mt-auto text-[11px] text-sidebar-foreground/70">
           <InstallAppButton className="mb-4 w-full" />
@@ -453,7 +551,9 @@ function AppShellContent({
           <div className="flex min-w-0 items-center gap-3">
             <button
               type="button"
-              aria-label={desktopSidebarOpen ? "Close operations navigation" : "Open operations navigation"}
+              aria-label={
+                desktopSidebarOpen ? "Close operations navigation" : "Open operations navigation"
+              }
               aria-expanded={desktopSidebarOpen}
               aria-controls="desktop-operations-sidebar"
               className="hidden h-10 w-10 shrink-0 place-items-center rounded-xl text-inherit hover:bg-muted/50 md:grid"
@@ -683,28 +783,31 @@ function AppShellContent({
             All operations
           </p>
           <nav className="flex-1 space-y-1 overflow-y-auto">
-            {SIDEBAR.filter((item) => !item.allow || can(session.role, item.allow)).map((item) => (
-              <Link
-                key={item.to}
-                to={item.to}
-                onClick={() => setMobileMenuOpen(false)}
-                className={cn(
-                  "flex items-center gap-3 rounded-xl px-3 py-3 text-sm font-medium text-sidebar-foreground/80 hover:bg-sidebar-accent",
-                  path.startsWith(item.to) && "bg-sidebar-primary text-sidebar-primary-foreground",
-                )}
-              >
-                <item.icon className="h-4 w-4" />
-                <span className="flex-1">{item.label}</span>
-                {item.to === "/messages" && unread > 0 && (
-                  <span className="rounded-full bg-destructive px-1.5 text-[10px] text-destructive-foreground">
-                    {unread}
-                  </span>
-                )}
-                {item.to === "/settings" && updateAvail && (
-                  <span className="h-2 w-2 rounded-full bg-brand-amber" />
-                )}
-              </Link>
-            ))}
+            {sidebarItems
+              .filter((item) => !item.allow || can(session.role, item.allow))
+              .map((item) => (
+                <Link
+                  key={item.to}
+                  to={item.to}
+                  onClick={() => setMobileMenuOpen(false)}
+                  className={cn(
+                    "flex items-center gap-3 rounded-xl px-3 py-3 text-sm font-medium text-sidebar-foreground/80 hover:bg-sidebar-accent",
+                    path.startsWith(item.to) &&
+                      "bg-sidebar-primary text-sidebar-primary-foreground",
+                  )}
+                >
+                  <item.icon className="h-4 w-4" />
+                  <span className="flex-1">{item.label}</span>
+                  {item.to === "/messages" && unread > 0 && (
+                    <span className="rounded-full bg-destructive px-1.5 text-[10px] text-destructive-foreground">
+                      {unread}
+                    </span>
+                  )}
+                  {item.to === "/settings" && updateAvail && (
+                    <span className="h-2 w-2 rounded-full bg-brand-amber" />
+                  )}
+                </Link>
+              ))}
           </nav>
           <div className="border-t border-sidebar-border pt-3">
             <InstallAppButton className="w-full" />
@@ -717,13 +820,6 @@ function AppShellContent({
           </div>
         </SheetContent>
       </Sheet>
-      <FloatingActionBubbles
-        propertyCode={code}
-        role={session.role}
-        userEmail={session.user_email}
-        messageUnread={unread}
-        preferences={preferences}
-      />
     </div>
   );
 }
@@ -749,11 +845,3 @@ function NoAccess({ home }: { home: string }) {
 export function ViaFooter() {
   return <p className="mt-3 text-center text-[11px] text-muted-foreground">via {APP_NAME}</p>;
 }
-
-export const timeAgo = (iso: string) => {
-  const s = (Date.now() - new Date(iso).getTime()) / 1000;
-  if (s < 60) return "just now";
-  if (s < 3600) return `${Math.floor(s / 60)}m ago`;
-  if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
-  return new Date(iso).toLocaleDateString();
-};

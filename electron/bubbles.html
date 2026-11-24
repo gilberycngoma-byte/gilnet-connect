@@ -1,38 +1,98 @@
 <!doctype html>
-<html>
+<html lang="en">
   <head>
     <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>GILNET quick access</title>
     <style>
-      html, body { width: 64px; height: 180px; margin: 0; overflow: hidden; background: transparent; user-select: none; }
-      #bubbles { display: flex; flex-direction: column; gap: 8px; width: 64px; padding: 2px; box-sizing: border-box; }
-      button { position: relative; width: 52px; height: 52px; border: 0; border-radius: 50%; color: white; background: #6d28d9; box-shadow: 0 4px 14px rgba(0,0,0,.35); cursor: pointer; font-size: 20px; }
-      button:hover { transform: scale(1.05); }
-      button.hidden { display: none; }
-      .badge { display: none; position: absolute; right: -3px; top: -3px; min-width: 20px; height: 20px; padding: 0 5px; border-radius: 10px; background: #dc2626; font-size: 11px; line-height: 20px; font-weight: 700; box-sizing: border-box; }
-      .badge.show { display: block; }
+      * {
+        box-sizing: border-box;
+      }
+
+      html,
+      body {
+        width: 100%;
+        height: 100%;
+        margin: 0;
+        overflow: hidden;
+        background: transparent;
+        font-family: "Segoe UI", sans-serif;
+      }
+
+      body {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+
+      #bubbles {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        padding: 8px;
+        border: 1px solid rgb(255 255 255 / 28%);
+        border-radius: 22px;
+        background: rgb(23 37 84 / 88%);
+        box-shadow: 0 8px 24px rgb(0 0 0 / 28%);
+        opacity: 1;
+        transition: opacity 500ms ease;
+      }
+
+      #bubbles.dimmed {
+        opacity: 0.3;
+      }
+
+      button {
+        width: 50px;
+        height: 50px;
+        border: 1px solid rgb(255 255 255 / 42%);
+        border-radius: 50%;
+        background: #2563eb;
+        color: white;
+        font-size: 13px;
+        font-weight: 700;
+        cursor: pointer;
+      }
+
+      button:hover,
+      button:focus-visible {
+        transform: scale(1.08);
+        outline: 2px solid white;
+        outline-offset: 2px;
+      }
+
+      button:focus:not(:focus-visible) {
+        outline: none;
+      }
     </style>
   </head>
   <body>
-    <nav id="bubbles" aria-label="GILNET quick access">
-      <button id="attendance" title="Staff attendance" aria-label="Staff attendance">A<span class="badge" id="attendance-badge"></span></button>
-      <button id="messages" title="Messages" aria-label="Messages">M<span class="badge" id="messages-badge"></span></button>
-      <button id="notices" title="Notices" aria-label="Notices">N<span class="badge" id="notices-badge"></span></button>
-    </nav>
+    <nav id="bubbles" aria-label="Floating quick access"></nav>
     <script>
-      for (const [id, route] of [["attendance","/attendance"],["messages","/messages"],["notices","/notices"]]) {
-        document.getElementById(id).addEventListener("click", () => window.gilnetBubbles.openRoute(route));
-      }
-      window.gilnetBubbles.onState((state) => {
-        if (!state) return;
-        for (const id of ["attendance","messages","notices"]) {
-          document.getElementById(id).classList.toggle("hidden", state[id] === false);
+      const entries = [
+        ["roomBubble", "Rm", "Rooms", "/dashboard"],
+        ["restaurantBubble", "Rs", "Restaurant", "/restaurant"],
+        ["attendanceBubble", "At", "Staff Attendance", "/attendance"],
+        ["bookingBubble", "Bk", "Bookings", "/reservations"],
+      ];
+      const panel = document.getElementById("bubbles");
+
+      window.gilnetBubbles.onState(({ bubbles }) => {
+        panel.replaceChildren();
+        for (const [key, abbreviation, label, route] of entries) {
+          if (!bubbles[key]) continue;
+          const button = document.createElement("button");
+          button.type = "button";
+          button.textContent = abbreviation;
+          button.title = label;
+          button.setAttribute("aria-label", label);
+          button.addEventListener("click", () => window.gilnetBubbles.navigate(route));
+          panel.append(button);
         }
-        for (const id of ["messages","notices"]) {
-          const count = Number(state[`${id}Unread`] || 0);
-          const badge = document.getElementById(`${id}-badge`);
-          badge.textContent = count > 99 ? "99+" : String(count);
-          badge.classList.toggle("show", count > 0);
-        }
+      });
+
+      window.gilnetBubbles.onDim((dimmed) => {
+        panel.classList.toggle("dimmed", dimmed);
       });
     </script>
   </body>

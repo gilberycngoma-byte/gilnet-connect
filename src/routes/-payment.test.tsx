@@ -5,6 +5,7 @@ import { PaymentPage } from "./payment";
 const mocks = vi.hoisted(() => ({
   fetchPropertySubscription: vi.fn(),
   selectPropertySubscriptionPlan: vi.fn(),
+  updatePropertyBillingContact: vi.fn(),
 }));
 
 vi.mock("@/components/gpm/AppShell", () => ({
@@ -21,10 +22,16 @@ vi.mock("@/lib/auth", () => ({
 vi.mock("@/lib/subscriptions", () => ({
   fetchPropertySubscription: mocks.fetchPropertySubscription,
   selectPropertySubscriptionPlan: mocks.selectPropertySubscriptionPlan,
+  updatePropertyBillingContact: mocks.updatePropertyBillingContact,
 }));
 
 const subscriptionData = {
-  property: { code: "P001", name: "GILNET Lodge", billingEmail: "billing@example.com" },
+  property: {
+    code: "P001",
+    name: "GILNET Lodge",
+    billingEmail: "billing@example.com",
+    billingPhone: null,
+  },
   plans: [
     {
       id: "plan-1",
@@ -45,6 +52,7 @@ describe("property subscription checkout preview", () => {
     vi.clearAllMocks();
     mocks.fetchPropertySubscription.mockResolvedValue(subscriptionData);
     mocks.selectPropertySubscriptionPlan.mockResolvedValue(undefined);
+    mocks.updatePropertyBillingContact.mockResolvedValue(undefined);
   });
 
   it("opens the payment-style preview and saves only the selected plan", async () => {
@@ -72,5 +80,27 @@ describe("property subscription checkout preview", () => {
       expect(mocks.selectPropertySubscriptionPlan).toHaveBeenCalledWith({}, "plan-1");
     });
     expect(await screen.findByText(/Plan selection saved/)).toBeInTheDocument();
+  });
+
+  it("lets a property Admin add a billing phone when setup had no billing contact", async () => {
+    mocks.fetchPropertySubscription.mockResolvedValue({
+      ...subscriptionData,
+      property: {
+        ...subscriptionData.property,
+        billingEmail: null,
+        billingPhone: null,
+      },
+    });
+
+    render(<PaymentPage />);
+
+    const phone = await screen.findByLabelText("Billing phone number");
+    fireEvent.change(phone, { target: { value: "+260 977 000 000" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save billing contact" }));
+
+    await waitFor(() => {
+      expect(mocks.updatePropertyBillingContact).toHaveBeenCalledWith({}, null, "+260 977 000 000");
+    });
+    expect(await screen.findByText("Subscription billing contact saved.")).toBeInTheDocument();
   });
 });

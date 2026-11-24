@@ -8,6 +8,30 @@ export type Database = {
   };
   public: {
     Tables: {
+      app_updates: {
+        Row: {
+          apk_url: string;
+          created_at: string;
+          force_update: boolean;
+          message: string;
+          version: string;
+        };
+        Insert: {
+          apk_url: string;
+          created_at?: string;
+          force_update?: boolean;
+          message?: string;
+          version: string;
+        };
+        Update: {
+          apk_url?: string;
+          created_at?: string;
+          force_update?: boolean;
+          message?: string;
+          version?: string;
+        };
+        Relationships: [];
+      };
       app_versions: {
         Row: {
           apk_url: string | null;
@@ -250,6 +274,9 @@ export type Database = {
           property_code: string;
           reporting_time: string;
           shift_date: string;
+          shift_end: string | null;
+          shift_pattern: string;
+          shift_start: string | null;
           staff_name: string;
           user_id: string;
         };
@@ -265,8 +292,11 @@ export type Database = {
           property_code: string;
           reporting_time?: string;
           shift_date: string;
+          shift_end?: string | null;
+          shift_pattern?: string;
+          shift_start?: string | null;
           staff_name: string;
-          user_id: string;
+          user_id?: string;
         };
         Update: {
           check_in?: string;
@@ -280,10 +310,63 @@ export type Database = {
           property_code?: string;
           reporting_time?: string;
           shift_date?: string;
+          shift_end?: string | null;
+          shift_pattern?: string;
+          shift_start?: string | null;
           staff_name?: string;
           user_id?: string;
         };
         Relationships: [];
+      };
+      staff_shift_assignments: {
+        Row: {
+          confirmed_by: string | null;
+          created_at: string;
+          day_index: number;
+          end_time: string;
+          id: string;
+          property_code: string;
+          shift_pattern: string;
+          staff_user_id: string;
+          start_time: string;
+          updated_at: string;
+          week_start: string;
+        };
+        Insert: {
+          confirmed_by?: string | null;
+          created_at?: string;
+          day_index: number;
+          end_time: string;
+          id?: string;
+          property_code: string;
+          shift_pattern: string;
+          staff_user_id: string;
+          start_time: string;
+          updated_at?: string;
+          week_start: string;
+        };
+        Update: {
+          confirmed_by?: string | null;
+          created_at?: string;
+          day_index?: number;
+          end_time?: string;
+          id?: string;
+          property_code?: string;
+          shift_pattern?: string;
+          staff_user_id?: string;
+          start_time?: string;
+          updated_at?: string;
+          week_start?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "staff_shift_assignments_property_code_fkey";
+            columns: ["property_code"];
+            isOneToOne: false;
+            referencedRelation: "properties";
+            referencedColumns: ["code"];
+          },
+        ];
       };
       allowed_networks: {
         Row: {
@@ -324,32 +407,68 @@ export type Database = {
         Row: {
           address: string;
           billing_email: string | null;
+          billing_phone: string | null;
+          business_date: string | null;
           code: string;
           created_at: string;
+          created_by_email: string | null;
+          created_by_role: string | null;
+          id: string;
           image_url: string | null;
+          is_approved: boolean;
           name: string;
+          owner: string | null;
+          owner_id: string | null;
           phone: string;
           property_type: string;
+          plan: string;
+          status: string;
+          subscription_expiry: string | null;
+          checkout_time: string | null;
         };
         Insert: {
           address?: string;
           billing_email?: string | null;
+          billing_phone?: string | null;
+          business_date?: string | null;
           code: string;
           created_at?: string;
+          created_by_email?: string | null;
+          created_by_role?: string | null;
+          id?: string;
           image_url?: string | null;
+          is_approved?: boolean;
           name: string;
+          owner?: string | null;
+          owner_id?: string | null;
           phone?: string;
           property_type?: string;
+          plan?: string;
+          status?: string;
+          subscription_expiry?: string | null;
+          checkout_time?: string | null;
         };
         Update: {
           address?: string;
           billing_email?: string | null;
+          billing_phone?: string | null;
+          business_date?: string | null;
           code?: string;
           created_at?: string;
+          created_by_email?: string | null;
+          created_by_role?: string | null;
+          id?: string;
           image_url?: string | null;
+          is_approved?: boolean;
           name?: string;
+          owner?: string | null;
+          owner_id?: string | null;
           phone?: string;
           property_type?: string;
+          plan?: string;
+          status?: string;
+          subscription_expiry?: string | null;
+          checkout_time?: string | null;
         };
         Relationships: [];
       };
@@ -364,6 +483,7 @@ export type Database = {
           pin_setup_required: boolean;
           property_code: string;
           role: string;
+          shift_pattern: string;
           staff_name: string;
         };
         Insert: {
@@ -376,6 +496,7 @@ export type Database = {
           pin_setup_required?: boolean;
           property_code: string;
           role: string;
+          shift_pattern?: string;
           staff_name: string;
         };
         Update: {
@@ -388,6 +509,7 @@ export type Database = {
           pin_setup_required?: boolean;
           property_code?: string;
           role?: string;
+          shift_pattern?: string;
           staff_name?: string;
         };
         Relationships: [
@@ -410,7 +532,9 @@ export type Database = {
           property_code: string;
           reporting_time: string;
           shift_date: string;
+          shift_end: string;
           shift_pattern: string;
+          shift_start: string;
           updated_at: string;
         };
         Insert: {
@@ -422,7 +546,9 @@ export type Database = {
           property_code: string;
           reporting_time?: string;
           shift_date: string;
+          shift_end?: string;
           shift_pattern?: string;
+          shift_start?: string;
           updated_at?: string;
         };
         Update: {
@@ -434,7 +560,9 @@ export type Database = {
           property_code?: string;
           reporting_time?: string;
           shift_date?: string;
+          shift_end?: string;
           shift_pattern?: string;
+          shift_start?: string;
           updated_at?: string;
         };
         Relationships: [];
@@ -465,11 +593,64 @@ export type Database = {
           },
         ];
       };
+      activity_logs: {
+        Row: {
+          action: string;
+          amount: number | null;
+          created_at: string;
+          id: string;
+          property_code: string;
+          role: string;
+          room_number: string | null;
+          user_id: string | null;
+          user_name: string;
+        };
+        Insert: {
+          action: string;
+          amount?: number | null;
+          created_at?: string;
+          id: string;
+          property_code: string;
+          role: string;
+          room_number?: string | null;
+          user_id?: string | null;
+          user_name: string;
+        };
+        Update: {
+          action?: string;
+          amount?: number | null;
+          created_at?: string;
+          id?: string;
+          property_code?: string;
+          role?: string;
+          room_number?: string | null;
+          user_id?: string | null;
+          user_name?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "activity_logs_property_code_fkey";
+            columns: ["property_code"];
+            isOneToOne: false;
+            referencedRelation: "properties";
+            referencedColumns: ["code"];
+          },
+        ];
+      };
     };
     Views: {
       [_ in never]: never;
     };
     Functions: {
+      gpm_record_activity: {
+        Args: {
+          p_action: string;
+          p_amount?: number | null;
+          p_id: string;
+          p_room_number?: string | null;
+        };
+        Returns: string;
+      };
       gpm_mutate: {
         Args: {
           p_deleted?: boolean;
@@ -499,11 +680,11 @@ export type Database = {
         Returns: string;
       };
       gpm_check_in: {
-        Args: { p_client_ip: string; p_user_id: string };
+        Args: Record<string, never> | { p_client_ip: string | null; p_user_id: string };
         Returns: Database["public"]["Tables"]["staff_attendance"]["Row"];
       };
       gpm_check_out: {
-        Args: { p_client_ip: string; p_user_id: string };
+        Args: Record<string, never> | { p_client_ip: string | null; p_user_id: string };
         Returns: Database["public"]["Tables"]["staff_attendance"]["Row"];
       };
       gpm_is_attendance_network_allowed: {

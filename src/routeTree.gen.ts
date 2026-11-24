@@ -11,20 +11,42 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as AccountRouteImport } from './routes/account'
+import { Route as ActivityRouteImport } from './routes/activity'
 import { Route as AttendanceRouteImport } from './routes/attendance'
+import { Route as BarRouteImport } from './routes/bar'
+import { Route as BookingsRouteImport } from './routes/bookings'
+import { Route as CalendarRouteImport } from './routes/calendar'
+import { Route as ChannelManagerRouteImport } from './routes/channel-manager'
+import { Route as CheckinRouteImport } from './routes/checkin'
+import { Route as CheckoutRouteImport } from './routes/checkout'
 import { Route as DashboardRouteImport } from './routes/dashboard'
 import { Route as FrontdeskRouteImport } from './routes/frontdesk'
+import { Route as GuestsRouteImport } from './routes/guests'
 import { Route as GuideRouteImport } from './routes/guide'
 import { Route as HousekeepingRouteImport } from './routes/housekeeping'
 import { Route as LoginRouteImport } from './routes/login'
+import { Route as MaintenanceRouteImport } from './routes/maintenance'
 import { Route as MessagesRouteImport } from './routes/messages'
+import { Route as NightAuditRouteImport } from './routes/night-audit'
 import { Route as NoticesRouteImport } from './routes/notices'
 import { Route as PaymentRouteImport } from './routes/payment'
+import { Route as PropertiesRouteImport } from './routes/properties'
 import { Route as ReportsRouteImport } from './routes/reports'
 import { Route as ReservationsRouteImport } from './routes/reservations'
 import { Route as RestaurantRouteImport } from './routes/restaurant'
+import { Route as RoomsRouteImport } from './routes/rooms'
+import { Route as SecurityRouteImport } from './routes/security'
+import { Route as SecurityDashboardRouteImport } from './routes/security-dashboard'
 import { Route as SettingsRouteImport } from './routes/settings'
 import { Route as StaffRouteImport } from './routes/staff'
+import { Route as ManagerDashboardRouteImport } from './routes/manager/dashboard'
+import { Route as MyPropertiesDashboardRouteImport } from './routes/my-properties/dashboard'
+import { Route as OnboardingChangePasswordRouteImport } from './routes/onboarding/change-password'
+import { Route as OnboardingStep1RouteImport } from './routes/onboarding/step-1'
+import { Route as OnboardingStep2RouteImport } from './routes/onboarding/step-2'
+import { Route as OnboardingStep3RouteImport } from './routes/onboarding/step-3'
+import { Route as OnboardingWelcomeRouteImport } from './routes/onboarding/welcome'
+import { Route as SuperAdminPropertiesRouteImport } from './routes/super-admin/properties'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -36,9 +58,44 @@ const AccountRoute = AccountRouteImport.update({
   path: '/account',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ActivityRoute = ActivityRouteImport.update({
+  id: '/activity',
+  path: '/activity',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const AttendanceRoute = AttendanceRouteImport.update({
   id: '/attendance',
   path: '/attendance',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const BarRoute = BarRouteImport.update({
+  id: '/bar',
+  path: '/bar',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const BookingsRoute = BookingsRouteImport.update({
+  id: '/bookings',
+  path: '/bookings',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const CalendarRoute = CalendarRouteImport.update({
+  id: '/calendar',
+  path: '/calendar',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ChannelManagerRoute = ChannelManagerRouteImport.update({
+  id: '/channel-manager',
+  path: '/channel-manager',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const CheckinRoute = CheckinRouteImport.update({
+  id: '/checkin',
+  path: '/checkin',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const CheckoutRoute = CheckoutRouteImport.update({
+  id: '/checkout',
+  path: '/checkout',
   getParentRoute: () => rootRouteImport,
 } as any)
 const DashboardRoute = DashboardRouteImport.update({
@@ -49,6 +106,11 @@ const DashboardRoute = DashboardRouteImport.update({
 const FrontdeskRoute = FrontdeskRouteImport.update({
   id: '/frontdesk',
   path: '/frontdesk',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const GuestsRoute = GuestsRouteImport.update({
+  id: '/guests',
+  path: '/guests',
   getParentRoute: () => rootRouteImport,
 } as any)
 const GuideRoute = GuideRouteImport.update({
@@ -66,9 +128,19 @@ const LoginRoute = LoginRouteImport.update({
   path: '/login',
   getParentRoute: () => rootRouteImport,
 } as any)
+const MaintenanceRoute = MaintenanceRouteImport.update({
+  id: '/maintenance',
+  path: '/maintenance',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const MessagesRoute = MessagesRouteImport.update({
   id: '/messages',
   path: '/messages',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const NightAuditRoute = NightAuditRouteImport.update({
+  id: '/night-audit',
+  path: '/night-audit',
   getParentRoute: () => rootRouteImport,
 } as any)
 const NoticesRoute = NoticesRouteImport.update({
@@ -79,6 +151,11 @@ const NoticesRoute = NoticesRouteImport.update({
 const PaymentRoute = PaymentRouteImport.update({
   id: '/payment',
   path: '/payment',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const PropertiesRoute = PropertiesRouteImport.update({
+  id: '/properties',
+  path: '/properties',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ReportsRoute = ReportsRouteImport.update({
@@ -96,6 +173,21 @@ const RestaurantRoute = RestaurantRouteImport.update({
   path: '/restaurant',
   getParentRoute: () => rootRouteImport,
 } as any)
+const RoomsRoute = RoomsRouteImport.update({
+  id: '/rooms',
+  path: '/rooms',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SecurityRoute = SecurityRouteImport.update({
+  id: '/security',
+  path: '/security',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SecurityDashboardRoute = SecurityDashboardRouteImport.update({
+  id: '/security-dashboard',
+  path: '/security-dashboard',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const SettingsRoute = SettingsRouteImport.update({
   id: '/settings',
   path: '/settings',
@@ -106,136 +198,331 @@ const StaffRoute = StaffRouteImport.update({
   path: '/staff',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ManagerDashboardRoute = ManagerDashboardRouteImport.update({
+  id: '/manager/dashboard',
+  path: '/manager/dashboard',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const MyPropertiesDashboardRoute = MyPropertiesDashboardRouteImport.update({
+  id: '/my-properties/dashboard',
+  path: '/my-properties/dashboard',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const OnboardingChangePasswordRoute =
+  OnboardingChangePasswordRouteImport.update({
+    id: '/onboarding/change-password',
+    path: '/onboarding/change-password',
+    getParentRoute: () => rootRouteImport,
+  } as any)
+const OnboardingStep1Route = OnboardingStep1RouteImport.update({
+  id: '/onboarding/step-1',
+  path: '/onboarding/step-1',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const OnboardingStep2Route = OnboardingStep2RouteImport.update({
+  id: '/onboarding/step-2',
+  path: '/onboarding/step-2',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const OnboardingStep3Route = OnboardingStep3RouteImport.update({
+  id: '/onboarding/step-3',
+  path: '/onboarding/step-3',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const OnboardingWelcomeRoute = OnboardingWelcomeRouteImport.update({
+  id: '/onboarding/welcome',
+  path: '/onboarding/welcome',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SuperAdminPropertiesRoute = SuperAdminPropertiesRouteImport.update({
+  id: '/super-admin/properties',
+  path: '/super-admin/properties',
+  getParentRoute: () => rootRouteImport,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/account': typeof AccountRoute
+  '/activity': typeof ActivityRoute
   '/attendance': typeof AttendanceRoute
+  '/bar': typeof BarRoute
+  '/bookings': typeof BookingsRoute
+  '/calendar': typeof CalendarRoute
+  '/channel-manager': typeof ChannelManagerRoute
+  '/checkin': typeof CheckinRoute
+  '/checkout': typeof CheckoutRoute
   '/dashboard': typeof DashboardRoute
   '/frontdesk': typeof FrontdeskRoute
+  '/guests': typeof GuestsRoute
   '/guide': typeof GuideRoute
   '/housekeeping': typeof HousekeepingRoute
   '/login': typeof LoginRoute
+  '/maintenance': typeof MaintenanceRoute
   '/messages': typeof MessagesRoute
+  '/night-audit': typeof NightAuditRoute
   '/notices': typeof NoticesRoute
   '/payment': typeof PaymentRoute
+  '/properties': typeof PropertiesRoute
   '/reports': typeof ReportsRoute
   '/reservations': typeof ReservationsRoute
   '/restaurant': typeof RestaurantRoute
+  '/rooms': typeof RoomsRoute
+  '/security': typeof SecurityRoute
+  '/security-dashboard': typeof SecurityDashboardRoute
   '/settings': typeof SettingsRoute
   '/staff': typeof StaffRoute
+  '/manager/dashboard': typeof ManagerDashboardRoute
+  '/my-properties/dashboard': typeof MyPropertiesDashboardRoute
+  '/onboarding/change-password': typeof OnboardingChangePasswordRoute
+  '/onboarding/step-1': typeof OnboardingStep1Route
+  '/onboarding/step-2': typeof OnboardingStep2Route
+  '/onboarding/step-3': typeof OnboardingStep3Route
+  '/onboarding/welcome': typeof OnboardingWelcomeRoute
+  '/super-admin/properties': typeof SuperAdminPropertiesRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/account': typeof AccountRoute
+  '/activity': typeof ActivityRoute
   '/attendance': typeof AttendanceRoute
+  '/bar': typeof BarRoute
+  '/bookings': typeof BookingsRoute
+  '/calendar': typeof CalendarRoute
+  '/channel-manager': typeof ChannelManagerRoute
+  '/checkin': typeof CheckinRoute
+  '/checkout': typeof CheckoutRoute
   '/dashboard': typeof DashboardRoute
   '/frontdesk': typeof FrontdeskRoute
+  '/guests': typeof GuestsRoute
   '/guide': typeof GuideRoute
   '/housekeeping': typeof HousekeepingRoute
   '/login': typeof LoginRoute
+  '/maintenance': typeof MaintenanceRoute
   '/messages': typeof MessagesRoute
+  '/night-audit': typeof NightAuditRoute
   '/notices': typeof NoticesRoute
   '/payment': typeof PaymentRoute
+  '/properties': typeof PropertiesRoute
   '/reports': typeof ReportsRoute
   '/reservations': typeof ReservationsRoute
   '/restaurant': typeof RestaurantRoute
+  '/rooms': typeof RoomsRoute
+  '/security': typeof SecurityRoute
+  '/security-dashboard': typeof SecurityDashboardRoute
   '/settings': typeof SettingsRoute
   '/staff': typeof StaffRoute
+  '/manager/dashboard': typeof ManagerDashboardRoute
+  '/my-properties/dashboard': typeof MyPropertiesDashboardRoute
+  '/onboarding/change-password': typeof OnboardingChangePasswordRoute
+  '/onboarding/step-1': typeof OnboardingStep1Route
+  '/onboarding/step-2': typeof OnboardingStep2Route
+  '/onboarding/step-3': typeof OnboardingStep3Route
+  '/onboarding/welcome': typeof OnboardingWelcomeRoute
+  '/super-admin/properties': typeof SuperAdminPropertiesRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/account': typeof AccountRoute
+  '/activity': typeof ActivityRoute
   '/attendance': typeof AttendanceRoute
+  '/bar': typeof BarRoute
+  '/bookings': typeof BookingsRoute
+  '/calendar': typeof CalendarRoute
+  '/channel-manager': typeof ChannelManagerRoute
+  '/checkin': typeof CheckinRoute
+  '/checkout': typeof CheckoutRoute
   '/dashboard': typeof DashboardRoute
   '/frontdesk': typeof FrontdeskRoute
+  '/guests': typeof GuestsRoute
   '/guide': typeof GuideRoute
   '/housekeeping': typeof HousekeepingRoute
   '/login': typeof LoginRoute
+  '/maintenance': typeof MaintenanceRoute
   '/messages': typeof MessagesRoute
+  '/night-audit': typeof NightAuditRoute
   '/notices': typeof NoticesRoute
   '/payment': typeof PaymentRoute
+  '/properties': typeof PropertiesRoute
   '/reports': typeof ReportsRoute
   '/reservations': typeof ReservationsRoute
   '/restaurant': typeof RestaurantRoute
+  '/rooms': typeof RoomsRoute
+  '/security': typeof SecurityRoute
+  '/security-dashboard': typeof SecurityDashboardRoute
   '/settings': typeof SettingsRoute
   '/staff': typeof StaffRoute
+  '/manager/dashboard': typeof ManagerDashboardRoute
+  '/my-properties/dashboard': typeof MyPropertiesDashboardRoute
+  '/onboarding/change-password': typeof OnboardingChangePasswordRoute
+  '/onboarding/step-1': typeof OnboardingStep1Route
+  '/onboarding/step-2': typeof OnboardingStep2Route
+  '/onboarding/step-3': typeof OnboardingStep3Route
+  '/onboarding/welcome': typeof OnboardingWelcomeRoute
+  '/super-admin/properties': typeof SuperAdminPropertiesRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
     | '/'
     | '/account'
+    | '/activity'
     | '/attendance'
+    | '/bar'
+    | '/bookings'
+    | '/calendar'
+    | '/channel-manager'
+    | '/checkin'
+    | '/checkout'
     | '/dashboard'
     | '/frontdesk'
+    | '/guests'
     | '/guide'
     | '/housekeeping'
     | '/login'
+    | '/maintenance'
     | '/messages'
+    | '/night-audit'
     | '/notices'
     | '/payment'
+    | '/properties'
     | '/reports'
     | '/reservations'
     | '/restaurant'
+    | '/rooms'
+    | '/security'
+    | '/security-dashboard'
     | '/settings'
     | '/staff'
+    | '/manager/dashboard'
+    | '/my-properties/dashboard'
+    | '/onboarding/change-password'
+    | '/onboarding/step-1'
+    | '/onboarding/step-2'
+    | '/onboarding/step-3'
+    | '/onboarding/welcome'
+    | '/super-admin/properties'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
     | '/account'
+    | '/activity'
     | '/attendance'
+    | '/bar'
+    | '/bookings'
+    | '/calendar'
+    | '/channel-manager'
+    | '/checkin'
+    | '/checkout'
     | '/dashboard'
     | '/frontdesk'
+    | '/guests'
     | '/guide'
     | '/housekeeping'
     | '/login'
+    | '/maintenance'
     | '/messages'
+    | '/night-audit'
     | '/notices'
     | '/payment'
+    | '/properties'
     | '/reports'
     | '/reservations'
     | '/restaurant'
+    | '/rooms'
+    | '/security'
+    | '/security-dashboard'
     | '/settings'
     | '/staff'
+    | '/manager/dashboard'
+    | '/my-properties/dashboard'
+    | '/onboarding/change-password'
+    | '/onboarding/step-1'
+    | '/onboarding/step-2'
+    | '/onboarding/step-3'
+    | '/onboarding/welcome'
+    | '/super-admin/properties'
   id:
     | '__root__'
     | '/'
     | '/account'
+    | '/activity'
     | '/attendance'
+    | '/bar'
+    | '/bookings'
+    | '/calendar'
+    | '/channel-manager'
+    | '/checkin'
+    | '/checkout'
     | '/dashboard'
     | '/frontdesk'
+    | '/guests'
     | '/guide'
     | '/housekeeping'
     | '/login'
+    | '/maintenance'
     | '/messages'
+    | '/night-audit'
     | '/notices'
     | '/payment'
+    | '/properties'
     | '/reports'
     | '/reservations'
     | '/restaurant'
+    | '/rooms'
+    | '/security'
+    | '/security-dashboard'
     | '/settings'
     | '/staff'
+    | '/manager/dashboard'
+    | '/my-properties/dashboard'
+    | '/onboarding/change-password'
+    | '/onboarding/step-1'
+    | '/onboarding/step-2'
+    | '/onboarding/step-3'
+    | '/onboarding/welcome'
+    | '/super-admin/properties'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   AccountRoute: typeof AccountRoute
+  ActivityRoute: typeof ActivityRoute
   AttendanceRoute: typeof AttendanceRoute
+  BarRoute: typeof BarRoute
+  BookingsRoute: typeof BookingsRoute
+  CalendarRoute: typeof CalendarRoute
+  ChannelManagerRoute: typeof ChannelManagerRoute
+  CheckinRoute: typeof CheckinRoute
+  CheckoutRoute: typeof CheckoutRoute
   DashboardRoute: typeof DashboardRoute
   FrontdeskRoute: typeof FrontdeskRoute
+  GuestsRoute: typeof GuestsRoute
   GuideRoute: typeof GuideRoute
   HousekeepingRoute: typeof HousekeepingRoute
   LoginRoute: typeof LoginRoute
+  MaintenanceRoute: typeof MaintenanceRoute
   MessagesRoute: typeof MessagesRoute
+  NightAuditRoute: typeof NightAuditRoute
   NoticesRoute: typeof NoticesRoute
   PaymentRoute: typeof PaymentRoute
+  PropertiesRoute: typeof PropertiesRoute
   ReportsRoute: typeof ReportsRoute
   ReservationsRoute: typeof ReservationsRoute
   RestaurantRoute: typeof RestaurantRoute
+  RoomsRoute: typeof RoomsRoute
+  SecurityRoute: typeof SecurityRoute
+  SecurityDashboardRoute: typeof SecurityDashboardRoute
   SettingsRoute: typeof SettingsRoute
   StaffRoute: typeof StaffRoute
+  ManagerDashboardRoute: typeof ManagerDashboardRoute
+  MyPropertiesDashboardRoute: typeof MyPropertiesDashboardRoute
+  OnboardingChangePasswordRoute: typeof OnboardingChangePasswordRoute
+  OnboardingStep1Route: typeof OnboardingStep1Route
+  OnboardingStep2Route: typeof OnboardingStep2Route
+  OnboardingStep3Route: typeof OnboardingStep3Route
+  OnboardingWelcomeRoute: typeof OnboardingWelcomeRoute
+  SuperAdminPropertiesRoute: typeof SuperAdminPropertiesRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -254,11 +541,60 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AccountRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/activity': {
+      id: '/activity'
+      path: '/activity'
+      fullPath: '/activity'
+      preLoaderRoute: typeof ActivityRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/attendance': {
       id: '/attendance'
       path: '/attendance'
       fullPath: '/attendance'
       preLoaderRoute: typeof AttendanceRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/bar': {
+      id: '/bar'
+      path: '/bar'
+      fullPath: '/bar'
+      preLoaderRoute: typeof BarRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/bookings': {
+      id: '/bookings'
+      path: '/bookings'
+      fullPath: '/bookings'
+      preLoaderRoute: typeof BookingsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/calendar': {
+      id: '/calendar'
+      path: '/calendar'
+      fullPath: '/calendar'
+      preLoaderRoute: typeof CalendarRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/channel-manager': {
+      id: '/channel-manager'
+      path: '/channel-manager'
+      fullPath: '/channel-manager'
+      preLoaderRoute: typeof ChannelManagerRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/checkin': {
+      id: '/checkin'
+      path: '/checkin'
+      fullPath: '/checkin'
+      preLoaderRoute: typeof CheckinRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/checkout': {
+      id: '/checkout'
+      path: '/checkout'
+      fullPath: '/checkout'
+      preLoaderRoute: typeof CheckoutRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/dashboard': {
@@ -273,6 +609,13 @@ declare module '@tanstack/react-router' {
       path: '/frontdesk'
       fullPath: '/frontdesk'
       preLoaderRoute: typeof FrontdeskRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/guests': {
+      id: '/guests'
+      path: '/guests'
+      fullPath: '/guests'
+      preLoaderRoute: typeof GuestsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/guide': {
@@ -296,11 +639,25 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof LoginRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/maintenance': {
+      id: '/maintenance'
+      path: '/maintenance'
+      fullPath: '/maintenance'
+      preLoaderRoute: typeof MaintenanceRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/messages': {
       id: '/messages'
       path: '/messages'
       fullPath: '/messages'
       preLoaderRoute: typeof MessagesRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/night-audit': {
+      id: '/night-audit'
+      path: '/night-audit'
+      fullPath: '/night-audit'
+      preLoaderRoute: typeof NightAuditRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/notices': {
@@ -315,6 +672,13 @@ declare module '@tanstack/react-router' {
       path: '/payment'
       fullPath: '/payment'
       preLoaderRoute: typeof PaymentRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/properties': {
+      id: '/properties'
+      path: '/properties'
+      fullPath: '/properties'
+      preLoaderRoute: typeof PropertiesRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/reports': {
@@ -338,6 +702,27 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof RestaurantRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/rooms': {
+      id: '/rooms'
+      path: '/rooms'
+      fullPath: '/rooms'
+      preLoaderRoute: typeof RoomsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/security': {
+      id: '/security'
+      path: '/security'
+      fullPath: '/security'
+      preLoaderRoute: typeof SecurityRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/security-dashboard': {
+      id: '/security-dashboard'
+      path: '/security-dashboard'
+      fullPath: '/security-dashboard'
+      preLoaderRoute: typeof SecurityDashboardRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/settings': {
       id: '/settings'
       path: '/settings'
@@ -352,26 +737,104 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof StaffRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/manager/dashboard': {
+      id: '/manager/dashboard'
+      path: '/manager/dashboard'
+      fullPath: '/manager/dashboard'
+      preLoaderRoute: typeof ManagerDashboardRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/my-properties/dashboard': {
+      id: '/my-properties/dashboard'
+      path: '/my-properties/dashboard'
+      fullPath: '/my-properties/dashboard'
+      preLoaderRoute: typeof MyPropertiesDashboardRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/onboarding/change-password': {
+      id: '/onboarding/change-password'
+      path: '/onboarding/change-password'
+      fullPath: '/onboarding/change-password'
+      preLoaderRoute: typeof OnboardingChangePasswordRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/onboarding/step-1': {
+      id: '/onboarding/step-1'
+      path: '/onboarding/step-1'
+      fullPath: '/onboarding/step-1'
+      preLoaderRoute: typeof OnboardingStep1RouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/onboarding/step-2': {
+      id: '/onboarding/step-2'
+      path: '/onboarding/step-2'
+      fullPath: '/onboarding/step-2'
+      preLoaderRoute: typeof OnboardingStep2RouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/onboarding/step-3': {
+      id: '/onboarding/step-3'
+      path: '/onboarding/step-3'
+      fullPath: '/onboarding/step-3'
+      preLoaderRoute: typeof OnboardingStep3RouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/onboarding/welcome': {
+      id: '/onboarding/welcome'
+      path: '/onboarding/welcome'
+      fullPath: '/onboarding/welcome'
+      preLoaderRoute: typeof OnboardingWelcomeRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/super-admin/properties': {
+      id: '/super-admin/properties'
+      path: '/super-admin/properties'
+      fullPath: '/super-admin/properties'
+      preLoaderRoute: typeof SuperAdminPropertiesRouteImport
+      parentRoute: typeof rootRouteImport
+    }
   }
 }
 
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   AccountRoute: AccountRoute,
+  ActivityRoute: ActivityRoute,
   AttendanceRoute: AttendanceRoute,
+  BarRoute: BarRoute,
+  BookingsRoute: BookingsRoute,
+  CalendarRoute: CalendarRoute,
+  ChannelManagerRoute: ChannelManagerRoute,
+  CheckinRoute: CheckinRoute,
+  CheckoutRoute: CheckoutRoute,
   DashboardRoute: DashboardRoute,
   FrontdeskRoute: FrontdeskRoute,
+  GuestsRoute: GuestsRoute,
   GuideRoute: GuideRoute,
   HousekeepingRoute: HousekeepingRoute,
   LoginRoute: LoginRoute,
+  MaintenanceRoute: MaintenanceRoute,
   MessagesRoute: MessagesRoute,
+  NightAuditRoute: NightAuditRoute,
   NoticesRoute: NoticesRoute,
   PaymentRoute: PaymentRoute,
+  PropertiesRoute: PropertiesRoute,
   ReportsRoute: ReportsRoute,
   ReservationsRoute: ReservationsRoute,
   RestaurantRoute: RestaurantRoute,
+  RoomsRoute: RoomsRoute,
+  SecurityRoute: SecurityRoute,
+  SecurityDashboardRoute: SecurityDashboardRoute,
   SettingsRoute: SettingsRoute,
   StaffRoute: StaffRoute,
+  ManagerDashboardRoute: ManagerDashboardRoute,
+  MyPropertiesDashboardRoute: MyPropertiesDashboardRoute,
+  OnboardingChangePasswordRoute: OnboardingChangePasswordRoute,
+  OnboardingStep1Route: OnboardingStep1Route,
+  OnboardingStep2Route: OnboardingStep2Route,
+  OnboardingStep3Route: OnboardingStep3Route,
+  OnboardingWelcomeRoute: OnboardingWelcomeRoute,
+  SuperAdminPropertiesRoute: SuperAdminPropertiesRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

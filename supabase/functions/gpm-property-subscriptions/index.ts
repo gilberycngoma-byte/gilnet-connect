@@ -6,7 +6,10 @@ const corsHeaders = {
   "Access-Control-Allow-Methods": "POST, OPTIONS",
 };
 
-type RequestBody = { action: "list" } | { action: "select"; planId: string };
+type RequestBody =
+  | { action: "list" }
+  | { action: "select"; planId: string }
+  | { action: "update_billing_contact"; billingEmail: string | null; billingPhone: string | null };
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -30,6 +33,19 @@ function parseRequest(value: unknown): RequestBody | null {
     )
   ) {
     return { action: "select", planId: value["planId"] };
+  }
+  if (
+    value["action"] === "update_billing_contact" &&
+    (typeof value["billingEmail"] === "string" || value["billingEmail"] === null) &&
+    (typeof value["billingPhone"] === "string" || value["billingPhone"] === null)
+  ) {
+    return {
+      action: "update_billing_contact",
+      billingEmail:
+        typeof value["billingEmail"] === "string" ? value["billingEmail"].trim() || null : null,
+      billingPhone:
+        typeof value["billingPhone"] === "string" ? value["billingPhone"].trim() || null : null,
+    };
   }
   return null;
 }
@@ -83,16 +99,19 @@ Deno.serve(async (request) => {
         403,
       );
     }
-    if (input.action === "select" && role.role !== "Admin") {
+    if (input.action !== "list" && role.role !== "Admin") {
       return jsonResponse(
-        { error: "Only the property Admin can select a subscription plan." },
+        {
+          error:
+            "Only the property Admin can update billing contacts or select a subscription plan.",
+        },
         403,
       );
     }
 
     const { data: property, error: propertyError } = await adminClient
       .from("properties")
-      .select("code,name,billing_email")
+      .select("code,name,billing_email,billing_phone")
       .eq("code", role.property_code)
       .maybeSingle();
     if (propertyError || !property) {
@@ -115,17 +134,15 @@ Deno.serve(async (request) => {
 
       if (role.role !== "Admin") {
         return jsonResponse({
-          property: { code: property.code, name: property.name, billingEmail: null },
+          property: {
+            code: property.code,
+            name: property.name,
+            billingEmail: null,
+            billingPhone: null,
+          },
           plans: [],
           subscription,
         });
-      }
-
-      if (!property.billing_email) {
-        return jsonResponse(
-          { error: "Set a property billing email before viewing subscription plans." },
-          409,
-        );
       }
 
       const { data: plans, error: plansError } = await adminClient
@@ -143,15 +160,55 @@ Deno.serve(async (request) => {
           code: property.code,
           name: property.name,
           billingEmail: property.billing_email,
+          billingPhone: property.billing_phone,
         },
         plans: plans ?? [],
         subscription,
       });
     }
 
-    if (!property.billing_email) {
+    if (input.action === "update_billing_contact") {
+      if (!input.billingEmail && !input.billingPhone) {
+        return jsonResponse({ error: "Add a billing email address or phone number." }, 400);
+      }
+      if (input.billingEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(input.billingEmail)) {
+        return jsonResponse({ error: "Enter a valid billing email address." }, 400);
+      }
+      if (
+        input.billingPhone &&
+        (!/^\+?[\d\s().-]{7,24}$/.test(input.billingPhone) ||
+          input.billingPhone.replace(/\D/g, "").length < 7 ||
+          input.billingPhone.replace(/\D/g, "").length > 15)
+      ) {
+        return jsonResponse({ error: "Enter a valid billing phone number." }, 400);
+      }
+
+      const { error: updateError } = await adminClient
+        .from("properties")
+        .update({
+          billing_email: input.billingEmail?.toLowerCase() ?? null,
+          billing_phone: input.billingPhone,
+        })
+        .eq("code", property.code);
+      if (updateError) {
+        console.error("Property billing contact update failed.", updateError);
+        return jsonResponse(
+          {
+            error:
+              "The billing contact could not be saved. Check whether the email is already in use.",
+          },
+          409,
+        );
+      }
+      return jsonResponse({ ok: true });
+    }
+
+    if (!property.billing_email && !property.billing_phone) {
       return jsonResponse(
-        { error: "Set a property billing email before selecting a subscription plan." },
+        {
+          error:
+            "Set a property billing email or phone number before selecting a subscription plan.",
+        },
         409,
       );
     }

@@ -3,8 +3,7 @@ import type { Department } from "./types";
 export type MessageRecipient = { id: string; name: string; department: string };
 
 export type MessageDestination =
-  | { kind: "department"; department: Department }
-  | { kind: "private"; recipient: MessageRecipient };
+  { kind: "department"; department: Department } | { kind: "private"; recipient: MessageRecipient };
 
 export function resolveMessageDestination(
   department: Department | null,

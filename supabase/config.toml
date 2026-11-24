@@ -21,6 +21,9 @@ verify_jwt = true
 [functions.gpm-property-backup-worker]
 verify_jwt = false
 
+[functions.gpm-security-dashboard]
+verify_jwt = true
+
 [auth.email]
 otp_length = 6
 otp_expiry = 600

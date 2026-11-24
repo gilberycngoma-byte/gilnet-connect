@@ -1,9 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { invoke, getSession } = vi.hoisted(() => ({ invoke: vi.fn(), getSession: vi.fn() }));
+const { invoke, getSession, rpc } = vi.hoisted(() => ({
+  invoke: vi.fn(),
+  getSession: vi.fn(),
+  rpc: vi.fn(),
+}));
 
 vi.mock("@/integrations/supabase/client", () => ({
-  supabase: { auth: { getSession }, functions: { invoke } },
+  supabase: { auth: { getSession }, functions: { invoke }, rpc },
 }));
 vi.mock("@capacitor/core", () => ({
   Capacitor: { isNativePlatform: () => true },
@@ -27,6 +31,7 @@ import { manageStaff } from "@/lib/staff.functions";
 
 beforeEach(() => {
   invoke.mockReset();
+  rpc.mockReset();
   getSession.mockReset().mockResolvedValue({
     data: { session: { access_token: "test-access-token" } },
     error: null,
@@ -59,8 +64,10 @@ describe("GILNET mobile API errors", () => {
     const shiftInput = {
       date: "2026-11-16",
       department: "Maintenance" as const,
-      shift_pattern: "Morning and Night" as const,
+      shift_pattern: "Morning" as const,
       reporting_time: "07:00",
+      shift_start: "07:00",
+      shift_end: "17:00",
       grace_minutes: 10,
     };
 
@@ -93,6 +100,83 @@ describe("GILNET mobile API errors", () => {
       body: { action: "save_work_shift", data: shiftInput },
       headers: { Authorization: "Bearer test-access-token" },
     });
+  });
+
+  it("uses the authenticated attendance RPC when the Edge Function does not support the action", async () => {
+    const attendance = {
+      id: "attendance-1",
+      user_id: "staff-1",
+      staff_name: "Amina Banda",
+      department: "Front Office",
+      shift_date: "2026-11-22",
+      check_in: "2026-11-22T06:55:00.000Z",
+      check_out: null,
+      reporting_time: "07:00",
+      grace_minutes: 10,
+      shift_pattern: "Morning",
+      is_late: false,
+      late_minutes: 0,
+    };
+    invoke.mockResolvedValue({
+      data: null,
+      error: {
+        message: "Edge Function returned a non-2xx status code",
+        context: new Response(
+          JSON.stringify({ error: "The requested GILNET action is not supported." }),
+          { status: 400 },
+        ),
+      },
+    });
+    rpc.mockResolvedValue({ data: attendance, error: null });
+
+    await expect(checkIn()).resolves.toEqual(attendance);
+    expect(rpc).toHaveBeenCalledWith("gpm_check_in", {});
+  });
+
+  it("uses the authenticated check-out RPC when the Edge Function does not support the action", async () => {
+    const attendance = {
+      id: "attendance-1",
+      user_id: "staff-1",
+      staff_name: "Amina Banda",
+      department: "Front Office",
+      shift_date: "2026-11-22",
+      check_in: "2026-11-22T06:55:00.000Z",
+      check_out: "2026-11-22T15:00:00.000Z",
+      reporting_time: "07:00",
+      grace_minutes: 10,
+      shift_pattern: "Morning",
+      is_late: false,
+      late_minutes: 0,
+    };
+    invoke.mockResolvedValue({
+      data: null,
+      error: {
+        message: "Edge Function returned a non-2xx status code",
+        context: new Response(
+          JSON.stringify({ error: "The requested GILNET action is not supported." }),
+          { status: 400 },
+        ),
+      },
+    });
+    rpc.mockResolvedValue({ data: attendance, error: null });
+
+    await expect(checkOut()).resolves.toEqual(attendance);
+    expect(rpc).toHaveBeenCalledWith("gpm_check_out", {});
+  });
+
+  it("does not use the attendance RPC fallback for unrelated Edge Function failures", async () => {
+    invoke.mockResolvedValue({
+      data: null,
+      error: {
+        message: "Edge Function returned a non-2xx status code",
+        context: new Response(JSON.stringify({ error: "Network access denied." }), {
+          status: 403,
+        }),
+      },
+    });
+
+    await expect(checkIn()).rejects.toThrow("Network access denied.");
+    expect(rpc).not.toHaveBeenCalled();
   });
 
   it("uses the authenticated Edge Function for browser staff management", async () => {

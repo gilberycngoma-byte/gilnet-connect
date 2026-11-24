@@ -1,12 +1,6 @@
 import type { Property } from "@/lib/types";
 
-export function PropertyHeader({
-  code,
-  property,
-}: {
-  code: string;
-  property: Property | null;
-}) {
+export function PropertyHeader({ code, property }: { code: string; property: Property | null }) {
   const name = property?.name?.trim() || code || "Property";
   const initials = name
     .split(/\s+/)

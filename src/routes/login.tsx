@@ -81,7 +81,7 @@ function LoginPageContent() {
   const [aboutText, setAboutText] = useState(DEFAULT_GPM_ABOUT_TEXT);
   const [aboutError, setAboutError] = useState("");
   const [mode, setMode] = useState<"login" | "create">("login");
-  const [code, setCode] = useState("LUS001");
+  const [code, setCode] = useState("");
   const [identifier, setIdentifier] = useState("");
   const [loginMode, setLoginMode] = useState<LoginMode>("staff");
   const [password, setPassword] = useState("");
@@ -188,7 +188,13 @@ function LoginPageContent() {
     }
     const current = getCurrentUser();
     if (current) {
-      navigate({ to: homeFor(current.role), replace: true });
+      if (current.role === "property_admin" && current.temp_password_changed === false) {
+        navigate({ to: "/onboarding/change-password", replace: true });
+      } else if (current.role === "property_admin" && current.onboarding_completed === false) {
+        navigate({ to: "/onboarding/welcome", replace: true });
+      } else {
+        navigate({ to: homeFor(current.role), replace: true });
+      }
       return;
     }
     const r = getRemembered();
@@ -239,7 +245,13 @@ function LoginPageContent() {
       migrateLocalData(session.property_code);
       resumeSync();
       await synchronize();
-      navigate({ to: homeFor(session.role), replace: true });
+      if (session.role === "property_admin" && session.temp_password_changed === false) {
+        navigate({ to: "/onboarding/change-password", replace: true });
+      } else if (session.role === "property_admin" && session.onboarding_completed === false) {
+        navigate({ to: "/onboarding/welcome", replace: true });
+      } else {
+        navigate({ to: homeFor(session.role), replace: true });
+      }
     },
     [navigate],
   );
@@ -641,7 +653,7 @@ function LoginPageContent() {
                 id="code"
                 value={code}
                 onChange={(e) => setCode(e.target.value.toUpperCase())}
-                placeholder="LUS001"
+                placeholder="Your property code"
               />
             </div>
           )}

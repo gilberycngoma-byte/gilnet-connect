@@ -1,6 +1,12 @@
 export const LUSAKA_OFFSET_MINUTES = 120;
 export const DEFAULT_REPORTING_TIME = "07:00";
 export const DEFAULT_GRACE_MINUTES = 10;
+export const SHIFT_WINDOWS = {
+  Morning: { start: "07:00", end: "17:00" },
+  Afternoon: { start: "14:00", end: "22:00" },
+  Night: { start: "17:00", end: "07:00" },
+} as const;
+export const WEEKLY_SHIFT_OPTIONS = ["Morning", "Afternoon", "Night", "Off"] as const;
 
 export function lusakaParts(iso: string): { date: string; minutes: number } {
   const shifted = new Date(new Date(iso).getTime() + LUSAKA_OFFSET_MINUTES * 60_000);

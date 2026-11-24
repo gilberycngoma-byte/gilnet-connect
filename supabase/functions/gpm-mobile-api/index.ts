@@ -15,6 +15,10 @@ const roles = [
   "Housekeeping",
   "Maintenance",
   "Restaurant",
+  "staff",
+  "property_admin",
+  "property_manager",
+  "super_admin",
 ] as const;
 type StaffRole = (typeof roles)[number];
 type Action = "list" | "create" | "update" | "delete" | "reset_pin" | "send_password_reset";
@@ -27,6 +31,8 @@ type StaffInput = {
   password?: string;
   pin?: string;
   role?: StaffRole;
+  department?: string;
+  shift_pattern?: "Morning" | "Afternoon" | "Night";
 };
 type Caller = {
   id: string;
@@ -38,6 +44,7 @@ type AttendanceRow = {
   user_id: string;
   staff_name: string;
   department: string;
+  shift_pattern: "Morning" | "Afternoon" | "Night";
   shift_date: string;
   check_in: string;
   check_out: string | null;
@@ -50,19 +57,31 @@ type WorkShift = {
   id: string;
   shift_date: string;
   department: string;
-  shift_pattern: "Morning and Night" | "Morning and Afternoon";
+  shift_pattern: "Morning" | "Afternoon" | "Night";
   reporting_time: string;
+  shift_start: string;
+  shift_end: string;
   grace_minutes: number;
 };
 type AttendanceBoardInput = { date: string; department?: string };
 type SaveWorkShiftInput = {
   date: string;
   department: string;
-  shift_pattern: "Morning and Night" | "Morning and Afternoon";
+  shift_pattern: "Morning" | "Afternoon" | "Night";
   reporting_time: string;
+  shift_start: string;
+  shift_end: string;
   grace_minutes: number;
 };
 type AttendanceNetworkInput = { label: string };
+type WeeklyShiftAssignmentInput = {
+  staff_user_id: string;
+  week_start: string;
+  day_index: number;
+  shift_pattern: "Morning" | "Afternoon" | "Night" | "Off";
+  start_time: string;
+  end_time: string;
+};
 type OwnStaffPinInput = {
   currentPin?: string;
   newPin: string;
@@ -78,22 +97,27 @@ const attendanceDepartments = [
   "Security",
   "Admin",
 ] as const;
-const attendanceShiftPatterns = ["Morning and Night", "Morning and Afternoon"] as const;
+const attendanceShiftPatterns = ["Morning", "Afternoon", "Night"] as const;
 function isAttendanceShiftPattern(value: string): value is SaveWorkShiftInput["shift_pattern"] {
   return attendanceShiftPatterns.some((pattern) => pattern === value);
 }
 const attendanceSelect =
-  "id, user_id, staff_name, department, shift_date, check_in, check_out, reporting_time, grace_minutes, is_late, late_minutes";
-const shiftSelect = "id, shift_date, department, shift_pattern, reporting_time, grace_minutes";
+  "id, user_id, staff_name, department, shift_pattern, shift_date, check_in, check_out, reporting_time, grace_minutes, is_late, late_minutes";
+const shiftSelect =
+  "id, shift_date, department, shift_pattern, reporting_time, shift_start, shift_end, grace_minutes";
 
 const departmentForRole: Record<StaffRole, string> = {
   Admin: "Admin",
   Manager: "Admin",
   Supervisor: "Admin",
+  property_admin: "Admin",
+  property_manager: "Admin",
+  super_admin: "Admin",
   "Front Desk": "Front Office",
   Housekeeping: "Housekeeping",
   Maintenance: "Maintenance",
   Restaurant: "Food and Beverage",
+  staff: "Front Office",
 };
 
 function apiError(status: number, message: string): ApiError {
@@ -140,6 +164,8 @@ function parseSaveWorkShiftInput(value: unknown): SaveWorkShiftInput {
   const department = optionalString(value["department"], "Department");
   const shiftPattern = optionalString(value["shift_pattern"], "Shift pattern");
   const reportingTime = optionalString(value["reporting_time"], "Reporting time");
+  const shiftStart = optionalString(value["shift_start"], "Shift start");
+  const shiftEnd = optionalString(value["shift_end"], "Shift end");
   const graceMinutes = value["grace_minutes"];
   if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
     throw apiError(400, "Choose a valid reporting date.");
@@ -152,6 +178,12 @@ function parseSaveWorkShiftInput(value: unknown): SaveWorkShiftInput {
   }
   if (!reportingTime || !/^([01]\d|2[0-3]):[0-5]\d$/.test(reportingTime)) {
     throw apiError(400, "Choose a valid reporting time.");
+  }
+  if (!shiftStart || !/^([01]\d|2[0-3]):[0-5]\d$/.test(shiftStart)) {
+    throw apiError(400, "Choose a valid shift start time.");
+  }
+  if (!shiftEnd || !/^([01]\d|2[0-3]):[0-5]\d$/.test(shiftEnd)) {
+    throw apiError(400, "Choose a valid shift end time.");
   }
   if (
     typeof graceMinutes !== "number" ||
@@ -166,6 +198,8 @@ function parseSaveWorkShiftInput(value: unknown): SaveWorkShiftInput {
     department,
     shift_pattern: shiftPattern,
     reporting_time: reportingTime,
+    shift_start: shiftStart,
+    shift_end: shiftEnd,
     grace_minutes: graceMinutes,
   };
 }
@@ -227,6 +261,15 @@ function parseStaffInput(value: unknown): StaffInput {
     }
     input.role = role as StaffRole;
   }
+  const department = optionalString(value["department"], "Department");
+  if (department) input.department = department;
+  const shiftPattern = optionalString(value["shift_pattern"], "Staff shift");
+  if (shiftPattern) {
+    if (!attendanceShiftPatterns.includes(shiftPattern as "Morning" | "Afternoon" | "Night")) {
+      throw apiError(400, "Choose a valid Morning, Afternoon or Night shift.");
+    }
+    input.shift_pattern = shiftPattern as "Morning" | "Afternoon" | "Night";
+  }
   if (
     input.id &&
     !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(input.id)
@@ -278,7 +321,19 @@ function generateTemporaryPassword() {
 }
 
 function departmentForMessageRole(role: StaffRole) {
-  return ["Admin", "Manager", "Supervisor"].includes(role) ? "Management" : role;
+  if (
+    [
+      "property_admin",
+      "property_manager",
+      "super_admin",
+      "Admin",
+      "Manager",
+      "Supervisor",
+    ].includes(role)
+  ) {
+    return "Management";
+  }
+  return role === "staff" ? "Front Desk" : role;
 }
 
 function isPrivateMessageForStaff(value: unknown, staffId: string) {
@@ -328,7 +383,16 @@ async function getCaller(
 }
 
 function requireManager(caller: Caller) {
-  if (!["Admin", "Manager", "Supervisor"].includes(caller.role)) {
+  if (
+    ![
+      "property_admin",
+      "property_manager",
+      "super_admin",
+      "Admin",
+      "Manager",
+      "Supervisor",
+    ].includes(caller.role)
+  ) {
     throw apiError(403, "Only an administrator, manager or supervisor can manage staff.");
   }
 }
@@ -436,7 +500,14 @@ async function loadAttendanceBoard(
   caller: Caller,
   input: AttendanceBoardInput,
 ) {
-  const canManage = ["Admin", "Manager", "Supervisor"].includes(caller.role);
+  const canManage = [
+    "property_admin",
+    "property_manager",
+    "super_admin",
+    "Admin",
+    "Manager",
+    "Supervisor",
+  ].includes(caller.role);
   let attendanceQuery = admin
     .from("staff_attendance")
     .select(attendanceSelect)
@@ -508,29 +579,138 @@ async function loadAttendanceBoard(
   };
 }
 
-async function checkAttendanceIn(
-  admin: ReturnType<typeof createClient>,
-  caller: Caller,
-  _request: Request,
-) {
-  const { data, error } = await admin.rpc("gpm_check_in", {
-    p_user_id: caller.id,
-    p_client_ip: null,
-  });
-  if (error) throw error;
-  return data as AttendanceRow;
+async function checkAttendanceIn(admin: ReturnType<typeof createClient>, caller: Caller) {
+  const now = new Date();
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Africa/Lusaka",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(now);
+  const local = Object.fromEntries(parts.map(({ type, value }) => [type, value]));
+  const shiftDate = `${local["year"]}-${local["month"]}-${local["day"]}`;
+  const localMinutes = Number(local["hour"]) * 60 + Number(local["minute"]);
+
+  const attendanceQuery = () =>
+    admin
+      .from("staff_attendance")
+      .select(attendanceSelect)
+      .eq("property_code", caller.propertyCode)
+      .eq("user_id", caller.id)
+      .eq("shift_date", shiftDate);
+  const { data: existing, error: existingError } = await attendanceQuery().maybeSingle();
+  if (existingError) throw existingError;
+  if (existing) return existing as AttendanceRow;
+
+  const { data: profile, error: profileError } = await admin
+    .from("profiles")
+    .select("name")
+    .eq("id", caller.id)
+    .eq("property_code", caller.propertyCode)
+    .maybeSingle();
+  if (profileError) throw profileError;
+  if (!profile?.name) throw apiError(400, "Your staff profile is missing.");
+
+  const { data: staff, error: staffError } = await admin
+    .from("staff_members")
+    .select("department, shift_pattern")
+    .eq("auth_user_id", caller.id)
+    .eq("property_code", caller.propertyCode)
+    .eq("active", true)
+    .maybeSingle();
+  if (staffError) throw staffError;
+  const department = staff?.department || departmentForRole[caller.role] || "Front Office";
+  const localDate = new Date(`${shiftDate}T00:00:00Z`);
+  const dayIndex = (localDate.getUTCDay() + 6) % 7;
+  localDate.setUTCDate(localDate.getUTCDate() - dayIndex);
+  const weekStart = localDate.toISOString().slice(0, 10);
+  const { data: weeklyShift, error: weeklyShiftError } = await admin
+    .from("staff_shift_assignments")
+    .select("shift_pattern, start_time")
+    .eq("property_code", caller.propertyCode)
+    .eq("staff_user_id", caller.id)
+    .eq("week_start", weekStart)
+    .eq("day_index", dayIndex)
+    .maybeSingle();
+  if (weeklyShiftError) throw weeklyShiftError;
+  if (weeklyShift?.shift_pattern === "Off") {
+    throw apiError(400, "You are scheduled off today.");
+  }
+  const shiftPattern = weeklyShift?.shift_pattern ?? staff?.shift_pattern ?? "Morning";
+  if (!isAttendanceShiftPattern(shiftPattern)) {
+    throw apiError(500, "Your staff profile has an invalid shift pattern.");
+  }
+
+  const { data: shift, error: shiftError } = await admin
+    .from("work_shifts")
+    .select("reporting_time, grace_minutes")
+    .eq("property_code", caller.propertyCode)
+    .eq("shift_date", shiftDate)
+    .eq("department", department)
+    .eq("shift_pattern", shiftPattern)
+    .maybeSingle();
+  if (shiftError) throw shiftError;
+  const defaultReportingTime = {
+    Morning: "07:00:00",
+    Afternoon: "14:00:00",
+    Night: "17:00:00",
+  }[shiftPattern];
+  const reportingTime = weeklyShift?.start_time ?? shift?.reporting_time ?? defaultReportingTime;
+  const reportingMinutes =
+    Number(reportingTime.slice(0, 2)) * 60 + Number(reportingTime.slice(3, 5));
+  const graceMinutes = shift?.grace_minutes ?? 10;
+
+  const { error: insertError } = await admin.from("staff_attendance").upsert(
+    {
+      property_code: caller.propertyCode,
+      user_id: caller.id,
+      staff_name: profile.name,
+      department,
+      shift_pattern: shiftPattern,
+      shift_date: shiftDate,
+      check_in: now.toISOString(),
+      reporting_time: reportingTime,
+      grace_minutes: graceMinutes,
+      is_late: localMinutes > reportingMinutes + graceMinutes,
+      late_minutes: Math.max(0, localMinutes - reportingMinutes),
+    },
+    { onConflict: "property_code,user_id,shift_date", ignoreDuplicates: true },
+  );
+  if (insertError) throw insertError;
+
+  const { data: saved, error: savedError } = await attendanceQuery().single();
+  if (savedError) throw savedError;
+  return saved as AttendanceRow;
 }
 
-async function checkAttendanceOut(
-  admin: ReturnType<typeof createClient>,
-  caller: Caller,
-  _request: Request,
-) {
-  const { data, error } = await admin.rpc("gpm_check_out", {
-    p_user_id: caller.id,
-    p_client_ip: null,
-  });
+async function checkAttendanceOut(admin: ReturnType<typeof createClient>, caller: Caller) {
+  const { data: latest, error: latestError } = await admin
+    .from("staff_attendance")
+    .select("id")
+    .eq("property_code", caller.propertyCode)
+    .eq("user_id", caller.id)
+    .is("check_out", null)
+    .order("shift_date", { ascending: false })
+    .order("check_in", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  if (latestError) throw latestError;
+  if (!latest) throw apiError(400, "Check in before checking out.");
+
+  const { data, error } = await admin
+    .from("staff_attendance")
+    .update({ check_out: new Date().toISOString() })
+    .eq("id", latest.id)
+    .eq("property_code", caller.propertyCode)
+    .eq("user_id", caller.id)
+    .is("check_out", null)
+    .select(attendanceSelect)
+    .maybeSingle();
   if (error) throw error;
+  if (!data) throw apiError(409, "This attendance record was already checked out.");
   return data as AttendanceRow;
 }
 
@@ -554,8 +734,17 @@ async function saveWorkShift(
   caller: Caller,
   input: SaveWorkShiftInput,
 ) {
-  if (!["Admin", "Manager"].includes(caller.role)) {
-    throw apiError(403, "Only an administrator or manager can change reporting times.");
+  if (
+    ![
+      "property_admin",
+      "property_manager",
+      "super_admin",
+      "Admin",
+      "Manager",
+      "Supervisor",
+    ].includes(caller.role)
+  ) {
+    throw apiError(403, "Only an administrator, manager or supervisor can change reporting times.");
   }
   const { error } = await admin.from("work_shifts").upsert(
     {
@@ -564,25 +753,135 @@ async function saveWorkShift(
       department: input.department,
       shift_pattern: input.shift_pattern,
       reporting_time: input.reporting_time,
+      shift_start: input.shift_start,
+      shift_end: input.shift_end,
       grace_minutes: input.grace_minutes,
       created_by: caller.id,
       updated_at: new Date().toISOString(),
     },
-    { onConflict: "property_code,shift_date,department" },
+    { onConflict: "property_code,shift_date,department,shift_pattern" },
   );
   if (error) throw error;
   return { ok: true };
 }
 
 async function deleteWorkShift(admin: ReturnType<typeof createClient>, caller: Caller, id: string) {
-  if (!["Admin", "Manager"].includes(caller.role)) {
-    throw apiError(403, "Only an administrator or manager can change reporting times.");
+  if (
+    ![
+      "property_admin",
+      "property_manager",
+      "super_admin",
+      "Admin",
+      "Manager",
+      "Supervisor",
+    ].includes(caller.role)
+  ) {
+    throw apiError(403, "Only an administrator, manager or supervisor can change reporting times.");
   }
   const { error } = await admin
     .from("work_shifts")
     .delete()
     .eq("id", id)
     .eq("property_code", caller.propertyCode);
+  if (error) throw error;
+  return { ok: true };
+}
+
+function parseWeeklyShiftAssignment(value: unknown): WeeklyShiftAssignmentInput {
+  if (!isRecord(value)) throw apiError(400, "The weekly shift request is invalid.");
+  const staffUserId = optionalString(value["staff_user_id"], "Staff");
+  const weekStart = optionalString(value["week_start"], "Week start");
+  const dayIndex = value["day_index"];
+  const shiftPattern = optionalString(value["shift_pattern"], "Shift");
+  const startTime = optionalString(value["start_time"], "Shift start");
+  const endTime = optionalString(value["end_time"], "Shift end");
+  if (!staffUserId || !/^[0-9a-f-]{36}$/i.test(staffUserId)) {
+    throw apiError(400, "Choose a valid staff member.");
+  }
+  if (!weekStart || !/^\d{4}-\d{2}-\d{2}$/.test(weekStart)) {
+    throw apiError(400, "Choose a valid week start.");
+  }
+  if (typeof dayIndex !== "number" || !Number.isInteger(dayIndex) || dayIndex < 0 || dayIndex > 6) {
+    throw apiError(400, "Choose a valid day.");
+  }
+  if (!shiftPattern || !["Morning", "Afternoon", "Night", "Off"].includes(shiftPattern)) {
+    throw apiError(400, "Choose Morning, Afternoon, Night or Off.");
+  }
+  if (
+    !startTime ||
+    !/^([01]\d|2[0-3]):[0-5]\d$/.test(startTime) ||
+    !endTime ||
+    !/^([01]\d|2[0-3]):[0-5]\d$/.test(endTime)
+  ) {
+    throw apiError(400, "Choose valid shift start and end times.");
+  }
+  return {
+    staff_user_id: staffUserId,
+    week_start: weekStart,
+    day_index: dayIndex,
+    shift_pattern: shiftPattern as "Morning" | "Afternoon" | "Night" | "Off",
+    start_time: startTime,
+    end_time: endTime,
+  };
+}
+
+async function listWeeklyShiftAssignments(
+  admin: ReturnType<typeof createClient>,
+  caller: Caller,
+  weekStart: string,
+) {
+  let query = admin
+    .from("staff_shift_assignments")
+    .select("staff_user_id, week_start, day_index, shift_pattern, start_time, end_time")
+    .eq("property_code", caller.propertyCode)
+    .eq("week_start", weekStart);
+  if (
+    ![
+      "property_admin",
+      "property_manager",
+      "super_admin",
+      "Admin",
+      "Manager",
+      "Supervisor",
+    ].includes(caller.role)
+  ) {
+    query = query.eq("staff_user_id", caller.id);
+  }
+  const { data, error } = await query;
+  if (error) throw error;
+  return data ?? [];
+}
+
+async function saveWeeklyShiftAssignment(
+  admin: ReturnType<typeof createClient>,
+  caller: Caller,
+  input: WeeklyShiftAssignmentInput,
+) {
+  const canManage = [
+    "property_admin",
+    "property_manager",
+    "super_admin",
+    "Admin",
+    "Manager",
+    "Supervisor",
+  ].includes(caller.role);
+  if (!canManage && input.staff_user_id !== caller.id) {
+    throw apiError(403, "Staff can only indicate their own weekly shift.");
+  }
+  const { error } = await admin.from("staff_shift_assignments").upsert(
+    {
+      property_code: caller.propertyCode,
+      staff_user_id: input.staff_user_id,
+      week_start: input.week_start,
+      day_index: input.day_index,
+      shift_pattern: input.shift_pattern,
+      start_time: input.start_time,
+      end_time: input.end_time,
+      confirmed_by: canManage ? caller.id : null,
+      updated_at: new Date().toISOString(),
+    },
+    { onConflict: "property_code,staff_user_id,week_start,day_index" },
+  );
   if (error) throw error;
   return { ok: true };
 }
@@ -612,6 +911,7 @@ async function listStaff(admin: ReturnType<typeof createClient>, propertyCode: s
         password: "",
         role,
         department: member?.department ?? "",
+        shift_pattern: member?.shift_pattern ?? "Morning",
         isStaffMember: !!member,
       };
     }),
@@ -704,7 +1004,8 @@ async function manageStaff(
       property_code: caller.propertyCode,
       company_email: companyEmail,
       staff_name: input.name,
-      department: departmentForRole[input.role],
+      department: input.department ?? departmentForRole[input.role],
+      shift_pattern: input.shift_pattern ?? "Morning",
       role: input.role,
       pin_hash: hashedPin,
       pin_setup_required: !isManagement,
@@ -825,6 +1126,16 @@ async function manageStaff(
           });
           if (metadataUpdate.error) throw metadataUpdate.error;
         }
+      }
+      if (member.data && (input.department !== undefined || input.shift_pattern !== undefined)) {
+        const assignmentUpdate = await admin
+          .from("staff_members")
+          .update({
+            ...(input.department !== undefined ? { department: input.department } : {}),
+            ...(input.shift_pattern !== undefined ? { shift_pattern: input.shift_pattern } : {}),
+          })
+          .eq("auth_user_id", input.id);
+        if (assignmentUpdate.error) throw assignmentUpdate.error;
       }
       if (member.data && input.email) {
         const companyEmail = input.email.trim().toLowerCase();
@@ -1111,9 +1422,9 @@ Deno.serve(async (request) => {
     } else if (body["action"] === "attendance_board") {
       result = await loadAttendanceBoard(admin, caller, parseAttendanceBoardInput(body["data"]));
     } else if (body["action"] === "attendance_check_in") {
-      result = await checkAttendanceIn(admin, caller, request);
+      result = await checkAttendanceIn(admin, caller);
     } else if (body["action"] === "attendance_check_out") {
-      result = await checkAttendanceOut(admin, caller, request);
+      result = await checkAttendanceOut(admin, caller);
     } else if (body["action"] === "attendance_network_status") {
       result = await loadAttendanceNetworkStatus(admin, caller, request);
     } else if (body["action"] === "list_attendance_networks") {
@@ -1139,6 +1450,21 @@ Deno.serve(async (request) => {
     } else if (body["action"] === "delete_work_shift") {
       const { id } = parseDeleteWorkShiftInput(body["data"]);
       result = await deleteWorkShift(admin, caller, id);
+    } else if (body["action"] === "list_weekly_shift_assignments") {
+      const weekStart = optionalString(
+        isRecord(body["data"]) ? body["data"]["week_start"] : undefined,
+        "Week start",
+      );
+      if (!weekStart || !/^\d{4}-\d{2}-\d{2}$/.test(weekStart)) {
+        throw apiError(400, "Choose a valid week start.");
+      }
+      result = await listWeeklyShiftAssignments(admin, caller, weekStart);
+    } else if (body["action"] === "save_weekly_shift_assignment") {
+      result = await saveWeeklyShiftAssignment(
+        admin,
+        caller,
+        parseWeeklyShiftAssignment(body["data"]),
+      );
     } else if (body["action"] === "list_staff_recipients") {
       result = await listStaffRecipients(admin, caller);
     } else if (body["action"] === "list_private_messages") {

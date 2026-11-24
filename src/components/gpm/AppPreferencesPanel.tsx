@@ -1,5 +1,6 @@
 import { Bell, Moon, Sun } from "lucide-react";
 import { toast } from "sonner";
+import { Capacitor } from "@capacitor/core";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { useSession } from "@/lib/auth";
@@ -9,6 +10,7 @@ import {
   updateAppPreferences,
 } from "@/lib/app-preferences";
 import { keys, useStored } from "@/lib/db";
+import { requestAndroidBubblePermission } from "@/lib/floating-bubbles-native";
 
 export function AppPreferencesPanel() {
   const session = useSession();
@@ -120,6 +122,58 @@ export function AppPreferencesPanel() {
         />
       </label>
 
+      <div className="border-b border-brand-border pb-4">
+        <h3 className="text-sm font-semibold">Floating quick-access bubbles</h3>
+        <p className="mt-1 text-xs text-muted-foreground">
+          Keep shortcuts for Rooms, Restaurant, Staff Attendance, and Bookings available across the
+          app. They dim after 10 minutes without activity.
+        </p>
+        <div className="mt-3 space-y-3">
+          {(
+            [
+              ["roomBubble", "Rooms"],
+              ["restaurantBubble", "Restaurant"],
+              ["attendanceBubble", "Staff Attendance"],
+              ["bookingBubble", "Bookings"],
+            ] as const
+          ).map(([key, label]) => (
+            <label key={key} className="flex items-center justify-between gap-4">
+              <span className="text-sm">{label}</span>
+              <Switch
+                checked={preferences[key]}
+                onCheckedChange={(enabled) =>
+                  updateAppPreferences(propertyCode, staffId, { [key]: enabled }, session?.role)
+                }
+                aria-label={`${label} floating bubble`}
+              />
+            </label>
+          ))}
+        </div>
+        {Capacitor.getPlatform() === "android" && (
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-muted p-3">
+            <p className="text-xs text-muted-foreground">
+              To keep bubbles visible outside the app, allow GILNET to display over other apps.
+            </p>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() =>
+                void requestAndroidBubblePermission().catch((error: unknown) => {
+                  toast.error(
+                    error instanceof Error
+                      ? `Could not open Android overlay settings: ${error.message}`
+                      : "Could not open Android overlay settings.",
+                  );
+                })
+              }
+            >
+              Allow overlay
+            </Button>
+          </div>
+        )}
+      </div>
+
       <label className="flex items-center justify-between gap-4 border-b border-brand-border pb-4">
         <span>
           <span className="text-sm font-semibold">Check-in notices</span>
@@ -150,61 +204,6 @@ export function AppPreferencesPanel() {
           aria-label="Desktop notifications"
         />
       </label>
-
-      <div className="space-y-3">
-        <div>
-          <h3 className="text-sm font-semibold">Floating quick-access bubbles</h3>
-          <p className="mt-1 text-xs text-muted-foreground">
-            Show shortcuts for attendance, messages, and notices. These settings are saved for your
-            staff login on this device.
-          </p>
-        </div>
-        <label className="flex items-center justify-between gap-4">
-          <span className="text-sm font-medium">Staff attendance bubble</span>
-          <Switch
-            checked={preferences.floatingAttendanceBubble}
-            onCheckedChange={(enabled) =>
-              updateAppPreferences(
-                propertyCode,
-                staffId,
-                { floatingAttendanceBubble: enabled },
-                session?.role,
-              )
-            }
-            aria-label="Staff attendance bubble"
-          />
-        </label>
-        <label className="flex items-center justify-between gap-4">
-          <span className="text-sm font-medium">Messages bubble</span>
-          <Switch
-            checked={preferences.floatingMessagesBubble}
-            onCheckedChange={(enabled) =>
-              updateAppPreferences(
-                propertyCode,
-                staffId,
-                { floatingMessagesBubble: enabled },
-                session?.role,
-              )
-            }
-            aria-label="Messages bubble"
-          />
-        </label>
-        <label className="flex items-center justify-between gap-4">
-          <span className="text-sm font-medium">Notices bubble</span>
-          <Switch
-            checked={preferences.floatingNoticesBubble}
-            onCheckedChange={(enabled) =>
-              updateAppPreferences(
-                propertyCode,
-                staffId,
-                { floatingNoticesBubble: enabled },
-                session?.role,
-              )
-            }
-            aria-label="Notices bubble"
-          />
-        </label>
-      </div>
     </section>
   );
 }

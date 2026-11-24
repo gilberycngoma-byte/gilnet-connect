@@ -12,7 +12,12 @@ export interface SubscriptionPlan {
 }
 
 export interface PropertySubscriptionData {
-  property: { code: string; name: string; billingEmail: string | null };
+  property: {
+    code: string;
+    name: string;
+    billingEmail: string | null;
+    billingPhone: string | null;
+  };
   plans: SubscriptionPlan[];
   subscription: { plan_id: string; status: string; selected_at: string } | null;
 }
@@ -43,16 +48,27 @@ export async function selectPropertySubscriptionPlan(
   }
 }
 
+export async function updatePropertyBillingContact(
+  client: SupabaseClient,
+  billingEmail: string | null,
+  billingPhone: string | null,
+): Promise<void> {
+  const { data, error } = await client.functions.invoke<unknown>("gpm-property-subscriptions", {
+    body: { action: "update_billing_contact", billingEmail, billingPhone },
+  });
+  if (error) throw new Error(await getFunctionErrorMessage(error));
+  if (!isRecord(data) || data["ok"] !== true) {
+    throw new Error("The property billing contact could not be saved.");
+  }
+}
+
 async function getFunctionErrorMessage(error: { message: string } & object): Promise<string> {
   if ("context" in error && error.context instanceof Response) {
     const body: unknown = await error.context
       .clone()
       .json()
       .catch(() => undefined);
-    if (
-      isRecord(body) &&
-      typeof body["error"] === "string"
-    ) {
+    if (isRecord(body) && typeof body["error"] === "string") {
       return body["error"];
     }
   }
@@ -67,6 +83,8 @@ function isPropertySubscriptionData(value: unknown): value is PropertySubscripti
     typeof value["property"]["name"] === "string" &&
     (typeof value["property"]["billingEmail"] === "string" ||
       value["property"]["billingEmail"] === null) &&
+    (typeof value["property"]["billingPhone"] === "string" ||
+      value["property"]["billingPhone"] === null) &&
     Array.isArray(value["plans"]) &&
     value["plans"].every(isSubscriptionPlan) &&
     (value["subscription"] === null || isSubscription(value["subscription"]))
@@ -90,7 +108,9 @@ function isSubscriptionPlan(value: unknown): value is SubscriptionPlan {
   );
 }
 
-function isSubscription(value: unknown): value is NonNullable<PropertySubscriptionData["subscription"]> {
+function isSubscription(
+  value: unknown,
+): value is NonNullable<PropertySubscriptionData["subscription"]> {
   return (
     isRecord(value) &&
     typeof value["plan_id"] === "string" &&

@@ -14,16 +14,19 @@ import {
 import { useEffect } from "react";
 
 import { Toaster } from "@/components/ui/sonner";
+import { UpdatePopup } from "@/components/gpm/UpdatePopup";
 import appCss from "../styles.css?url";
-import { hasPendingAdminOAuth, initializeAuth, loadIdentity } from '@/lib/auth';
-import { supabase } from '@/integrations/supabase/client';
-import { startSyncLoop, stopSync, resumeSync } from '@/lib/supabaseSync';
-import { registerOfflineApp } from '@/lib/pwa';
-import { InstallAppProvider } from '@/components/gpm/InstallApp';
+import { getCurrentUser, hasPendingAdminOAuth, initializeAuth, loadIdentity } from "@/lib/auth";
+import { supabase } from "@/integrations/supabase/client";
+import { startSyncLoop, stopSync, resumeSync } from "@/lib/supabaseSync";
+import { registerOfflineApp } from "@/lib/pwa";
+import { InstallAppProvider } from "@/components/gpm/InstallApp";
 import { APP_NAME } from "@/lib/version";
 import { getElectronBridge } from "@/lib/electron";
 import { keys, remove } from "@/lib/db";
 import { isPasswordRecoveryCallback } from "@/lib/auth-recovery";
+import { FloatingActionBubbles } from "@/components/gpm/FloatingActionBubbles";
+import { FLOATING_BUBBLES } from "@/lib/floating-bubbles";
 
 function NotFoundComponent() {
   return (
@@ -108,29 +111,53 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
 function RootComponent() {
   const { queryClient } = Route.useRouteContext();
   const router = useRouter();
-  useEffect(()=>{
+  useEffect(() => {
     if (Capacitor.isNativePlatform()) {
-      void SplashScreen.hide().catch((error: unknown) => {
-        console.error("Could not hide the native splash screen after startup.", error);
-      });
+      const hideNativeSplash = () => {
+        void SplashScreen.hide().catch((error: unknown) => {
+          console.error("Could not hide the native splash screen after startup.", error);
+        });
+      };
+      hideNativeSplash();
+      const splashTimeout = window.setTimeout(hideNativeSplash, 5000);
+      return () => window.clearTimeout(splashTimeout);
     }
     void registerOfflineApp();
-    void initializeAuth().then(()=>startSyncLoop());
-    const {data:{subscription}}=supabase.auth.onAuthStateChange(event=>{
-      if(!['SIGNED_IN','SIGNED_OUT','USER_UPDATED'].includes(event))return;
-      if(event==='SIGNED_OUT'){stopSync();remove(keys.session);queryClient.clear();}
-      else setTimeout(()=>void loadIdentity().then(()=>resumeSync()),0);
+    void initializeAuth()
+      .then(() => startSyncLoop())
+      .catch((error: unknown) => {
+        console.error("Could not restore the sign-in state.", error);
+        startSyncLoop();
+      });
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((event) => {
+      if (!["SIGNED_IN", "SIGNED_OUT", "USER_UPDATED"].includes(event)) return;
+      if (event === "SIGNED_OUT") {
+        stopSync();
+        remove(keys.session);
+        queryClient.clear();
+      } else if (event === "USER_UPDATED" && getCurrentUser()) {
+        setTimeout(() => {
+          void loadIdentity()
+            .then(() => resumeSync())
+            .catch((error: unknown) => {
+              console.error("Could not refresh the signed-in account.", error);
+            });
+        }, 0);
+      }
       void router.invalidate();
-      if(event!=='SIGNED_OUT')void queryClient.invalidateQueries();
+      if (event !== "SIGNED_OUT") void queryClient.invalidateQueries();
     });
-    return ()=>subscription.unsubscribe();
-  },[queryClient,router]);
+    return () => subscription.unsubscribe();
+  }, [queryClient, router]);
 
   useEffect(() => {
     let active = true;
     let handledUrl = "";
     let removeNativeListener: (() => Promise<void>) | null = null;
-    let removeElectronListener: (() => void) | null = null;
+    let removeElectronAuthListener: (() => void) | null = null;
+    let removeElectronBubbleListener: (() => void) | null = null;
     let listenerSetupCancelled = false;
 
     const handleRecoveryCallback = async (callbackUrl: string) => {
@@ -148,6 +175,7 @@ function RootComponent() {
       handledUrl = url.href;
 
       try {
+        const hashParams = new URLSearchParams(url.hash.replace(/^#/, ""));
         const callbackError =
           url.searchParams.get("error_description") ||
           url.searchParams.get("error") ||
@@ -156,7 +184,8 @@ function RootComponent() {
         if (callbackError) throw new Error(callbackError);
 
         const accessToken = url.searchParams.get("access_token") ?? hashParams.get("access_token");
-        const refreshToken = url.searchParams.get("refresh_token") ?? hashParams.get("refresh_token");
+        const refreshToken =
+          url.searchParams.get("refresh_token") ?? hashParams.get("refresh_token");
         const code = url.searchParams.get("code");
         if (accessToken && refreshToken) {
           const { error } = await supabase.auth.setSession({
@@ -185,8 +214,23 @@ function RootComponent() {
       window.location.assign("/login?type=recovery");
     };
 
+    const handleBubbleUrl = (bubbleUrl: string) => {
+      let url: URL;
+      try {
+        url = new URL(bubbleUrl);
+      } catch {
+        return;
+      }
+      if (url.protocol !== "gilnet:" || url.hostname !== "bubble") return;
+      const bubble = FLOATING_BUBBLES.find(({ route }) => route === url.pathname);
+      if (bubble) void router.navigate({ to: bubble.route });
+    };
+
     if (Capacitor.isNativePlatform()) {
-      void App.addListener("appUrlOpen", ({ url }) => void handleRecoveryCallback(url))
+      void App.addListener("appUrlOpen", ({ url }) => {
+        void handleRecoveryCallback(url);
+        handleBubbleUrl(url);
+      })
         .then((listener) => {
           if (listenerSetupCancelled) void listener.remove();
           else removeNativeListener = () => listener.remove();
@@ -196,7 +240,10 @@ function RootComponent() {
         });
       void App.getLaunchUrl()
         .then((launch) => {
-          if (launch?.url) void handleRecoveryCallback(launch.url);
+          if (launch?.url) {
+            void handleRecoveryCallback(launch.url);
+            handleBubbleUrl(launch.url);
+          }
         })
         .catch((error: unknown) => {
           console.error("Could not read the password setup link.", error);
@@ -208,21 +255,27 @@ function RootComponent() {
           .onAuthCallback((url) => void handleRecoveryCallback(url))
           .then((unsubscribe) => {
             if (listenerSetupCancelled) unsubscribe();
-            else removeElectronListener = unsubscribe;
+            else removeElectronAuthListener = unsubscribe;
           })
           .catch((error: unknown) => {
             console.error("Could not listen for password setup links.", error);
           });
+        removeElectronBubbleListener = electronBridge.onFloatingBubbleNavigate((route) => {
+          if (FLOATING_BUBBLES.some((bubble) => bubble.route === route)) {
+            void router.navigate({ to: route });
+          }
+        });
       }
     }
 
     return () => {
       active = false;
       listenerSetupCancelled = true;
-      removeElectronListener?.();
+      removeElectronAuthListener?.();
+      removeElectronBubbleListener?.();
       if (removeNativeListener) void removeNativeListener();
     };
-  }, []);
+  }, [router]);
 
   return (
     <html lang="en">
@@ -231,8 +284,12 @@ function RootComponent() {
       </head>
       <body>
         <QueryClientProvider client={queryClient}>
-          <InstallAppProvider><Outlet /></InstallAppProvider>
+          <InstallAppProvider>
+            <Outlet />
+            <FloatingActionBubbles />
+          </InstallAppProvider>
           <Toaster position="top-center" />
+          <UpdatePopup />
         </QueryClientProvider>
         <Scripts />
       </body>

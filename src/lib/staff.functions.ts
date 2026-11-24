@@ -67,6 +67,18 @@ const staffInput = z.object({
     .regex(/^\d{6}$/)
     .optional(),
   role: z.enum(roles).optional(),
+  department: z
+    .enum([
+      "Maintenance",
+      "Security",
+      "Housekeeping",
+      "Human Resource",
+      "Front Office",
+      "Food and Beverage",
+      "Admin",
+    ])
+    .optional(),
+  shift_pattern: z.enum(["Morning", "Afternoon", "Night"]).optional(),
 });
 
 const manageStaffServer = createServerFn({ method: "POST" })
@@ -166,6 +178,7 @@ const manageStaffServer = createServerFn({ method: "POST" })
         company_email: companyEmail,
         staff_name: data.name,
         department: staffDepartmentForRole[data.role],
+        shift_pattern: data.shift_pattern ?? "Morning",
         role: data.role,
         pin_hash: hashedPin,
         pin_setup_required: !isManagement,
@@ -295,6 +308,16 @@ const manageStaffServer = createServerFn({ method: "POST" })
             });
             if (metadataUpdate.error) throw metadataUpdate.error;
           }
+        }
+        if (member.data && (data.department || data.shift_pattern)) {
+          const assignmentUpdate = await supabaseAdmin
+            .from("staff_members")
+            .update({
+              ...(data.department ? { department: data.department } : {}),
+              ...(data.shift_pattern ? { shift_pattern: data.shift_pattern } : {}),
+            })
+            .eq("auth_user_id", data.id);
+          if (assignmentUpdate.error) throw assignmentUpdate.error;
         }
         if (member.data && data.email) {
           const companyEmail = data.email?.trim().toLowerCase();
@@ -472,6 +495,7 @@ const manageStaffServer = createServerFn({ method: "POST" })
           password: "",
           role,
           department: member?.department ?? "",
+          shift_pattern: member?.shift_pattern ?? "Morning",
           isStaffMember: !!member,
         };
       }),

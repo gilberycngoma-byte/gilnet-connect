@@ -1,5 +1,7 @@
 import { createStart } from "@tanstack/react-start";
 
-export default createStart(() => ({
+const startApplication = createStart(() => ({
   defaultSsr: false,
 }));
+
+export default startApplication;

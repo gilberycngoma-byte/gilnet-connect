@@ -14,4 +14,27 @@ describe("App routing", () => {
 
     expect(matches.at(-1)?.routeId).not.toBe(rootRouteId);
   });
+
+  it("matches all requested PMS route aliases", () => {
+    const router = createRouter({ routeTree, context: { queryClient: new QueryClient() } });
+    for (const path of [
+      "/rooms",
+      "/checkin",
+      "/checkout",
+      "/bookings",
+      "/properties",
+      "/calendar",
+      "/guests",
+      "/maintenance",
+      "/bar",
+      "/security",
+      "/channel-manager",
+      "/night-audit",
+      "/activity",
+      "/reports",
+    ]) {
+      const matches = router.matchRoutes(path);
+      expect(matches.at(-1)?.routeId, path).not.toBe(rootRouteId);
+    }
+  });
 });

@@ -23,29 +23,76 @@ export function useVoiceRecorder() {
   const timer = useRef<number | null>(null);
   const speech = useRef<SR | null>(null);
   const transcript = useRef("");
+  const streamRef = useRef<MediaStream | null>(null);
 
-  useEffect(() => () => {
-    if (timer.current) clearInterval(timer.current);
-  }, []);
+  useEffect(
+    () => () => {
+      cancelled.current = true;
+      if (timer.current) clearInterval(timer.current);
+      try {
+        speech.current?.stop();
+      } catch {
+        /* ignore */
+      }
+      if (rec.current?.state !== "inactive") rec.current?.stop();
+      streamRef.current?.getTracks().forEach((track) => track.stop());
+      streamRef.current = null;
+    },
+    [],
+  );
 
   const start = useCallback(async () => {
     setError(null);
     setClip(null);
+    let stream: MediaStream | null = null;
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const mime = MediaRecorder.isTypeSupported("audio/webm") ? "audio/webm" : "";
-      const mr = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
+      const acquiredStream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          channelCount: { ideal: 1 },
+          sampleRate: { ideal: 48000 },
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      });
+      stream = acquiredStream;
+      streamRef.current = acquiredStream;
+      const mime = ["audio/webm;codecs=opus", "audio/mp4", "audio/webm"].find((candidate) =>
+        MediaRecorder.isTypeSupported(candidate),
+      );
+      const mr = new MediaRecorder(acquiredStream, {
+        ...(mime ? { mimeType: mime } : {}),
+        audioBitsPerSecond: 128_000,
+      });
       chunks.current = [];
       cancelled.current = false;
       transcript.current = "";
       mr.ondataavailable = (e) => e.data.size && chunks.current.push(e.data);
       mr.onstop = () => {
-        stream.getTracks().forEach((t) => t.stop());
+        acquiredStream.getTracks().forEach((t) => t.stop());
+        if (streamRef.current === acquiredStream) streamRef.current = null;
         const dur = Math.round((Date.now() - started.current) / 1000);
         if (cancelled.current || Date.now() - started.current < 1000) return;
-        const blob = new Blob(chunks.current, { type: mime || "audio/webm" });
+        const blob = new Blob(chunks.current, {
+          type: mr.mimeType || mime || chunks.current[0]?.type || "audio/webm",
+        });
+        if (blob.size === 0) {
+          setError("The voice recording is empty. Please try again.");
+          return;
+        }
         const fr = new FileReader();
-        fr.onload = () => setClip({ audio: String(fr.result), duration: Math.max(1, dur), transcript: transcript.current.trim() });
+        fr.onload = () => {
+          if (typeof fr.result === "string") {
+            setClip({
+              audio: fr.result,
+              duration: Math.max(1, dur),
+              transcript: transcript.current.trim(),
+            });
+          } else {
+            setError("The voice recording could not be prepared. Please try again.");
+          }
+        };
+        fr.onerror = () => setError("The voice recording could not be prepared. Please try again.");
         fr.readAsDataURL(blob);
       };
       rec.current = mr;
@@ -53,17 +100,28 @@ export function useVoiceRecorder() {
       mr.start(250);
       setRecording(true);
       setSeconds(0);
-      timer.current = window.setInterval(() => setSeconds(Math.floor((Date.now() - started.current) / 1000)), 250);
+      timer.current = window.setInterval(
+        () => setSeconds(Math.floor((Date.now() - started.current) / 1000)),
+        250,
+      );
 
-      const Ctor = (window as unknown as { SpeechRecognition?: new () => SR; webkitSpeechRecognition?: new () => SR })
-        .SpeechRecognition ?? (window as unknown as { webkitSpeechRecognition?: new () => SR }).webkitSpeechRecognition;
+      const Ctor =
+        (
+          window as unknown as {
+            SpeechRecognition?: new () => SR;
+            webkitSpeechRecognition?: new () => SR;
+          }
+        ).SpeechRecognition ??
+        (window as unknown as { webkitSpeechRecognition?: new () => SR }).webkitSpeechRecognition;
       if (Ctor) {
         const sr = new Ctor();
         sr.continuous = true;
         sr.interimResults = false;
         sr.lang = "en-US";
         sr.onresult = (e) => {
-          transcript.current = Array.from(e.results).map((r) => r[0]?.transcript ?? "").join(" ");
+          transcript.current = Array.from(e.results)
+            .map((r) => r[0]?.transcript ?? "")
+            .join(" ");
         };
         try {
           sr.start();
@@ -73,6 +131,8 @@ export function useVoiceRecorder() {
         }
       }
     } catch {
+      stream?.getTracks().forEach((track) => track.stop());
+      if (streamRef.current === stream) streamRef.current = null;
       setError("Microphone not available. Please allow microphone access.");
     }
   }, []);

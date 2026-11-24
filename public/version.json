@@ -1,7 +1,7 @@
 {
-  "latestStable": "2.5.8",
-  "releaseNotes": "Password recovery fixes, floor-grouped rooms, collapsible desktop navigation, and passkey sign-in",
+  "latestStable": "2.5.10",
+  "releaseNotes": "Gate security, housekeeping shift records, guest memory, staff notices, and corrected stay/sales reports.",
   "forced": false,
   "apkUrl": "https://qyawsbiipskhpstnemno.supabase.co/storage/v1/object/public/installers/GILNET-GPM-CONNECT.apk",
-  "publicUrl": "https://qyawsbiipskhpstnemno.supabase.co/storage/v1/object/public/installers/GILNET-GPM-CONNECT-2.5.8-Setup.exe"
+  "publicUrl": "https://qyawsbiipskhpstnemno.supabase.co/storage/v1/object/public/installers/GILNET-GPM-CONNECT-2.5.10-Setup.exe"
 }

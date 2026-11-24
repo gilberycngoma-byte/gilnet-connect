@@ -5,7 +5,9 @@ import { can, getCurrentUser } from "./auth";
 import { getAppPreferences } from "./app-preferences";
 import { APP_NAME } from "./version";
 import type {
+  BookingSource,
   Department,
+  GuestProfile,
   Message,
   Notice,
   NoticeType,
@@ -16,6 +18,7 @@ import type {
 } from "./types";
 import { deptForRole } from "./types";
 import { processMessage, registerAddNotice, shouldEngageAssistant } from "./bot";
+import { savePropertyActivity } from "./activity";
 import {
   nightsBetween,
   paymentPlanFor,
@@ -28,6 +31,100 @@ export const VIA = `via ${APP_NAME}`;
 const now = () => new Date().toISOString();
 const me = () => getCurrentUser();
 const code = () => me()?.property_code ?? "LUS001";
+export function recordActivity(
+  action: string,
+  options: { roomNumber?: string | null; amount?: number | null } = {},
+) {
+  const session = me();
+  if (!session) return;
+  const propertyCode = session.property_code;
+  savePropertyActivity(
+    {
+      id: uid(),
+      property_code: propertyCode,
+      user_name: session.user_name,
+      role: session.role,
+      action,
+      room_number: options.roomNumber ?? null,
+      amount: options.amount ?? null,
+      timestamp: now(),
+    },
+    session.staff_id ?? session.token,
+  );
+}
+function updateGuestStay(reservation: Reservation, folioTotal: number) {
+  const propertyCode = reservation.property_code || code();
+  const profiles = read<GuestProfile[]>(keys.guestProfiles(propertyCode), []);
+  const profile = profiles.find(
+    (item) =>
+      (!!reservation.phone && item.phone === reservation.phone) ||
+      item.full_name.toLowerCase() === reservation.guest_name.toLowerCase(),
+  );
+  if (profile) {
+    write(
+      keys.guestProfiles(propertyCode),
+      profiles.map((item) =>
+        item.id === profile.id
+          ? {
+              ...item,
+              total_stays: item.total_stays + 1,
+              total_spent: item.total_spent + folioTotal,
+              last_stay_date: reservation.check_out_date,
+            }
+          : item,
+      ),
+    );
+  }
+}
+function rememberCheckedInGuest(reservation: Reservation) {
+  const propertyCode = reservation.property_code || code();
+  const profiles = read<GuestProfile[]>(keys.guestProfiles(propertyCode), []);
+  const name = reservation.guest_name.trim();
+  const phone = reservation.phone?.trim() ?? "";
+  const profile = profiles.find(
+    (item) =>
+      (!!phone &&
+        item.phone !== "Not recorded" &&
+        item.phone.trim().toLowerCase() === phone.toLowerCase()) ||
+      item.full_name.trim().toLowerCase() === name.toLowerCase(),
+  );
+  if (profile) {
+    write(
+      keys.guestProfiles(propertyCode),
+      profiles.map((item) =>
+        item.id === profile.id
+          ? {
+              ...item,
+              full_name: name || item.full_name,
+              phone: phone || item.phone,
+              last_stay_date: reservation.check_in_date,
+            }
+          : item,
+      ),
+    );
+    return;
+  }
+  write(keys.guestProfiles(propertyCode), [
+    {
+      id: uid(),
+      property_code: propertyCode,
+      full_name: name,
+      phone: phone || "Not recorded",
+      id_number: null,
+      email: null,
+      address: null,
+      total_stays: 0,
+      total_spent: 0,
+      last_stay_date: reservation.check_in_date,
+      preferences: [],
+      notes: reservation.notes?.trim() ? [reservation.notes.trim()] : [],
+      blacklist: false,
+      vip: false,
+      created_at: now(),
+    },
+    ...profiles,
+  ]);
+}
 const myDept = () => deptForRole(me()?.role);
 
 export function notify(title: string, body: string) {
@@ -36,7 +133,8 @@ export function notify(title: string, body: string) {
   if (!preferences.desktopNotifications) return;
   try {
     if (typeof Notification !== "undefined") {
-      if (Notification.permission === "granted") new Notification(title, { body, icon: "/gilnet-logo.png" });
+      if (Notification.permission === "granted")
+        new Notification(title, { body, icon: "/gilnet-logo.png" });
     }
   } catch (error) {
     console.warn("Could not display desktop notification", error);
@@ -64,7 +162,8 @@ export function addRoom(input: { number: string; type: string; floor: string; pr
   const type = input.type.trim();
   const floor = input.floor.trim();
   if (!number || !type || !floor) throw new Error("Room number, type, and floor are required.");
-  if (!Number.isFinite(input.price) || input.price < 0) throw new Error("Room rate must be a valid non-negative amount.");
+  if (!Number.isFinite(input.price) || input.price < 0)
+    throw new Error("Room rate must be a valid non-negative amount.");
 
   const rooms = getRooms();
   if (rooms.some((room) => room.number.trim().toLowerCase() === number.toLowerCase())) {
@@ -78,6 +177,7 @@ export function addRoom(input: { number: string; type: string; floor: string; pr
     status: "Available",
   };
   write(keys.rooms(code()), [...rooms, room]);
+  recordActivity("Room added", { roomNumber: number });
   return room;
 }
 function updateRoom(num: string, patch: Partial<Room>) {
@@ -86,14 +186,31 @@ function updateRoom(num: string, patch: Partial<Room>) {
   syncInBackground("rooms", { num, ...patch });
 }
 export function setRoomStatus(num: string, status: RoomStatus) {
-  const clear = status !== "Occupied" ? { guestName: null, checkIn: null, checkOut: null, reservationId: null, pax: null, serviced_at: null } : {};
+  const previousStatus = getRooms().find((room) => room.number === num)?.status;
+  const clear =
+    status !== "Occupied"
+      ? {
+          guestName: null,
+          checkIn: null,
+          checkOut: null,
+          reservationId: null,
+          pax: null,
+          serviced_at: null,
+        }
+      : {};
   updateRoom(num, { status, ...clear, dnd: false });
+  if (previousStatus && previousStatus !== status && status !== "Occupied" && status !== "Dirty") {
+    recordActivity(`Room status changed to ${status}`, { roomNumber: num });
+  }
 }
 /** Housekeeping: record that an occupied room was serviced today. */
 export function markServiced(room: Room) {
   const today = new Date().toISOString().slice(0, 10);
   updateRoom(room.number, { serviced_at: today });
-  postMessage("Front Desk", `Room ${room.number} serviced ✔ by ${me()?.user_name ?? "Housekeeping"} - ${VIA}`);
+  postMessage(
+    "Front Desk",
+    `Room ${room.number} serviced ✔ by ${me()?.user_name ?? "Housekeeping"} - ${VIA}`,
+  );
   notify("Room serviced", `Room ${room.number} ✔ · ${VIA}`);
 }
 
@@ -118,9 +235,9 @@ export function postMessage(
   const senderId = s?.staff_id ?? s?.token ?? null;
   const receiverId =
     recipientType === "individual"
-      ? extra.receiver_id ?? extra.receiver_staff_id ?? null
+      ? (extra.receiver_id ?? extra.receiver_staff_id ?? null)
       : recipientType === "department"
-        ? extra.receiver_id ?? to
+        ? (extra.receiver_id ?? to)
         : null;
   const msg: Message = {
     id: uid(),
@@ -128,7 +245,7 @@ export function postMessage(
     from_department: extra.from_department ?? myDept(),
     from_user: extra.from_user ?? s?.user_name ?? "Staff",
     message: text,
-    room_number: extra.room_number ?? (text.match(/room\s*(\d+)/i)?.[1] ?? null),
+    room_number: extra.room_number ?? text.match(/room\s*(\d+)/i)?.[1] ?? null,
     notice_id: null,
     message_type: "chat",
     is_read: false,
@@ -209,7 +326,12 @@ export function botSay(to: Department, text: string, notice_id: string | null = 
 export function markDeptRead(dept: Department) {
   const k = keys.messages(code(), dept);
   const list = read<Message[]>(k, []);
-  if (list.some((m) => !m.is_read)) write(k, list.map((m) => ({ ...m, is_read: true })), false);
+  if (list.some((m) => !m.is_read))
+    write(
+      k,
+      list.map((m) => ({ ...m, is_read: true })),
+      false,
+    );
 }
 
 // ---------- notices ----------
@@ -266,7 +388,11 @@ export function addNotice(input: {
     );
   }
   if (input.assistantEngaged) {
-    botSay(n.to_department, `NEW NOTICE from ${n.from_department}: ${n.title} - Check Notice Board`, n.id);
+    botSay(
+      n.to_department,
+      `NEW NOTICE from ${n.from_department}: ${n.title} - Check Notice Board`,
+      n.id,
+    );
   }
   if (!input.silent) notify(`New notice: ${n.title}`, `${n.to_department} · ${VIA}`);
   return n;
@@ -274,22 +400,91 @@ export function addNotice(input: {
 
 export function updateNotice(id: string, patch: Partial<Notice>) {
   const list = read<Notice[]>(keys.notices(code()), []);
-  write(keys.notices(code()), list.map((n) => (n.id === id ? { ...n, ...patch } : n)));
+  write(
+    keys.notices(code()),
+    list.map((n) => (n.id === id ? { ...n, ...patch } : n)),
+  );
   syncInBackground("notices", { id, ...patch });
 }
 export function deleteNotice(id: string) {
-  write(keys.notices(code()), read<Notice[]>(keys.notices(code()), []).filter((n) => n.id !== id));
+  write(
+    keys.notices(code()),
+    read<Notice[]>(keys.notices(code()), []).filter((n) => n.id !== id),
+  );
 }
 export function completeNotice(n: Notice, photo: string | null) {
-  updateNotice(n.id, { is_completed: true, completed_by: me()?.user_name ?? "Staff", completed_photo: photo });
+  updateNotice(n.id, {
+    is_completed: true,
+    completed_by: me()?.user_name ?? "Staff",
+    completed_photo: photo,
+  });
   notify("Notice completed", `${n.title} · ${VIA}`);
 }
 
 // ---------- reservations ----------
 export const getReservations = () => read<Reservation[]>(keys.reservations(code()), []);
+
+export function reservationDateRangesOverlap(
+  checkInA: string,
+  checkOutA: string,
+  checkInB: string,
+  checkOutB: string,
+) {
+  return checkInA < checkOutB && checkOutA > checkInB;
+}
+
+export function reservationOverlaps(
+  roomNumber: string,
+  checkIn: string,
+  checkOut: string,
+  excludedId?: string,
+) {
+  return getReservations().find(
+    (reservation) =>
+      reservation.id !== excludedId &&
+      reservation.status !== "Cancelled" &&
+      reservation.status !== "No-Show" &&
+      (reservation.room_number ?? reservation.preferred_room) === roomNumber &&
+      reservationDateRangesOverlap(
+        checkIn,
+        checkOut,
+        reservation.check_in_date,
+        reservation.check_out_date,
+      ),
+  );
+}
+
 function updateRes(id: string, patch: Partial<Reservation>) {
-  write(keys.reservations(code()), getReservations().map((r) => (r.id === id ? { ...r, ...patch } : r)));
+  write(
+    keys.reservations(code()),
+    getReservations().map((r) => (r.id === id ? { ...r, ...patch } : r)),
+  );
   syncInBackground("reservations", { id, ...patch });
+}
+
+export function updateReservationGuestDetails(
+  reservation: Reservation,
+  details: { guest_name: string; phone: string; num_guests: number; notes: string },
+) {
+  if (reservation.property_code !== code())
+    throw new Error("This reservation belongs to another property.");
+  if (!getReservations().some((item) => item.id === reservation.id))
+    throw new Error("Reservation not found.");
+  const guestName = details.guest_name.trim();
+  if (!guestName) throw new Error("Enter the guest name.");
+  if (!Number.isInteger(details.num_guests) || details.num_guests < 1)
+    throw new Error("The number of guests must be at least one.");
+
+  const patch = {
+    guest_name: guestName,
+    phone: details.phone.trim() || null,
+    num_guests: details.num_guests,
+    notes: details.notes.trim() || null,
+  };
+  updateRes(reservation.id, patch);
+  const room = getRooms().find((item) => item.reservationId === reservation.id);
+  if (room) updateRoom(room.number, { guestName, pax: details.num_guests });
+  return { ...reservation, ...patch };
 }
 
 export function addReservation(input: {
@@ -304,6 +499,7 @@ export function addReservation(input: {
   amount_paid?: number;
   payment_due_date?: string | null;
   payment_reason?: string | null;
+  booking_source?: BookingSource;
 }) {
   const paymentPlan = input.payment_plan ?? "Pay Later";
   const amountPaid = input.amount_paid ?? 0;
@@ -318,6 +514,14 @@ export function addReservation(input: {
   }
   if (input.check_out_date <= input.check_in_date) {
     throw new Error("Check-out must be after check-in.");
+  }
+  if (
+    input.preferred_room &&
+    reservationOverlaps(input.preferred_room, input.check_in_date, input.check_out_date)
+  ) {
+    throw new Error(
+      `Room ${input.preferred_room} already has a booking from ${input.check_in_date} to ${input.check_out_date}.`,
+    );
   }
   const balance = Math.max(0, input.total_amount - amountPaid);
   if (balance > 0 && (!input.payment_due_date || !input.payment_reason?.trim())) {
@@ -339,6 +543,7 @@ export function addReservation(input: {
     check_in_date: input.check_in_date,
     check_out_date: input.check_out_date,
     check_out_time: input.check_out_time ?? "11:00",
+    booking_source: input.booking_source ?? "Phone",
     num_guests: input.num_guests,
     status: "Reserved",
     payment_status: balance === 0 ? "Paid" : "Unpaid",
@@ -346,7 +551,7 @@ export function addReservation(input: {
     payment_plan: paymentPlan,
     amount_paid: amountPaid,
     payment_due_date: balance > 0 ? (input.payment_due_date ?? null) : null,
-    payment_reason: balance > 0 ? input.payment_reason?.trim() ?? null : null,
+    payment_reason: balance > 0 ? (input.payment_reason?.trim() ?? null) : null,
     confirmed_by: null,
     confirmed_at: null,
     cancellation_reason: null,
@@ -358,6 +563,7 @@ export function addReservation(input: {
   write(keys.reservations(code()), [r, ...getReservations()]);
   syncInBackground("reservations", r);
   notify("Reservation added", `${r.guest_name} · ${r.check_in_date} · ${VIA}`);
+  recordActivity("Reservation added", { roomNumber: r.preferred_room });
   return r;
 }
 
@@ -380,10 +586,20 @@ export function walkInCheckIn(input: {
 }) {
   const room = getRooms().find((r) => r.number === input.room_number);
   if (!room || room.status !== "Available") throw new Error("Select a vacant room.");
-  if (input.check_out_date <= input.check_in_date) throw new Error("Check-out must be after check-in.");
-  if (!/^\d{2}:\d{2}$/.test(input.check_out_time)) throw new Error("Enter a valid scheduled check-out time.");
-  if (!Number.isFinite(input.rate) || input.rate < 0) throw new Error("Enter a valid non-negative room rate.");
-  const total = stayTotal(input.rate, nightsBetween(input.check_in_date, input.check_out_date), input.payment_method);
+  if (input.check_out_date <= input.check_in_date)
+    throw new Error("Check-out must be after check-in.");
+  if (reservationOverlaps(input.room_number, input.check_in_date, input.check_out_date)) {
+    throw new Error(`Room ${input.room_number} is already booked for those dates.`);
+  }
+  if (!/^\d{2}:\d{2}$/.test(input.check_out_time))
+    throw new Error("Enter a valid scheduled check-out time.");
+  if (!Number.isFinite(input.rate) || input.rate < 0)
+    throw new Error("Enter a valid non-negative room rate.");
+  const total = stayTotal(
+    input.rate,
+    nightsBetween(input.check_in_date, input.check_out_date),
+    input.payment_method,
+  );
   const paid = input.payment_method === "Complimentary" ? 0 : input.amount_paid;
   const balance = Math.max(0, total - paid);
   if (!Number.isFinite(paid) || paid < 0 || paid > total) {
@@ -418,6 +634,7 @@ export function walkInCheckIn(input: {
     noShowFee: null,
     noShowAt: null,
     created_at: now(),
+    booking_source: "Walk-in",
     phone: input.phone || null,
     rate: input.rate,
     amount_paid: paid,
@@ -458,14 +675,28 @@ export function recordPayment(
     payment_status: balance === 0 ? "Paid" : "Unpaid",
     payment_plan: paymentPlanFor(paid, options.total),
     payment_due_date: balance > 0 ? (options.payment_due_date ?? null) : null,
-    payment_reason: balance > 0 ? options.payment_reason?.trim() ?? null : null,
+    payment_reason: balance > 0 ? (options.payment_reason?.trim() ?? null) : null,
   });
   notify("Payment recorded", `${res.guest_name} · K ${amount.toFixed(2)} · ${VIA}`);
+  recordActivity("Payment recorded", { roomNumber: res.room_number, amount });
 }
 
 export function confirmCheckIn(res: Reservation, roomNumber: string) {
+  const conflict = reservationOverlaps(roomNumber, res.check_in_date, res.check_out_date, res.id);
+  if (conflict) {
+    throw new Error(
+      `Room ${roomNumber} is already booked from ${conflict.check_in_date} to ${conflict.check_out_date}.`,
+    );
+  }
   const by = me()?.user_name ?? "Front Desk";
-  updateRes(res.id, { status: "Confirmed Check-In", room_number: roomNumber, confirmed_by: by, confirmed_at: now(), confirmed_role: me()?.role ?? null });
+  updateRes(res.id, {
+    status: "Confirmed Check-In",
+    room_number: roomNumber,
+    confirmed_by: by,
+    confirmed_at: now(),
+    confirmed_role: me()?.role ?? null,
+  });
+  rememberCheckedInGuest(res);
   updateRoom(roomNumber, {
     status: "Occupied",
     guestName: res.guest_name,
@@ -487,18 +718,25 @@ export function confirmCheckIn(res: Reservation, roomNumber: string) {
     is_check_in_notice: true,
   });
   notify("Check-in confirmed", `${res.guest_name} → Room ${roomNumber} · ${VIA}`);
+  recordActivity("Check-in confirmed", { roomNumber });
 }
 
 export function cancelReservation(res: Reservation, reason: string) {
   updateRes(res.id, { status: "Cancelled", cancellation_reason: reason });
   notify("Reservation cancelled", `${res.guest_name} · ${VIA}`);
+  recordActivity("Reservation cancelled", { roomNumber: res.room_number ?? res.preferred_room });
 }
 
 export function markNoShow(
   res: Reservation,
   o: { reason: string; fee: number | null; release: boolean; note: string },
 ) {
-  updateRes(res.id, { status: "No-Show", noShowAt: now(), noShowReason: o.note ? `${o.reason} — ${o.note}` : o.reason, noShowFee: o.fee });
+  updateRes(res.id, {
+    status: "No-Show",
+    noShowAt: now(),
+    noShowReason: o.note ? `${o.reason} — ${o.note}` : o.reason,
+    noShowFee: o.fee,
+  });
   const room = res.room_number ?? res.preferred_room ?? "-";
   if (o.release && res.room_number) setRoomStatus(res.room_number, "Available");
   const feeTxt = o.fee ? ` Fee ${o.fee}` : "";
@@ -514,11 +752,13 @@ export function markNoShow(
   postMessage("Front Desk", txt);
   postMessage("Management", txt);
   notify("Marked as No-Show", `${res.guest_name} · ${VIA}`);
+  recordActivity("Guest marked as no-show", { roomNumber: res.room_number ?? res.preferred_room });
 }
 
 export function undoNoShow(res: Reservation) {
   updateRes(res.id, { status: "Reserved", noShowAt: null, noShowReason: null, noShowFee: null });
   notify("No-Show undone", `${res.guest_name} is Reserved again · ${VIA}`);
+  recordActivity("No-show reversed", { roomNumber: res.room_number ?? res.preferred_room });
 }
 
 export function checkOut(
@@ -546,9 +786,10 @@ export function checkOut(
       checked_out_by: me()?.user_name ?? "Staff",
       checked_out_role: me()?.role ?? "Unknown",
       payment_plan: paymentPlanFor(paid, total),
-      payment_due_date: balance > 0 ? deferred?.payment_due_date ?? null : null,
-      payment_reason: balance > 0 ? deferred?.payment_reason?.trim() ?? null : null,
+      payment_due_date: balance > 0 ? (deferred?.payment_due_date ?? null) : null,
+      payment_reason: balance > 0 ? (deferred?.payment_reason?.trim() ?? null) : null,
     });
+    updateGuestStay(reservation, total);
   }
   const guest = room.guestName ?? "Guest";
   setRoomStatus(room.number, "Dirty");
@@ -560,11 +801,21 @@ export function checkOut(
     priority: "High",
     silent: true,
   });
-  postMessage("Front Desk", `Check-Out: ${guest} left Room ${room.number}. Room marked Dirty - ${VIA}`);
+  postMessage(
+    "Front Desk",
+    `Check-Out: ${guest} left Room ${room.number}. Room marked Dirty - ${VIA}`,
+  );
   notify("Checked out", `Room ${room.number} needs cleaning · ${VIA}`);
+  recordActivity("Check-out completed", { roomNumber: room.number });
 }
 
-export function extendStay(room: Room, newDate: string, newTime: string, reason: string, dueDate: string) {
+export function extendStay(
+  room: Room,
+  newDate: string,
+  newTime: string,
+  reason: string,
+  dueDate: string,
+) {
   const reservation = room.reservationId
     ? getReservations().find((item) => item.id === room.reservationId)
     : undefined;
@@ -575,8 +826,7 @@ export function extendStay(room: Room, newDate: string, newTime: string, reason:
   if (!/^\d{2}:\d{2}$/.test(newTime)) throw new Error("Enter a valid scheduled check-out time.");
   if (
     newDate < reservation.check_out_date ||
-    (newDate === reservation.check_out_date &&
-      newTime <= (reservation.check_out_time ?? "00:00"))
+    (newDate === reservation.check_out_date && newTime <= (reservation.check_out_time ?? "00:00"))
   ) {
     throw new Error("The new checkout time must be later than the current checkout time.");
   }
@@ -615,11 +865,20 @@ export function extendStay(room: Room, newDate: string, newTime: string, reason:
     payment_reason: balance > 0 ? reason.trim() : null,
     stay_extensions: [...(reservation.stay_extensions ?? []), extension],
   });
-  postMessage("Front Desk", `Stay extended: Room ${room.number} until ${newDate} ${newTime}. Reason: ${reason.trim()} - ${VIA}`);
+  postMessage(
+    "Front Desk",
+    `Stay extended: Room ${room.number} until ${newDate} ${newTime}. Reason: ${reason.trim()} - ${VIA}`,
+  );
   notify("Stay extended", `Room ${room.number} → ${newDate}`);
+  recordActivity("Stay extended", { roomNumber: room.number });
 }
 
-export type ServiceKind = "Request Cleaning" | "Maintenance Issue" | "Guest Request" | "Do Not Disturb" | "Mark Out of Order";
+export type ServiceKind =
+  | "Request Cleaning"
+  | "Maintenance Issue"
+  | "Guest Request"
+  | "Do Not Disturb"
+  | "Mark Out of Order";
 
 export function serviceRoom(
   room: Room,
@@ -638,7 +897,8 @@ export function serviceRoom(
   const text = details || voice?.transcript || kind;
   if (kind === "Do Not Disturb") updateRoom(room.number, { dnd: !room.dnd });
   if (kind === "Mark Out of Order") setRoomStatus(room.number, "Out of Order");
-  if (kind === "Request Cleaning" && room.status !== "Occupied") setRoomStatus(room.number, "Cleaning");
+  if (kind === "Request Cleaning" && room.status !== "Occupied")
+    setRoomStatus(room.number, "Cleaning");
   addNotice({
     title: `${kind}: Room ${room.number}`,
     message: text,
@@ -658,5 +918,6 @@ export function serviceRoom(
       room_number: room.number,
     });
   notify(kind, `Room ${room.number} → ${m.dept} · ${VIA}`);
+  recordActivity(`Room service request: ${kind}`, { roomNumber: room.number });
 }
 registerAddNotice(addNotice);

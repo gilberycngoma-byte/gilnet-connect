@@ -2,6 +2,7 @@ import { defineConfig, loadEnv, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { tanstackStart } from "@tanstack/react-start/plugin/vite";
+import netlify from "@netlify/vite-plugin-tanstack-start";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath, URL } from "node:url";
@@ -71,6 +72,7 @@ function isServiceRoleKey(value: string) {
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), "VITE_");
   const serverEnv = loadEnv(mode, process.cwd(), "SUPABASE_");
+  const disableNetlifyDev = mode === "development" && process.env["GILNET_DISABLE_NETLIFY_DEV"] === "1";
   const supabaseUrl = serverEnv["SUPABASE_URL"] || env["VITE_SUPABASE_URL"];
   const publishableKey =
     serverEnv["SUPABASE_PUBLISHABLE_KEY"] ||
@@ -93,6 +95,7 @@ export default defineConfig(({ mode }) => {
       : {}),
     plugins: [
       tanstackStart(),
+      ...(!disableNetlifyDev ? [netlify()] : []),
       tailwindcss(),
       react(),
       offlinePrecachePlugin({

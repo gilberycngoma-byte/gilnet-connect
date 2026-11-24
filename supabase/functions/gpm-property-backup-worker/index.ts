@@ -172,7 +172,11 @@ async function recordRun(
   if (error) throw new Error(`Could not record backup status: ${error.message}`);
 }
 
-async function failJob(adminClient: ReturnType<typeof createClient>, job: BackupJob, message: string) {
+async function failJob(
+  adminClient: ReturnType<typeof createClient>,
+  job: BackupJob,
+  message: string,
+) {
   const safeMessage = message.slice(0, 800);
   const { error } = await adminClient.rpc("gpm_fail_property_backup_job", {
     p_property_code: job.property_code,
@@ -229,7 +233,8 @@ Deno.serve(async (request) => {
         contentType: "application/json",
         upsert: true,
       });
-      if (uploadError) throw new Error(`Could not upload the property backup: ${uploadError.message}`);
+      if (uploadError)
+        throw new Error(`Could not upload the property backup: ${uploadError.message}`);
 
       await removeExpiredBackups(adminClient, job.property_code);
       await recordRun(adminClient, job, { status: "success", path, recordCount });
@@ -238,7 +243,8 @@ Deno.serve(async (request) => {
         p_lease_token: job.lease_token,
         p_queued_at: job.queued_at,
       });
-      if (completeError) throw new Error(`Could not complete the backup job: ${completeError.message}`);
+      if (completeError)
+        throw new Error(`Could not complete the backup job: ${completeError.message}`);
       results.push({ propertyCode: job.property_code, status: "success" });
     } catch (error) {
       const message = errorMessage(error);

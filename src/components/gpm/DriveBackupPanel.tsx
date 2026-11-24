@@ -23,9 +23,14 @@ export function DriveBackupPanel({ propertyCode }: { propertyCode: string }) {
     const electron = getElectronBridge();
     if (!electron) return;
     setBridge(electron);
-    void electron.driveStatus()
+    void electron
+      .driveStatus()
       .then(setStatus)
-      .catch((cause) => setError(cause instanceof Error ? cause.message : "Could not read Google Drive connection status."));
+      .catch((cause) =>
+        setError(
+          cause instanceof Error ? cause.message : "Could not read Google Drive connection status.",
+        ),
+      );
   }, []);
 
   if (!bridge) return null;
@@ -64,22 +69,33 @@ export function DriveBackupPanel({ propertyCode }: { propertyCode: string }) {
   };
 
   const restore = async () => {
-    if (!window.confirm("Merge the saved Google Drive backup into this device? Existing local records and pending edits are preserved.")) {
+    if (
+      !window.confirm(
+        "Merge the saved Google Drive backup into this device? Existing local records and pending edits are preserved.",
+      )
+    ) {
       return;
     }
     setBusy(true);
     setError("");
     try {
-      const snapshot = await bridge.restoreDrive(clientId.trim(), propertyCode.trim().toUpperCase());
+      const snapshot = await bridge.restoreDrive(
+        clientId.trim(),
+        propertyCode.trim().toUpperCase(),
+      );
       if (!snapshot) {
         setError("No Google Drive backup exists for this property yet.");
         return;
       }
       const result = restoreDriveBackup(snapshot, propertyCode);
       if (navigator.onLine) void synchronize();
-      toast.success(`Restored ${result.recordCount} local data groups. Supabase will reconcile when online.`);
+      toast.success(
+        `Restored ${result.recordCount} local data groups. Supabase will reconcile when online.`,
+      );
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Could not restore the Google Drive backup.");
+      setError(
+        cause instanceof Error ? cause.message : "Could not restore the Google Drive backup.",
+      );
     } finally {
       setBusy(false);
     }
@@ -103,7 +119,9 @@ export function DriveBackupPanel({ propertyCode }: { propertyCode: string }) {
       <div>
         <p className="font-bold">Google Drive backup · Electron</p>
         <p className="mt-1 text-xs text-muted-foreground">
-          Private app-data backup for this Google account. It can contain guest details, bookings, messages and sales; login sessions and credentials are excluded. Supabase remains the team sync and access-control service.
+          Private app-data backup for this Google account. It can contain guest details, bookings,
+          messages and sales; login sessions and credentials are excluded. Supabase remains the team
+          sync and access-control service.
         </p>
       </div>
       <Input
@@ -122,7 +140,12 @@ export function DriveBackupPanel({ propertyCode }: { propertyCode: string }) {
             <Button type="button" disabled={busy || !propertyCode} onClick={backup}>
               {busy ? "Working…" : "Back up now"}
             </Button>
-            <Button type="button" variant="outline" disabled={busy || !propertyCode} onClick={restore}>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={busy || !propertyCode}
+              onClick={restore}
+            >
               Restore backup
             </Button>
             <Button type="button" variant="outline" disabled={busy} onClick={disconnect}>
@@ -135,7 +158,11 @@ export function DriveBackupPanel({ propertyCode }: { propertyCode: string }) {
           {busy ? "Connecting…" : "Connect Google Drive"}
         </Button>
       )}
-      {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+      {error && (
+        <p role="alert" className="text-sm text-destructive">
+          {error}
+        </p>
+      )}
     </section>
   );
 }

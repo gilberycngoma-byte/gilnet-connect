@@ -27,8 +27,15 @@ const {
 vi.mock("@tanstack/react-router", () => ({
   createFileRoute: () => (options: unknown) => options,
   useNavigate: () => navigate,
-  Link: ({ to, children, ...props }: { to: string; children: ReactNode } & Record<string, unknown>) =>
-    <a href={to} {...props}>{children}</a>,
+  Link: ({
+    to,
+    children,
+    ...props
+  }: { to: string; children: ReactNode } & Record<string, unknown>) => (
+    <a href={to} {...props}>
+      {children}
+    </a>
+  ),
 }));
 
 vi.mock("@capacitor/app", () => ({
@@ -107,6 +114,15 @@ beforeEach(() => {
 });
 
 describe("password recovery links", () => {
+  it("shows a real sign-in form without a prefilled sample property code or demo account", () => {
+    render(<LoginPage />);
+
+    expect(screen.getByLabelText("Property Code")).toHaveValue("");
+    expect(screen.getByRole("button", { name: "Sign in" })).toBeInTheDocument();
+    expect(screen.queryByText(/demo/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /demo/i })).not.toBeInTheDocument();
+  });
+
   it("sends a link-only reset email and waits for the link before showing password fields", async () => {
     render(<LoginPage />);
 

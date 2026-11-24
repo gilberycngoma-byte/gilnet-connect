@@ -7,10 +7,16 @@ import {
   isLate,
   lateMinutes,
   lusakaParts,
+  SHIFT_WINDOWS,
   workedHours,
 } from "@/lib/attendance-rules";
 
 describe("attendance rules", () => {
+  it("uses clear day, afternoon and night shift windows", () => {
+    expect(SHIFT_WINDOWS.Morning).toEqual({ start: "07:00", end: "17:00" });
+    expect(SHIFT_WINDOWS.Afternoon).toEqual({ start: "14:00", end: "22:00" });
+    expect(SHIFT_WINDOWS.Night).toEqual({ start: "17:00", end: "07:00" });
+  });
   it("uses Lusaka local date and time independent of device timezone", () => {
     expect(lusakaParts("2026-11-14T05:05:00Z")).toEqual({
       date: "2026-11-14",

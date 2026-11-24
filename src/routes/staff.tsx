@@ -16,7 +16,7 @@ import {
 import { useSession } from "@/lib/auth";
 import { isValidEmail } from "@/lib/auth-identifier";
 import { manageStaff } from "@/lib/staff.functions";
-import { ROLES, type Role, type User } from "@/lib/types";
+import { ROLES, STAFF_DEPARTMENTS, type Role, type User } from "@/lib/types";
 
 export const Route = createFileRoute("/staff")({
   component: StaffPage,
@@ -31,6 +31,8 @@ export function StaffPage() {
   const [loginIdentifier, setLoginIdentifier] = useState("");
   const [password, setPassword] = useState("");
   const [role, setRole] = useState<Role>("Maintenance");
+  const [department, setDepartment] = useState<string>("Maintenance");
+  const [shiftPattern, setShiftPattern] = useState<"Morning" | "Afternoon" | "Night">("Morning");
   const [error, setError] = useState("");
   const [status, setStatus] = useState("");
   const [busy, setBusy] = useState(false);
@@ -65,6 +67,8 @@ export function StaffPage() {
           ...(isManagementRole ? { loginIdentifier } : {}),
           ...(isManagementRole ? { password } : {}),
           role,
+          department,
+          shift_pattern: shiftPattern,
         },
       });
       setStatus(
@@ -91,6 +95,19 @@ export function StaffPage() {
       await refresh();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not update the staff role.");
+    }
+  };
+
+  const updateAssignment = async (
+    member: User,
+    patch: { department?: string; shift_pattern?: "Morning" | "Afternoon" | "Night" },
+  ) => {
+    setError("");
+    try {
+      await manageStaff({ data: { action: "update", id: member.id, ...patch } });
+      await refresh();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not update the staff assignment.");
     }
   };
 
@@ -197,6 +214,41 @@ export function StaffPage() {
                 </SelectContent>
               </Select>
             </div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="space-y-1">
+                <p className="text-xs font-medium text-muted-foreground">Department</p>
+                <Select value={department} onValueChange={setDepartment}>
+                  <SelectTrigger aria-label="Staff department">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {STAFF_DEPARTMENTS.map((item) => (
+                      <SelectItem key={item} value={item}>
+                        {item}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1">
+                <p className="text-xs font-medium text-muted-foreground">Assigned shift</p>
+                <Select
+                  value={shiftPattern}
+                  onValueChange={(value) =>
+                    setShiftPattern(value as "Morning" | "Afternoon" | "Night")
+                  }
+                >
+                  <SelectTrigger aria-label="Staff shift">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="Morning">Morning</SelectItem>
+                    <SelectItem value="Afternoon">Afternoon</SelectItem>
+                    <SelectItem value="Night">Night</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
             <Button
               type="submit"
               disabled={
@@ -237,6 +289,10 @@ export function StaffPage() {
                       {member.loginIdentifier}
                     </p>
                     <p className="text-xs text-muted-foreground">{member.role}</p>
+                    <p className="text-xs text-muted-foreground">
+                      {member.department ?? "Department"} · {member.shift_pattern ?? "Morning"}{" "}
+                      shift
+                    </p>
                   </div>
                   {!["Admin", "Manager", "Supervisor"].includes(member.role) && (
                     <Button
@@ -282,6 +338,43 @@ export function StaffPage() {
                           ))}
                         </SelectContent>
                       </Select>
+                      <Select
+                        value={member.department ?? "Front Office"}
+                        onValueChange={(value) =>
+                          void updateAssignment(member, { department: value })
+                        }
+                      >
+                        <SelectTrigger
+                          aria-label={`Department for ${member.name}`}
+                          className="w-44"
+                        >
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {STAFF_DEPARTMENTS.map((item) => (
+                            <SelectItem key={item} value={item}>
+                              {item}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                      <Select
+                        value={member.shift_pattern ?? "Morning"}
+                        onValueChange={(value) =>
+                          void updateAssignment(member, {
+                            shift_pattern: value as "Morning" | "Afternoon" | "Night",
+                          })
+                        }
+                      >
+                        <SelectTrigger aria-label={`Shift for ${member.name}`} className="w-36">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="Morning">Morning</SelectItem>
+                          <SelectItem value="Afternoon">Afternoon</SelectItem>
+                          <SelectItem value="Night">Night</SelectItem>
+                        </SelectContent>
+                      </Select>
                       <Button
                         type="button"
                         variant="destructive"
@@ -307,7 +400,9 @@ export function StaffPage() {
           </div>
           <AttendancePanel />
         </section>
-        {(session?.role === "Admin" || session?.role === "Manager") && <AttendanceShiftSettings />}
+        {(session?.role === "Admin" ||
+          session?.role === "Manager" ||
+          session?.role === "Supervisor") && <AttendanceShiftSettings />}
         {session?.role === "Admin" && <AttendanceNetworkSettings />}
       </div>
     </AppShell>

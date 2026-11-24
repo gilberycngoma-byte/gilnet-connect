@@ -1,5 +1,28 @@
-export type Role = "Admin" | "Manager" | "Supervisor" | "Front Desk" | "Housekeeping" | "Maintenance" | "Restaurant";
-export const ROLES: Role[] = ["Admin", "Manager", "Supervisor", "Front Desk", "Housekeeping", "Maintenance", "Restaurant"];
+export type Role =
+  | "super_admin"
+  | "property_admin"
+  | "property_manager"
+  | "staff"
+  | "Admin"
+  | "Manager"
+  | "Supervisor"
+  | "Front Desk"
+  | "Housekeeping"
+  | "Maintenance"
+  | "Restaurant";
+export const ROLES: Role[] = [
+  "super_admin",
+  "property_admin",
+  "property_manager",
+  "staff",
+  "Admin",
+  "Manager",
+  "Supervisor",
+  "Front Desk",
+  "Housekeeping",
+  "Maintenance",
+  "Restaurant",
+];
 export const MANAGER_ROLES: Role[] = ["Admin", "Manager", "Supervisor"];
 export const DESK_ROLES: Role[] = ["Admin", "Manager", "Supervisor", "Front Desk"];
 export const STAFF_DEPARTMENTS = [
@@ -17,7 +40,14 @@ export const PROPERTY_TYPES = ["Hotel", "Motel", "Lodge", "Guest House", "Apartm
 export type PropertyType = (typeof PROPERTY_TYPES)[number];
 /** Chat/notice department a role belongs to. */
 export const deptForRole = (r?: Role | string): Department =>
-  r === "Admin" || r === "Manager" || r === "Supervisor" ? "Management" : ((r as Department) ?? "Front Desk");
+  r === "super_admin" ||
+  r === "property_admin" ||
+  r === "property_manager" ||
+  r === "Admin" ||
+  r === "Manager" ||
+  r === "Supervisor"
+    ? "Management"
+    : ((r as Department) ?? "Front Desk");
 
 export const DEPARTMENTS = [
   "Front Desk",
@@ -39,6 +69,7 @@ export type User = {
   password: string; // base64
   role: Role;
   department?: string;
+  shift_pattern?: "Morning" | "Afternoon" | "Night";
   isStaffMember?: boolean;
 };
 
@@ -46,6 +77,9 @@ export type Property = {
   name: string;
   address: string;
   phone: string;
+  owner?: string | null;
+  business_date?: string | null;
+  checkout_time?: string | null;
   property_type?: string;
   billing_email?: string | null;
   image_url?: string | null;
@@ -53,7 +87,8 @@ export type Property = {
   created_by?: string | null;
 };
 
-export type RoomStatus = "Available" | "Occupied" | "Dirty" | "Cleaning" | "Out of Order";
+export type RoomStatus =
+  "Available" | "Occupied" | "Dirty" | "Cleaning" | "Inspected" | "Out of Order";
 export type Room = {
   number: string;
   type: string;
@@ -70,12 +105,165 @@ export type Room = {
   pax?: number | null;
 };
 
+export type GuestProfile = {
+  id: string;
+  property_code: string;
+  full_name: string;
+  phone: string;
+  id_number?: string | null;
+  email?: string | null;
+  address?: string | null;
+  total_stays: number;
+  total_spent: number;
+  last_stay_date?: string | null;
+  preferences: string[];
+  notes: string[];
+  blacklist: boolean;
+  vip: boolean;
+  document_url?: string | null;
+  created_at: string;
+};
+
+export type FolioLine = {
+  id: string;
+  kind: "Room" | "Bar" | "Restaurant" | "Laundry" | "Extra" | "Discount" | "Deposit";
+  description: string;
+  amount: number;
+  date: string;
+};
+
+export type PaymentRecord = {
+  id: string;
+  property_code: string;
+  guest_id: string;
+  room_number: string;
+  amount: number;
+  method: "Cash" | "MTN MoMo" | "Airtel Money" | "Card" | "Bank Transfer";
+  reference?: string | null;
+  date: string;
+  received_by: string;
+};
+
+export type ActivityLog = {
+  id: string;
+  property_code: string;
+  user_name: string;
+  role: Role;
+  action: string;
+  room_number?: string | null;
+  amount?: number | null;
+  timestamp: string;
+};
+
+export type HousekeepingTaskStatus = "Reported" | "In Progress" | "Done" | "Inspected";
+export type HousekeepingTask = {
+  id: string;
+  property_code: string;
+  room_number: string;
+  task: "Clean Room" | "Change Linen" | "Fix Tap" | "General Task";
+  assigned_to: string;
+  status: HousekeepingTaskStatus;
+  priority: Priority;
+  created_at: string;
+  done_at?: string | null;
+  photo_url?: string | null;
+};
+
+export type HousekeepingShiftReport = {
+  id: string;
+  property_code: string;
+  room_number: string;
+  work_date: string;
+  shift: "Morning" | "Afternoon" | "Night";
+  stay_type: "Service" | "Check-out";
+  assigned_to: string;
+  worked_by: string;
+  completed_tasks: string[];
+  amenities: Record<string, number>;
+  room_issues: Array<{ item: string; condition: "Damaged" | "Missing" }>;
+  recorded_at: string;
+};
+
+export type MaintenanceStatus = "Reported" | "In Progress" | "Fixed" | "Waiting Parts";
+export type MaintenanceRequest = {
+  id: string;
+  property_code: string;
+  room_number: string;
+  area: "Room" | "Bathroom" | "TV" | "AC" | "Plumbing" | "Electrical" | "WiFi";
+  issue: string;
+  reported_by: string;
+  priority: Priority;
+  status: MaintenanceStatus;
+  photo_url?: string | null;
+  cost?: number | null;
+  cost_approved?: boolean;
+  fixed_date?: string | null;
+  created_at: string;
+};
+
+export type GateLog = {
+  id: string;
+  property_code: string;
+  visitor_name: string;
+  phone: string;
+  visiting_room: string;
+  purpose: string;
+  id_number?: string | null;
+  vehicle_plate?: string | null;
+  check_in_time: string;
+  check_out_time?: string | null;
+  security_officer: string;
+  photo_url?: string | null;
+};
+
+export type LostFoundStatus = "Kept" | "Claimed";
+export type LostFoundItem = {
+  id: string;
+  property_code: string;
+  item: string;
+  room_number: string;
+  found_by: string;
+  date: string;
+  status: LostFoundStatus;
+};
+
+export type PatrolLog = {
+  id: string;
+  property_code: string;
+  officer: string;
+  area: "Parking" | "Corridor" | "Pool";
+  time: string;
+  note: string;
+  photo_url?: string | null;
+};
+
+export type IncidentReport = {
+  id: string;
+  property_code: string;
+  date: string;
+  room?: string | null;
+  type: "Theft" | "Noise" | "Damage" | "Fight" | "Suspicious Activity";
+  reported_by: string;
+  description: string;
+  action_taken: string;
+  photo_url?: string | null;
+};
+
+export type KeyRecordStatus = "At Reception" | "With Guest" | "With Cleaner" | "Lost";
+export type KeyRecord = {
+  id: string;
+  property_code: string;
+  room_number: string;
+  key_number: string;
+  status: KeyRecordStatus;
+  updated_at: string;
+  updated_by: string;
+};
+
 export type ReservationStatus =
-  | "Reserved"
-  | "Confirmed Check-In"
-  | "Cancelled"
-  | "Checked-Out"
-  | "No-Show";
+  "Reserved" | "Confirmed Check-In" | "Cancelled" | "Checked-Out" | "No-Show";
+export const BOOKING_SOURCES = ["Phone", "Booking.com", "WhatsApp", "Walk-in", "Other"] as const;
+export type BookingSource = (typeof BOOKING_SOURCES)[number];
 export type PaymentPlan = "Full" | "Partial" | "Pay Later";
 export type StayExtension = {
   from_date: string;
@@ -115,6 +303,7 @@ export type Reservation = {
   noShowAt: string | null;
   created_at: string;
   // Front-desk walk-in details (optional for older records).
+  booking_source?: BookingSource;
   phone?: string | null;
   rate?: number | null;
   amount_paid?: number | null;

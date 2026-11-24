@@ -18,6 +18,9 @@ import {
   checkIn,
   checkOut,
   currentAttendanceDate,
+  listWeeklyShiftAssignments,
+  saveWeeklyShiftAssignment,
+  type AttendanceShiftPattern,
   type AttendanceRow,
 } from "@/lib/attendance.functions";
 import {
@@ -25,11 +28,19 @@ import {
   DEFAULT_GRACE_MINUTES,
   DEFAULT_REPORTING_TIME,
   defaultDepartmentForRole,
+  SHIFT_WINDOWS,
   workedHours,
 } from "@/lib/attendance-rules";
 import { STAFF_DEPARTMENTS } from "@/lib/types";
 
 const ALL_DEPARTMENTS = "all";
+
+function mondayIso(value = new Date()) {
+  const date = new Date(value);
+  const day = date.getDay();
+  date.setDate(date.getDate() - ((day + 6) % 7));
+  return date.toISOString().slice(0, 10);
+}
 
 function clock(iso: string | null | undefined) {
   if (!iso) return "—";
@@ -85,6 +96,21 @@ export function AttendancePanel() {
   const reportedCount = data?.canManage
     ? visibleRows.filter(({ attendance }) => attendance?.check_in).length
     : null;
+  const [weekStart, setWeekStart] = useState(mondayIso);
+  const [selectedStaffId, setSelectedStaffId] = useState(staffId);
+  const weeklyQuery = useQuery({
+    queryKey: ["staff-weekly-shifts", weekStart],
+    queryFn: () => listWeeklyShiftAssignments({ data: { week_start: weekStart } }),
+  });
+  const weekDays = Array.from({ length: 7 }, (_, index) => {
+    const date = new Date(`${weekStart}T12:00:00`);
+    date.setDate(date.getDate() + index);
+    return {
+      index,
+      date,
+      iso: `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`,
+    };
+  });
 
   const run = async (action: "checkIn" | "checkOut") => {
     setBusy(true);
@@ -111,6 +137,29 @@ export function AttendancePanel() {
       toast.error(cause instanceof Error ? cause.message : "Could not update attendance.");
     } finally {
       setBusy(false);
+    }
+  };
+
+  const indicateShift = async (dayIndex: number, shiftPattern: AttendanceShiftPattern | "Off") => {
+    const targetStaffId = data?.canManage ? selectedStaffId : staffId;
+    if (!targetStaffId) return;
+    const window =
+      shiftPattern === "Off" ? { start: "00:00", end: "00:00" } : SHIFT_WINDOWS[shiftPattern];
+    try {
+      await saveWeeklyShiftAssignment({
+        data: {
+          staff_user_id: targetStaffId,
+          week_start: weekStart,
+          day_index: dayIndex,
+          shift_pattern: shiftPattern,
+          start_time: window.start,
+          end_time: window.end,
+        },
+      });
+      await weeklyQuery.refetch();
+      toast.success(`${shiftPattern} shift saved for the week.`);
+    } catch (cause) {
+      toast.error(cause instanceof Error ? cause.message : "Could not save weekly shift.");
     }
   };
 
@@ -160,12 +209,7 @@ export function AttendancePanel() {
         <div className="ml-auto flex gap-2">
           <Button
             className="rounded-full"
-            disabled={
-              busy ||
-              isPending ||
-              !canPunch ||
-              !!ownAttendance
-            }
+            disabled={busy || isPending || !canPunch || !!ownAttendance}
             onClick={() => void run("checkIn")}
           >
             <LogIn className="mr-1 h-4 w-4" />
@@ -174,12 +218,7 @@ export function AttendancePanel() {
           <Button
             variant="outline"
             className="rounded-full"
-            disabled={
-              busy ||
-              !canPunch ||
-              !ownAttendance ||
-              !!ownAttendance.check_out
-            }
+            disabled={busy || !canPunch || !ownAttendance || !!ownAttendance.check_out}
             onClick={() => void run("checkOut")}
           >
             <LogOut className="mr-1 h-4 w-4" />
@@ -195,11 +234,91 @@ export function AttendancePanel() {
       )}
       {!data?.canManage && (
         <p className="rounded-xl border border-brand-border bg-card px-4 py-3 text-sm text-muted-foreground">
-          Your department reports at {reportTime?.reporting_time ?? DEFAULT_REPORTING_TIME} with{" "}
-          {reportTime?.grace_minutes ?? DEFAULT_GRACE_MINUTES} minutes grace. Check in when you
-          report to work; your time is recorded by the server.
+          {session?.role === "Front Desk"
+            ? "Front Desk staff can choose their own shift for each day of the week below."
+            : `Your shift: ${reportTime?.shift_pattern ?? "Morning"} · ${
+                reportTime?.reporting_time ?? DEFAULT_REPORTING_TIME
+              }–${reportTime?.shift_end ?? "17:00"}.`}{" "}
+          Night shifts end 07:00 the next day. Grace:{" "}
+          {reportTime?.grace_minutes ?? DEFAULT_GRACE_MINUTES} minutes.
         </p>
       )}
+
+      <section className="rounded-2xl border border-brand-border bg-card p-4">
+        <div className="flex flex-wrap items-end justify-between gap-3">
+          <div>
+            <h2 className="font-bold">Weekly shift</h2>
+            <p className="mt-1 text-xs text-muted-foreground">
+              Morning 07:00–17:00 · Afternoon 14:00–22:00 · Night 17:00–07:00 next day · Off
+            </p>
+            {!data?.canManage && session?.role === "Front Desk" && (
+              <p className="mt-2 text-xs font-semibold text-primary">
+                Choose one shift for each day of this week.
+              </p>
+            )}
+          </div>
+          <div className="flex flex-wrap items-end gap-2">
+            {data?.canManage && (
+              <Select value={selectedStaffId} onValueChange={setSelectedStaffId}>
+                <SelectTrigger aria-label="Staff member for weekly shift" className="w-52">
+                  <SelectValue placeholder="Select staff" />
+                </SelectTrigger>
+                <SelectContent>
+                  {roster.map((member) => (
+                    <SelectItem key={member.id} value={member.id}>
+                      {member.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            )}
+            <Input
+              type="date"
+              aria-label="Week start"
+              value={weekStart}
+              onChange={(event) =>
+                setWeekStart(mondayIso(new Date(`${event.target.value}T12:00:00`)))
+              }
+              className="w-44"
+            />
+          </div>
+        </div>
+        <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-7">
+          {weekDays.map((day) => {
+            const assignment = weeklyQuery.data?.find(
+              (item) =>
+                item.staff_user_id === (data?.canManage ? selectedStaffId : staffId) &&
+                item.day_index === day.index,
+            );
+            return (
+              <div key={day.iso} className="rounded-xl border border-brand-border p-3">
+                <p className="text-xs font-semibold">
+                  {day.date.toLocaleDateString(undefined, { weekday: "short" })}
+                </p>
+                <p className="mt-1 text-xs text-muted-foreground">
+                  {day.date.toLocaleDateString(undefined, { day: "numeric", month: "short" })}
+                </p>
+                <Select
+                  value={assignment?.shift_pattern ?? ""}
+                  onValueChange={(value) =>
+                    void indicateShift(day.index, value as AttendanceShiftPattern | "Off")
+                  }
+                >
+                  <SelectTrigger aria-label={`Shift for ${day.iso}`} className="mt-3">
+                    <SelectValue placeholder="Choose" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="Morning">Morning · 07–17</SelectItem>
+                    <SelectItem value="Afternoon">Afternoon · 14–22</SelectItem>
+                    <SelectItem value="Night">Night · 17–07</SelectItem>
+                    <SelectItem value="Off">Off</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            );
+          })}
+        </div>
+      </section>
 
       <div className="overflow-x-auto rounded-2xl border border-brand-border bg-card">
         <table className="w-full text-left text-sm">
@@ -265,9 +384,10 @@ export function AttendancePanel() {
                     })}
                   </td>
                   <td className="whitespace-nowrap px-3 py-2">
-                    {shift?.shift_pattern ? `${shift.shift_pattern} · ` : ""}
-                    {shift?.reporting_time ?? DEFAULT_REPORTING_TIME} (+
-                    {shift?.grace_minutes ?? DEFAULT_GRACE_MINUTES}m)
+                    {attendance?.shift_pattern ?? shift?.shift_pattern ?? "Morning"} ·{" "}
+                    {attendance?.reporting_time ?? shift?.reporting_time ?? DEFAULT_REPORTING_TIME}{" "}
+                    (+
+                    {attendance?.grace_minutes ?? shift?.grace_minutes ?? DEFAULT_GRACE_MINUTES}m)
                   </td>
                 </tr>
               ))}

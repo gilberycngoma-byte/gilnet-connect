@@ -10,6 +10,7 @@ import { DEPARTMENTS, type Property } from "./types";
 import { toast } from "sonner";
 import { listPrivateMessages } from "./messages.functions";
 import { isMessageSentByStaff, isPrivateMessageForStaff } from "./privateMessages";
+import { flushPendingPropertyActivities } from "./activity";
 
 type Kind = "rooms" | "reservations" | "notices" | "messages" | "menu" | "sales";
 type Row = {
@@ -71,7 +72,11 @@ function updateNativeNetworkStatus(connected: boolean) {
   nativeNetworkConnected = connected;
   write("gilnet_network_online", connected, false);
   if (!connected) status("Offline · changes saved on this device");
-  else if (changed) void synchronize();
+  else if (changed) {
+    const code = getCurrentUser()?.property_code;
+    if (code) void flushPendingPropertyActivities(code);
+    void synchronize();
+  }
 }
 
 function startNativeNetworkMonitoring() {
@@ -198,6 +203,12 @@ function connectRealtime() {
 export function startSyncLoop() {
   if (started) return;
   started = true;
+  const flushActivities = () => {
+    const code = getCurrentUser()?.property_code;
+    if (code) void flushPendingPropertyActivities(code);
+  };
+  flushActivities();
+  window.addEventListener("online", flushActivities);
   startNativeNetworkMonitoring();
   startNativeResumeSync();
   window.addEventListener("gilnet-store", (event) => {
@@ -497,6 +508,12 @@ export async function synchronize() {
       ) {
         continue;
       }
+      if (change.kind === "messages" && change.deleted) {
+        const current = read<Outbox>(keys.outbox(code), {});
+        delete current[key];
+        write(keys.outbox(code), current, false);
+        continue;
+      }
       const result = await supabase.rpc("gpm_mutate", {
         p_kind: change.kind,
         p_id: change.id,
@@ -611,7 +628,11 @@ export async function synchronize() {
           status("Sync conflict · review required");
           return;
         }
-        status(result.error.message);
+        status(
+          result.error.message.includes("Only message participants can update this message")
+            ? "Messages stay local for this account"
+            : result.error.message,
+        );
         return;
       }
       revisions[key] = result.data;
@@ -710,9 +731,13 @@ export async function synchronize() {
           : "Cloud synced",
     );
   } catch (error) {
-    status(
-      error instanceof Error ? error.message : "Cloud unavailable · changes remain on this device",
-    );
+    const message =
+      error instanceof Error
+        ? error.message.includes("Only message participants can update this message")
+          ? "Messages stay local for this account"
+          : error.message
+        : "Cloud unavailable · changes remain on this device";
+    status(message);
   } finally {
     busy = false;
   }

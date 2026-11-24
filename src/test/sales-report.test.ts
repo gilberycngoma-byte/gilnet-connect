@@ -65,9 +65,18 @@ describe("monthly room sales reports", () => {
         reservation(),
         reservation({ id: "before", check_in_date: "2026-09-01", check_out_date: "2026-09-30" }),
         reservation({ id: "after", check_in_date: "2026-11-01", check_out_date: "2026-11-03" }),
-        reservation({ id: "cancelled", status: "Cancelled", check_in_date: "2026-10-10", check_out_date: "2026-10-12" }),
+        reservation({
+          id: "cancelled",
+          status: "Cancelled",
+          check_in_date: "2026-10-10",
+          check_out_date: "2026-10-12",
+        }),
       ],
-      [sale("2026-09-30", "laundry-before"), sale("2026-10-02", "laundry-in"), sale("2026-11-01", "laundry-after")],
+      [
+        sale("2026-09-30", "laundry-before"),
+        sale("2026-10-02", "laundry-in"),
+        sale("2026-11-01", "laundry-after"),
+      ],
       "2026-10-01",
       "2026-10-31",
     );
@@ -86,7 +95,35 @@ describe("monthly room sales reports", () => {
   });
 
   it("rejects an invalid report date range", () => {
-    expect(() => buildSalesRows(rooms, [], [], "2026-10-31", "2026-10-01")).toThrow("valid report start date");
+    expect(() => buildSalesRows(rooms, [], [], "2026-10-31", "2026-10-01")).toThrow(
+      "valid report start date",
+    );
+  });
+
+  it("does not count the checkout date or invent a night for a zero-length stay", () => {
+    const checkoutOnStart = reservation({
+      check_in_date: "2026-09-30",
+      check_out_date: "2026-10-01",
+    });
+    const validOverlap = reservation({
+      id: "valid-overlap",
+      check_in_date: "2026-09-30",
+      check_out_date: "2026-10-02",
+      discount: 0,
+    });
+
+    expect(
+      buildSalesRows(rooms, [checkoutOnStart, validOverlap], [], "2026-10-01", "2026-10-31"),
+    ).toMatchObject([{ guest: "Guest One", nights: 1, revenue: 500 }]);
+    expect(() =>
+      buildSalesRows(
+        rooms,
+        [reservation({ check_in_date: "2026-10-01", check_out_date: "2026-10-01" })],
+        [],
+        "2026-10-01",
+        "2026-10-31",
+      ),
+    ).toThrow("invalid stay dates");
   });
 
   it("includes checkout audit, extensions, payment plan and outstanding folio balance", () => {
@@ -102,16 +139,18 @@ describe("monthly room sales reports", () => {
       checked_out_role: "Manager",
       payment_due_date: "2026-10-10",
       payment_reason: "Guest requested to settle later",
-      stay_extensions: [{
-        from_date: "2026-10-02",
-        from_time: "11:00",
-        to_date: "2026-10-03",
-        to_time: "16:30",
-        changed_at: "2026-10-02T09:00:00.000Z",
-        changed_by: "Manager One",
-        changed_role: "Manager",
-        reason: "Guest requested another night",
-      }],
+      stay_extensions: [
+        {
+          from_date: "2026-10-02",
+          from_time: "11:00",
+          to_date: "2026-10-03",
+          to_time: "16:30",
+          changed_at: "2026-10-02T09:00:00.000Z",
+          changed_by: "Manager One",
+          changed_role: "Manager",
+          reason: "Guest requested another night",
+        },
+      ],
     });
     const roomCharge = { ...sale("2026-10-02", "room-charge"), method: "Room Charge" as const };
     const rows = buildSalesRows(rooms, [extended], [roomCharge], "2026-10-01", "2026-10-31");
@@ -135,28 +174,50 @@ describe("monthly room sales reports", () => {
   });
 
   it("centers the property title and configures the workbook for landscape printing", async () => {
-    const rows = buildSalesRows(rooms, [reservation()], [sale("2026-10-02", "laundry-in")], "2026-10-01", "2026-10-31");
+    const rows = buildSalesRows(
+      rooms,
+      [reservation({ amount_paid: 900, payment_status: "Unpaid" })],
+      [sale("2026-10-02", "laundry-in")],
+      "2026-10-01",
+      "2026-10-31",
+    );
     const workbook = await buildSalesWorkbook("Lusaka Lodge", rows, "2026-10-01", "2026-10-31");
     const worksheet = workbook.getWorksheet("Sales Report");
 
     expect(worksheet?.getCell("A1").value).toBe("Lusaka Lodge Room Status Sales Report");
     expect(worksheet?.getCell("A1").alignment?.horizontal).toBe("center");
-    expect(worksheet?.getCell("O4").value).toBe("RECEIPT NO");
-    expect(worksheet?.getCell("P4").value).toBeNull();
-    expect(worksheet?.autoFilter?.to).toBe("O4");
+    expect(worksheet?.getCell("H5").value).toBe(2);
+    expect(worksheet?.getCell("H5").alignment).toMatchObject({
+      horizontal: "center",
+      vertical: "middle",
+    });
+    expect(worksheet?.getCell("B5").alignment?.horizontal).toBe("center");
+    expect(worksheet?.getCell("H6").alignment?.horizontal).toBe("center");
+    expect(worksheet?.getCell("O5").value).toBe(rows[0]?.amountPaid);
+    expect(worksheet?.getCell("P5").value).toBe(rows[0]?.balance);
+    expect(worksheet?.getCell("O4").value).toBe("AMOUNT PAID");
+    expect(worksheet?.getCell("P4").value).toBe("BALANCE");
+    expect(worksheet?.getCell("Q4").value).toBe("RECEIPT NO");
+    expect(worksheet?.autoFilter).toMatchObject({ from: "A4", to: "Q4" });
     expect(worksheet?.pageSetup.orientation).toBe("landscape");
     expect(worksheet?.pageSetup.fitToWidth).toBe(1);
     expect(worksheet?.pageSetup.printTitlesRow).toBe("1:4");
   }, 20_000);
 
   it("creates a PDF with the selected period in its filename", () => {
-    const rows = buildSalesRows(rooms, [reservation()], [sale("2026-10-02", "laundry-in")], "2026-10-01", "2026-10-31");
+    const rows = buildSalesRows(
+      rooms,
+      [reservation()],
+      [sale("2026-10-02", "laundry-in")],
+      "2026-10-01",
+      "2026-10-31",
+    );
     const report = generateSalesReportPdf("Lusaka Lodge", rows, "2026-10-01", "2026-10-31");
 
     expect(report.filename).toContain("2026-10-01_to_2026-10-31.pdf");
-    expect(SALES_HEADERS).toHaveLength(15);
-    expect(SALES_HEADERS.slice(0, 14)).not.toContain("RECEIPT NO");
-    expect(SALES_HEADERS[14]).toBe("RECEIPT NO");
+    expect(SALES_HEADERS).toHaveLength(17);
+    expect(SALES_HEADERS.slice(0, 16)).not.toContain("RECEIPT NO");
+    expect(SALES_HEADERS[16]).toBe("RECEIPT NO");
     expect(report.doc.getNumberOfPages()).toBeGreaterThan(0);
   });
 });

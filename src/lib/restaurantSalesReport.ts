@@ -252,7 +252,7 @@ export async function buildRestaurantSalesWorkbook(
     row.height = Math.max(16, 5 + estimatedLines * 8);
     row.font = { ...font, color: { argb: "FF333333" } };
     row.eachCell({ includeEmpty: true }, (cell) => {
-      cell.alignment = { vertical: "middle", wrapText: true };
+      cell.alignment = { horizontal: "center", vertical: "middle", wrapText: true };
     });
     if (index % 2) {
       row.eachCell({ includeEmpty: true }, (cell) => {
@@ -290,6 +290,7 @@ export async function buildRestaurantSalesWorkbook(
   totalRow.font = { ...font, bold: true };
   totalRow.height = 18;
   totalRow.eachCell({ includeEmpty: true }, (cell) => {
+    cell.alignment = { horizontal: "center", vertical: "middle", wrapText: true };
     cell.border = { top: { style: "thin" }, bottom: { style: "double" } };
   });
 
@@ -302,6 +303,15 @@ export async function buildRestaurantSalesWorkbook(
     : 0;
   worksheet.getRow(totalRowNumber + 2).font = { ...font, bold: true };
   worksheet.getRow(totalRowNumber + 3).font = { ...font, bold: true };
+  [totalRowNumber + 2, totalRowNumber + 3].forEach((rowNumber) => {
+    [11, 12].forEach((columnNumber) => {
+      worksheet.getRow(rowNumber).getCell(columnNumber).alignment = {
+        horizontal: "center",
+        vertical: "middle",
+        wrapText: true,
+      };
+    });
+  });
 
   ["E", "G", "L"].forEach((column) => {
     worksheet.getColumn(column).numFmt = moneyFormat;
@@ -409,14 +419,17 @@ export function generateRestaurantSalesReportPdf(
       font: "helvetica",
       fontSize: 5,
       cellPadding: 0.7,
+      halign: "center",
       overflow: "linebreak",
       textColor: [51, 51, 51],
+      valign: "middle",
     },
     headStyles: {
       fillColor: [13, 89, 97],
       textColor: [255, 255, 255],
       fontStyle: "bold",
       fontSize: 5,
+      halign: "center",
     },
     alternateRowStyles: { fillColor: [242, 246, 250] },
     margin: { left: 5, right: 5, bottom: 15 },

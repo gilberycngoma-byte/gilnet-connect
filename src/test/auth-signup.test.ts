@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { signUp, signInWithPassword, invoke, verifyOtp, setSession, getUser, from, rpc } =
+const { signUp, signInWithPassword, invoke, verifyOtp, setSession, getUser, signOut, from, rpc } =
   vi.hoisted(() => ({
     signUp: vi.fn(),
     signInWithPassword: vi.fn(),
@@ -8,20 +8,28 @@ const { signUp, signInWithPassword, invoke, verifyOtp, setSession, getUser, from
     verifyOtp: vi.fn(),
     setSession: vi.fn(),
     getUser: vi.fn(),
+    signOut: vi.fn(),
     from: vi.fn(),
     rpc: vi.fn(),
   }));
 
 vi.mock("@/integrations/supabase/client", () => ({
   supabase: {
-    auth: { signUp, signInWithPassword, verifyOtp, setSession, getUser },
+    auth: { signUp, signInWithPassword, verifyOtp, setSession, getUser, signOut },
     functions: { invoke },
     from,
     rpc,
   },
 }));
 
-import { can, completeSetup, createAdmin, isLoginModeAllowed, login } from "@/lib/auth";
+import {
+  can,
+  completeSetup,
+  createAdmin,
+  getCurrentUser,
+  isLoginModeAllowed,
+  login,
+} from "@/lib/auth";
 
 beforeEach(() => {
   sessionStorage.clear();
@@ -31,8 +39,39 @@ beforeEach(() => {
   verifyOtp.mockReset();
   setSession.mockReset();
   getUser.mockReset();
+  signOut.mockReset().mockResolvedValue({ error: null });
   from.mockReset();
   rpc.mockReset();
+});
+
+it("clears the authenticated session when the property code does not match", async () => {
+  invoke.mockResolvedValue({
+    data: { access_token: "access-token", refresh_token: "refresh-token" },
+    error: null,
+  });
+  setSession.mockResolvedValue({ error: null });
+  getUser.mockResolvedValue({
+    data: { user: { id: "staff-user", email: "staff@example.com", user_metadata: {} } },
+    error: null,
+  });
+  from.mockImplementation((table: string) => {
+    const query = {
+      select: () => query,
+      eq: () => query,
+      maybeSingle: async () => ({
+        data: table === "user_roles" ? { property_code: "OTHER01", role: "Admin" } : null,
+        error: null,
+      }),
+    };
+    return query;
+  });
+
+  await expect(
+    login("TEST001", "admin@example.com", "password", false, "management"),
+  ).rejects.toThrow("This account belongs to a different property.");
+
+  expect(signOut).toHaveBeenCalledWith({ scope: "local" });
+  expect(getCurrentUser()).toBeNull();
 });
 
 const property = {

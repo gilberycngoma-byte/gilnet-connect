@@ -27,7 +27,9 @@ export function scheduledCheckout(date: string, time?: string | null) {
 /** Two-digit display for numeric room numbers ("1" → "01"). */
 export const roomLabel = (n: string) => (/^\d$/.test(n) ? n.padStart(2, "0") : n);
 export const sortRooms = (rooms: Room[]) =>
-  [...rooms].sort((a, b) => Number(a.number) - Number(b.number) || a.number.localeCompare(b.number));
+  [...rooms].sort(
+    (a, b) => Number(a.number) - Number(b.number) || a.number.localeCompare(b.number),
+  );
 
 export function nightsBetween(checkIn: string, checkOut: string) {
   const d = (Date.parse(checkOut) - Date.parse(checkIn)) / 86400000;
@@ -41,12 +43,21 @@ export function stayTotal(rate: number, nights: number, method?: string | null, 
 }
 
 export function reservationTotal(r: Reservation) {
-  if (r.rate != null) return stayTotal(r.rate, nightsBetween(r.check_in_date, r.check_out_date), r.payment_method, r.discount ?? 0);
+  if (r.rate != null)
+    return stayTotal(
+      r.rate,
+      nightsBetween(r.check_in_date, r.check_out_date),
+      r.payment_method,
+      r.discount ?? 0,
+    );
   return r.total_amount ?? 0;
 }
-export const reservationPaid = (r: Reservation) => r.amount_paid ?? (r.payment_status === "Paid" ? reservationTotal(r) : 0);
-export const reservationBalance = (r: Reservation) => Math.max(0, Math.round((reservationTotal(r) - reservationPaid(r)) * 100) / 100);
-export const isPaid = (r: Reservation) => r.payment_method === "Complimentary" || reservationBalance(r) <= 0;
+export const reservationPaid = (r: Reservation) =>
+  r.amount_paid ?? (r.payment_status === "Paid" ? reservationTotal(r) : 0);
+export const reservationBalance = (r: Reservation) =>
+  Math.max(0, Math.round((reservationTotal(r) - reservationPaid(r)) * 100) / 100);
+export const isPaid = (r: Reservation) =>
+  r.payment_method === "Complimentary" || reservationBalance(r) <= 0;
 export function paymentPlanFor(paid: number, total: number): "Full" | "Partial" | "Pay Later" {
   if (paid >= total) return "Full";
   return paid > 0 ? "Partial" : "Pay Later";

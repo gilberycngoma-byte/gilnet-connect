@@ -1,6 +1,6 @@
 import { supabase } from "@/integrations/supabase/client";
 import { hydrateLocalStorageFromIndexedDB, keys, read, remove, write, useStored } from "./db";
-import { deptForRole, type Property, type Role } from "./types";
+import { deptForRole, ROLES, type Property, type Role } from "./types";
 import { parseAuthIdentifier } from "./auth-identifier";
 import { authenticateWithPasskey } from "./passkeys";
 export type Session = {
@@ -13,7 +13,13 @@ export type Session = {
   token: string;
   staff_id?: string;
   department?: string;
+  owner_id?: string | null;
+  managed_property_id?: string | null;
+  onboarding_completed?: boolean;
+  onboarding_step?: number;
+  temp_password_changed?: boolean;
 };
+
 export type Remembered = { property_code: string; email: string; remember: true; mode?: LoginMode };
 export type LoginMode = "staff" | "management";
 export type AdminOAuthProvider = "github" | "google";
@@ -27,7 +33,13 @@ export const enc = (s: string) => s;
 export const dec = (s: string) => s;
 export const getUsers = (_code: string) => [];
 export function isLoginModeAllowed(role: Role, mode: LoginMode) {
-  const isManagement = role === "Admin" || role === "Manager" || role === "Supervisor";
+  const isManagement =
+    role === "super_admin" ||
+    role === "property_admin" ||
+    role === "property_manager" ||
+    role === "Admin" ||
+    role === "Manager" ||
+    role === "Supervisor";
   return mode === "management" ? isManagement : !isManagement;
 }
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -80,33 +92,78 @@ export function setRememberSession(on: boolean) {
   const s = getCurrentUser();
   if (s) write(keys.session, { ...s, remember: on });
 }
+export type QuickSwitchUser = {
+  id: string;
+  name: string;
+  role: Role;
+};
+export function getQuickSwitchUsers(propertyCode: string): QuickSwitchUser[] {
+  const users = read<QuickSwitchUser[]>(keys.quickUsers(propertyCode), []);
+  return Array.isArray(users) ? users : [];
+}
+export function registerQuickSwitchUser(user: QuickSwitchUser) {
+  const propertyCode = getCurrentUser()?.property_code;
+  if (!propertyCode) return;
+  const users = getQuickSwitchUsers(propertyCode).filter((item) => item.id !== user.id);
+  write(keys.quickUsers(propertyCode), [{ ...user }, ...users], false);
+  write(keys.activeQuickUser(propertyCode), user.id, false);
+}
+export function switchQuickUser(user: QuickSwitchUser) {
+  const session = getCurrentUser();
+  if (!session) throw new Error("Sign in first.");
+  write(
+    keys.session,
+    {
+      ...session,
+      user_name: user.name,
+      role: user.role,
+      staff_id: user.id,
+      token: user.id,
+    },
+    false,
+  );
+  write(keys.activeQuickUser(session.property_code), user.id, false);
+}
 export async function loadIdentity(remember = true, expectedCode?: string) {
   const {
     data: { user },
     error,
   } = await supabase.auth.getUser();
-  if (error || !user) return null;
+  if (error) throw new Error(`Could not verify the sign-in: ${error.message}`);
+  if (!user) return null;
   const role = await supabase.from("user_roles").select("*").eq("user_id", user.id).maybeSingle();
+  if (role.error) throw new Error(`Could not verify property access: ${role.error.message}`);
   if (!role.data) return null;
-  if (expectedCode && role.data.property_code !== expectedCode.trim().toUpperCase())
+  if (!ROLES.includes(role.data.role as Role))
+    throw new Error("This account has an unsupported role. Contact your property administrator.");
+  const roleRow = role.data as unknown as {
+    property_code: string;
+    role: Role;
+    owner_id?: string | null;
+    managed_property_id?: string | null;
+    onboarding_completed?: boolean;
+    onboarding_step?: number;
+    temp_password_changed?: boolean;
+  };
+  if (expectedCode && roleRow.property_code !== expectedCode.trim().toUpperCase())
     throw new Error("This account belongs to a different property.");
   const profile = await supabase.from("profiles").select("*").eq("id", user.id).single();
   const property = await supabase
     .from("properties")
     .select("*")
-    .eq("code", role.data.property_code)
+    .eq("code", roleRow.property_code)
     .single();
   if (property.data) write(keys.property(role.data.property_code), property.data, false);
   const previous = getCurrentUser();
   const metadata = user.user_metadata ?? {};
   const s: Session = {
-    property_code: role.data.property_code,
+    property_code: roleRow.property_code,
     user_email:
       typeof metadata["company_email"] === "string"
         ? metadata["company_email"]
         : (user.email ?? user.phone ?? ""),
     user_name: profile.data?.name ?? user.email ?? user.phone ?? "Staff",
-    role: role.data.role as Role,
+    role: roleRow.role,
     login_time: previous?.token === user.id ? previous.login_time : new Date().toISOString(),
     remember,
     token: user.id,
@@ -115,6 +172,14 @@ export async function loadIdentity(remember = true, expectedCode?: string) {
       typeof metadata["department"] === "string"
         ? metadata["department"]
         : deptForRole(role.data.role),
+    owner_id: typeof roleRow.owner_id === "string" ? roleRow.owner_id : null,
+    managed_property_id:
+      typeof roleRow.managed_property_id === "string" ? roleRow.managed_property_id : null,
+    onboarding_completed:
+      typeof roleRow.onboarding_completed === "boolean" ? roleRow.onboarding_completed : true,
+    onboarding_step: typeof roleRow.onboarding_step === "number" ? roleRow.onboarding_step : 0,
+    temp_password_changed:
+      typeof roleRow.temp_password_changed === "boolean" ? roleRow.temp_password_changed : true,
   };
   write(keys.session, s, false);
   return s;
@@ -211,24 +276,37 @@ export async function login(
     refresh_token: data.refresh_token,
   });
   if (sessionError) throw sessionError;
-  let s = await loadIdentity(remember, code);
-  const storage = getSessionStorage();
-  const pending = storage?.getItem("gilnet_pending_setup");
-  if (!s && pending && storage?.getItem("gilnet_pending_code") === code.toUpperCase()) {
-    await completeSetup(code, JSON.parse(pending));
+  let s: Session | null;
+  try {
     s = await loadIdentity(remember, code);
-  }
-  if (!s)
-    throw new Error(
-      "Your account is not assigned to a property yet. Complete first-time setup or contact your administrator.",
-    );
-  if (mode && !isLoginModeAllowed(s.role, mode)) {
-    await logout();
-    throw new Error(
-      mode === "staff"
-        ? "This is a management account. Choose “Management.”"
-        : "This is a staff account. Choose “Staff.”",
-    );
+    const storage = getSessionStorage();
+    const pending = storage?.getItem("gilnet_pending_setup");
+    if (!s && pending && storage?.getItem("gilnet_pending_code") === code.toUpperCase()) {
+      await completeSetup(code, JSON.parse(pending));
+      s = await loadIdentity(remember, code);
+    }
+    if (!s)
+      throw new Error(
+        "Your account is not assigned to a property yet. Complete first-time setup or contact your administrator.",
+      );
+    if (mode && !isLoginModeAllowed(s.role, mode)) {
+      throw new Error(
+        mode === "staff"
+          ? "This is a management account. Choose “Management.”"
+          : "This is a staff account. Choose “Staff.”",
+      );
+    }
+  } catch (error) {
+    const message =
+      error instanceof Error ? error.message : "Could not verify the account's property access.";
+    try {
+      await logout();
+    } catch (signOutError) {
+      const detail =
+        signOutError instanceof Error ? signOutError.message : "unknown sign-out error";
+      throw new Error(`${message} Sign-out cleanup also failed: ${detail}`);
+    }
+    throw error;
   }
   if (remember)
     write(
@@ -415,9 +493,19 @@ export async function completeAdminOAuthLogin(): Promise<Session> {
 }
 export async function initializeAuth() {
   await hydrateLocalStorageFromIndexedDB();
-  const storage = getSessionStorage();
+  const cachedSession = read<Session | null>(keys.session, null);
+  if (
+    cachedSession?.token === "demo-super-admin" ||
+    cachedSession?.token === "demo-property-admin" ||
+    (typeof cachedSession?.user_email === "string" &&
+      cachedSession.user_email.endsWith("@gilnet.local"))
+  ) {
+    remove(keys.session);
+  }
   // Retire reversible device accounts without touching operational records.
   if (typeof localStorage !== "undefined") {
+    localStorage.removeItem("gilnet_demo_mode");
+    localStorage.removeItem("gilnet_demo_role");
     for (const k of Object.keys(localStorage))
       if (
         k.startsWith("gilnet_users_") ||
@@ -459,8 +547,15 @@ export type Action =
   | "password"
   | "room_admin";
 
-const MANAGERS: Role[] = ["Admin", "Manager", "Supervisor"];
-const DESK: Role[] = [...MANAGERS, "Front Desk"];
+const MANAGERS: Role[] = [
+  "super_admin",
+  "property_admin",
+  "property_manager",
+  "Admin",
+  "Manager",
+  "Supervisor",
+];
+const DESK: Role[] = [...MANAGERS, "Front Desk", "staff"];
 const RULES: Record<Action, Role[]> = {
   frontdesk: DESK,
   checkin: DESK,
@@ -488,7 +583,21 @@ const RULES: Record<Action, Role[]> = {
 };
 
 /** First page a role should land on. */
-export function homeFor(role?: Role): "/dashboard" | "/restaurant" | "/housekeeping" | "/messages" {
+export function homeFor(
+  role?: Role,
+):
+  | "/dashboard"
+  | "/my-properties/dashboard"
+  | "/manager/dashboard"
+  | "/super-admin/properties"
+  | "/restaurant"
+  | "/housekeeping"
+  | "/messages" {
+  if (role === "super_admin") return "/super-admin/properties";
+  if (role === "property_admin") return "/my-properties/dashboard";
+  if (role === "Admin") return "/my-properties/dashboard";
+  if (role === "property_manager") return "/manager/dashboard";
+  if (role === "staff") return "/messages";
   if (role === "Restaurant") return "/restaurant";
   if (role === "Housekeeping") return "/housekeeping";
   return role ? "/dashboard" : "/messages";

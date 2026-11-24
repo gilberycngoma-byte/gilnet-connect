@@ -2,7 +2,13 @@ import { describe, expect, it } from "vitest";
 import { buildCheckInRows, generateCheckInStatusPdf } from "@/lib/pdfReport";
 import type { Reservation, Room } from "@/lib/types";
 
-const room: Room = { number: "01", type: "Standard", status: "Occupied", price: 500, reservationId: "stay-1" };
+const room: Room = {
+  number: "01",
+  type: "Standard",
+  status: "Occupied",
+  price: 500,
+  reservationId: "stay-1",
+};
 const reservation: Reservation = {
   id: "stay-1",
   property_code: "LUS001",
@@ -26,16 +32,18 @@ const reservation: Reservation = {
   checked_out_by: "Manager One",
   checked_out_role: "Manager",
   checked_out_at: "2026-10-03T17:10:00.000Z",
-  stay_extensions: [{
-    from_date: "2026-10-02",
-    from_time: "11:00",
-    to_date: "2026-10-03",
-    to_time: "16:30",
-    changed_at: "2026-10-02T09:00:00.000Z",
-    changed_by: "Manager One",
-    changed_role: "Manager",
-    reason: "Guest requested another night",
-  }],
+  stay_extensions: [
+    {
+      from_date: "2026-10-02",
+      from_time: "11:00",
+      to_date: "2026-10-03",
+      to_time: "16:30",
+      changed_at: "2026-10-02T09:00:00.000Z",
+      changed_by: "Manager One",
+      changed_role: "Manager",
+      reason: "Guest requested another night",
+    },
+  ],
   cancellation_reason: null,
   noShowReason: null,
   noShowFee: null,
@@ -46,6 +54,18 @@ const reservation: Reservation = {
 };
 
 describe("guest stay reporting", () => {
+  it("does not include a stay that checked out on the report start date", () => {
+    const endedStay: Reservation = {
+      ...reservation,
+      check_in_date: "2026-09-30",
+      check_out_date: "2026-10-01",
+    };
+    const report = buildCheckInRows([room], [endedStay], "2026-10-01", "2026-10-03");
+
+    expect(report.rows[0]).toMatchObject({ status: "Available", guest: "" });
+    expect(report.totals).toMatchObject({ occupied: 0, available: 1 });
+  });
+
   it("builds check-in report rows with actual events, extension, plan, and balance", () => {
     const report = buildCheckInRows([room], [reservation], "2026-10-01", "2026-10-03");
 
@@ -70,9 +90,14 @@ describe("guest stay reporting", () => {
   });
 
   it("creates an export that identifies the report printer", () => {
+    const vacantRoom: Room = {
+      number: "02",
+      type: "Standard",
+      status: "Available",
+    };
     const pdf = generateCheckInStatusPdf({
       propertyName: "Lusaka Lodge",
-      rooms: [room],
+      rooms: [room, vacantRoom],
       reservations: [reservation],
       dateFrom: "2026-10-01",
       dateTo: "2026-10-03",
@@ -82,5 +107,6 @@ describe("guest stay reporting", () => {
 
     expect(pdf.doc.getNumberOfPages()).toBeGreaterThan(0);
     expect(pdf.filename).toContain("Room_CheckIn_Status_Report");
+    expect(pdf.rows.map((row) => row.room)).toEqual(["01"]);
   });
 });

@@ -116,8 +116,9 @@ Deno.serve(async (request) => {
   }
 
   const authMessage = isRecord(authData)
-    ? [authData["message"], authData["msg"], authData["error_description"]]
-        .find((value) => typeof value === "string")
+    ? [authData["message"], authData["msg"], authData["error_description"]].find(
+        (value) => typeof value === "string",
+      )
     : undefined;
   const authCode = isRecord(authData) ? authData["code"] : undefined;
   const invalidCredentials =

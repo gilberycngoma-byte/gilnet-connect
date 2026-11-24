@@ -18,7 +18,7 @@ import {
   saveWorkShift,
   type AttendanceShiftPattern,
 } from "@/lib/attendance.functions";
-import { DEFAULT_GRACE_MINUTES, DEFAULT_REPORTING_TIME } from "@/lib/attendance-rules";
+import { DEFAULT_GRACE_MINUTES, SHIFT_WINDOWS } from "@/lib/attendance-rules";
 import { STAFF_DEPARTMENTS } from "@/lib/types";
 
 function localDate() {
@@ -29,9 +29,9 @@ function localDate() {
 export function AttendanceShiftSettings() {
   const [date, setDate] = useState(localDate);
   const [department, setDepartment] = useState<string>(STAFF_DEPARTMENTS[0]);
-  const [shiftPattern, setShiftPattern] =
-    useState<AttendanceShiftPattern>("Morning and Afternoon");
-  const [reportingTime, setReportingTime] = useState(DEFAULT_REPORTING_TIME);
+  const [shiftPattern, setShiftPattern] = useState<AttendanceShiftPattern>("Morning");
+  const [reportingTime, setReportingTime] = useState(SHIFT_WINDOWS.Morning.start);
+  const [shiftEnd, setShiftEnd] = useState(SHIFT_WINDOWS.Morning.end);
   const [graceMinutes, setGraceMinutes] = useState(DEFAULT_GRACE_MINUTES);
   const [busy, setBusy] = useState(false);
   const {
@@ -53,6 +53,8 @@ export function AttendanceShiftSettings() {
           department: department as (typeof STAFF_DEPARTMENTS)[number],
           shift_pattern: shiftPattern,
           reporting_time: reportingTime,
+          shift_start: reportingTime,
+          shift_end: shiftEnd,
           grace_minutes: graceMinutes,
         },
       });
@@ -79,16 +81,16 @@ export function AttendanceShiftSettings() {
   return (
     <section className="space-y-3 rounded-2xl border border-brand-border bg-card p-4">
       <div>
-        <h2 className="font-bold">Department reporting times</h2>
+        <h2 className="font-bold">Department shift times</h2>
         <p className="mt-1 text-xs text-muted-foreground">
-          Staff are marked late after the reporting time and grace period. Unconfigured departments
-          use 07:00 with 10 minutes grace.
+          Day/Morning is 07:00–17:00, Afternoon is 14:00–22:00, and Night is 17:00–07:00 the next
+          day. These windows can be adjusted.
         </p>
       </div>
-      <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-5">
+      <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-6">
         <Input
           type="date"
-          aria-label="Reporting date"
+          aria-label="Shift date"
           value={date}
           onChange={(event) => setDate(event.target.value)}
         />
@@ -106,7 +108,12 @@ export function AttendanceShiftSettings() {
         </Select>
         <Select
           value={shiftPattern}
-          onValueChange={(value) => setShiftPattern(value as AttendanceShiftPattern)}
+          onValueChange={(value) => {
+            const pattern = value as AttendanceShiftPattern;
+            setShiftPattern(pattern);
+            setReportingTime(SHIFT_WINDOWS[pattern].start);
+            setShiftEnd(SHIFT_WINDOWS[pattern].end);
+          }}
         >
           <SelectTrigger aria-label="Shift pattern">
             <SelectValue />
@@ -121,9 +128,15 @@ export function AttendanceShiftSettings() {
         </Select>
         <Input
           type="time"
-          aria-label="Reporting time"
+          aria-label="Shift start"
           value={reportingTime}
           onChange={(event) => setReportingTime(event.target.value)}
+        />
+        <Input
+          type="time"
+          aria-label="Shift end"
+          value={shiftEnd}
+          onChange={(event) => setShiftEnd(event.target.value)}
         />
         <Input
           type="number"
@@ -137,7 +150,7 @@ export function AttendanceShiftSettings() {
         />
       </div>
       <Button disabled={busy} onClick={() => void submit()}>
-        {busy ? "Saving…" : "Save reporting time"}
+        {busy ? "Saving…" : "Save shift time"}
       </Button>
       {error && (
         <p role="alert" className="text-sm text-destructive">
@@ -154,8 +167,8 @@ export function AttendanceShiftSettings() {
               className="flex items-center justify-between gap-2 px-3 py-2 text-sm"
             >
               <span>
-                <strong>{shift.department}</strong> · {shift.shift_pattern} ·{" "}
-                {shift.reporting_time} · {shift.grace_minutes} min grace
+                <strong>{shift.department}</strong> · {shift.shift_pattern} · {shift.reporting_time}
+                –{shift.shift_end ?? "Adjust end"} · {shift.grace_minutes} min grace
               </span>
               <Button
                 size="sm"

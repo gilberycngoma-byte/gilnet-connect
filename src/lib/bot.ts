@@ -5,13 +5,28 @@ import type { Department, Message, Room } from "./types";
 
 type Route = { dept: Department; words: string[] };
 const ROUTES: Route[] = [
-  { dept: "Maintenance", words: ["broken", "not working", "repair", "leak", "ac", "a/c", "light", "plumber", "electric"] },
+  {
+    dept: "Maintenance",
+    words: ["broken", "not working", "repair", "leak", "ac", "a/c", "light", "plumber", "electric"],
+  },
   { dept: "Housekeeping", words: ["clean", "dirty", "wash", "towel", "linen"] },
-  { dept: "Front Desk", words: ["check-in", "check in", "check-out", "check out", "booking", "guest arrival", "arrival"] },
+  {
+    dept: "Front Desk",
+    words: [
+      "check-in",
+      "check in",
+      "check-out",
+      "check out",
+      "booking",
+      "guest arrival",
+      "arrival",
+    ],
+  },
 ];
 const URGENT = ["urgent", "emergency", "asap", "complaint"];
 
-const hasWord = (t: string, w: string) => new RegExp(`(^|[^a-z])${w.replace(/[/-]/g, "\\$&")}([^a-z]|$)`).test(t);
+const hasWord = (t: string, w: string) =>
+  new RegExp(`(^|[^a-z])${w.replace(/[/-]/g, "\\$&")}([^a-z]|$)`).test(t);
 
 export function shouldEngageAssistant(to: Department, messageType: Message["message_type"]) {
   return to === "GILNET Assistant" && (messageType === "chat" || messageType === "voice");
@@ -32,7 +47,10 @@ export function processMessage(
   roomNumber: string | null,
   opts: { voiceSeconds?: number | null } = {},
 ): string | null {
-  if (!text.trim()) return opts.voiceSeconds ? `Voice note (${opts.voiceSeconds}s) received. I couldn't make out the words.` : null;
+  if (!text.trim())
+    return opts.voiceSeconds
+      ? `Voice note (${opts.voiceSeconds}s) received. I couldn't make out the words.`
+      : null;
   const t = text.toLowerCase();
   const room = roomNumber ?? text.match(/\b(\d{3})\b/)?.[1] ?? null;
   const prefix = opts.voiceSeconds ? `Voice note (${opts.voiceSeconds}s): '${text}' ` : "";
@@ -43,7 +61,9 @@ export function processMessage(
     const code = getCurrentUser()?.property_code ?? "LUS001";
     const want = (ask[1] ?? "").replace(/\b\w/g, (c) => c.toUpperCase()).replace("Of", "of");
     const list = read<Room[]>(keys.rooms(code), []).filter((r) => r.status === want);
-    return list.length ? `${want} rooms: ${list.map((r) => r.number).join(", ")}` : `No ${want.toLowerCase()} rooms right now.`;
+    return list.length
+      ? `${want} rooms: ${list.map((r) => r.number).join(", ")}`
+      : `No ${want.toLowerCase()} rooms right now.`;
   }
 
   const r = routeText(text);
@@ -58,7 +78,13 @@ export function registerAddNotice(fn: typeof import("./actions").addNotice) {
   addNoticeRef = fn;
 }
 
-function createFromBot(dept: Department, urgent: boolean, text: string, room: string | null, prefix: string) {
+function createFromBot(
+  dept: Department,
+  urgent: boolean,
+  text: string,
+  room: string | null,
+  prefix: string,
+) {
   if (!addNoticeRef) return null;
   const rm = room ? ` Room ${room}` : "";
   const t = text.toLowerCase();
@@ -81,7 +107,8 @@ function createFromBot(dept: Department, urgent: boolean, text: string, room: st
     assistantEngaged: true,
   });
   if (prefix) return `${prefix}Task created → ${dept} (Notice #${n.number})`;
-  if (dept === "Housekeeping") return `I created cleaning task${rm}, notified Housekeeping. Notice #${n.number} pinned`;
+  if (dept === "Housekeeping")
+    return `I created cleaning task${rm}, notified Housekeeping. Notice #${n.number} pinned`;
   if (dept === "Maintenance")
     return `Maintenance notice created: ${title}. Assigned Maintenance (${priority}). Photo required on completion`;
   return `Notice #${n.number} created for ${dept}${urgent ? " (Urgent, pinned)" : ""}`;

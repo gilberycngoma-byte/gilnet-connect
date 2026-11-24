@@ -12,6 +12,7 @@ const memoryDeletedKeys = new Set<string>();
 const invalidListWarnings = new Set<string>();
 
 function normalizeStoredValue<T>(key: string, value: unknown, fallback: T): T {
+  if (value == null) return fallback;
   if (Array.isArray(fallback) && !Array.isArray(value)) {
     if (!invalidListWarnings.has(key)) {
       console.warn("GILNET stored list data is invalid", key);
@@ -32,7 +33,8 @@ function getStorage(): Storage | null {
 }
 
 function openOfflineDb() {
-  if (typeof indexedDB === "undefined") return Promise.reject(new Error("IndexedDB is unavailable."));
+  if (typeof indexedDB === "undefined")
+    return Promise.reject(new Error("IndexedDB is unavailable."));
   if (!offlineDbPromise) {
     const opening = new Promise<IDBDatabase>((resolve, reject) => {
       const request = indexedDB.open(OFFLINE_DB, 1);
@@ -81,12 +83,15 @@ export function hydrateLocalStorageFromIndexedDB() {
   hydrationPromise = (async () => {
     try {
       const db = await openOfflineDb();
-      const records = await new Promise<Array<{ key: string; value: unknown }>>((resolve, reject) => {
-        const tx = db.transaction(OFFLINE_STORE, "readonly");
-        const request = tx.objectStore(OFFLINE_STORE).getAll();
-        request.onsuccess = () => resolve(request.result);
-        request.onerror = () => reject(request.error ?? new Error("Could not restore offline data."));
-      });
+      const records = await new Promise<Array<{ key: string; value: unknown }>>(
+        (resolve, reject) => {
+          const tx = db.transaction(OFFLINE_STORE, "readonly");
+          const request = tx.objectStore(OFFLINE_STORE).getAll();
+          request.onsuccess = () => resolve(request.result);
+          request.onerror = () =>
+            reject(request.error ?? new Error("Could not restore offline data."));
+        },
+      );
       for (const record of records) {
         if (memoryDeletedKeys.has(record.key)) continue;
         const serialized = JSON.stringify(record.value);
@@ -105,7 +110,9 @@ export function hydrateLocalStorageFromIndexedDB() {
           memoryFallbackKeys.add(record.key);
         }
         cache.delete(record.key);
-        window.dispatchEvent(new CustomEvent(EVENT, { detail: { key: record.key, value: record.value, sync: false } }));
+        window.dispatchEvent(
+          new CustomEvent(EVENT, { detail: { key: record.key, value: record.value, sync: false } }),
+        );
       }
     } catch (error) {
       console.warn("GILNET IndexedDB restore failed", error);
@@ -119,14 +126,18 @@ export function read<T>(key: string, fallback: T): T {
   if (memoryDeletedKeys.has(key)) return fallback;
   const storage = getStorage();
   if (!storage || memoryFallbackKeys.has(key)) {
-    return memoryValues.has(key) ? normalizeStoredValue(key, memoryValues.get(key), fallback) : fallback;
+    return memoryValues.has(key)
+      ? normalizeStoredValue(key, memoryValues.get(key), fallback)
+      : fallback;
   }
   try {
     const raw = storage.getItem(key);
     return raw ? normalizeStoredValue(key, JSON.parse(raw), fallback) : fallback;
   } catch (error) {
     console.warn("GILNET localStorage read failed", error);
-    return memoryValues.has(key) ? normalizeStoredValue(key, memoryValues.get(key), fallback) : fallback;
+    return memoryValues.has(key)
+      ? normalizeStoredValue(key, memoryValues.get(key), fallback)
+      : fallback;
   }
 }
 
@@ -149,7 +160,9 @@ export function write<T>(key: string, value: T, sync = true) {
     memoryFallbackKeys.add(key);
   }
   if (typeof indexedDB !== "undefined") {
-    void persistOfflineRecord(key, value).catch((error) => console.warn("GILNET IndexedDB write failed", error));
+    void persistOfflineRecord(key, value).catch((error) =>
+      console.warn("GILNET IndexedDB write failed", error),
+    );
   }
   cache.delete(key);
   if (typeof window !== "undefined") {
@@ -171,7 +184,9 @@ export function remove(key: string) {
     }
   }
   if (typeof indexedDB !== "undefined") {
-    void removeOfflineRecord(key).catch((error) => console.warn("GILNET IndexedDB remove failed", error));
+    void removeOfflineRecord(key).catch((error) =>
+      console.warn("GILNET IndexedDB remove failed", error),
+    );
   }
   cache.delete(key);
   if (typeof window !== "undefined") {
@@ -220,21 +235,25 @@ function subscribe(cb: () => void) {
 }
 
 export function useStored<T>(key: string, fallback: T): T {
-  if (typeof window === "undefined") return fallback;
   return useSyncExternalStore(
     subscribe,
     () => {
+      if (typeof window === "undefined") return fallback;
       if (memoryDeletedKeys.has(key)) return fallback;
       const storage = getStorage();
       if (!storage || memoryFallbackKeys.has(key)) {
-        return memoryValues.has(key) ? normalizeStoredValue(key, memoryValues.get(key), fallback) : fallback;
+        return memoryValues.has(key)
+          ? normalizeStoredValue(key, memoryValues.get(key), fallback)
+          : fallback;
       }
       let raw: string | null;
       try {
         raw = storage.getItem(key);
       } catch (error) {
         console.warn("GILNET localStorage read failed", error);
-        return memoryValues.has(key) ? normalizeStoredValue(key, memoryValues.get(key), fallback) : fallback;
+        return memoryValues.has(key)
+          ? normalizeStoredValue(key, memoryValues.get(key), fallback)
+          : fallback;
       }
       const hit = cache.get(key);
       if (hit && hit.raw === raw) return hit.value as T;
@@ -243,7 +262,8 @@ export function useStored<T>(key: string, fallback: T): T {
         if (raw) value = normalizeStoredValue(key, JSON.parse(raw), fallback);
       } catch (error) {
         console.warn("GILNET localStorage data is invalid", error);
-        if (memoryValues.has(key)) value = normalizeStoredValue(key, memoryValues.get(key), fallback);
+        if (memoryValues.has(key))
+          value = normalizeStoredValue(key, memoryValues.get(key), fallback);
       }
       cache.set(key, { raw, value });
       return value;
@@ -266,10 +286,26 @@ export const keys = {
   messages: (c: string, dept: string) => `gilnet_cloud250_messages_${c}_${dept}`,
   directMessages: (c: string, firstStaffId: string, secondStaffId: string) =>
     `gilnet_cloud250_direct_messages_${c}_${[firstStaffId, secondStaffId].sort().join("_")}`,
-  appPreferences: (c: string, staffId: string) =>
-    `gilnet_app_preferences_${c}_${staffId}`,
+  appPreferences: (c: string, staffId: string) => `gilnet_app_preferences_${c}_${staffId}`,
   menu: (c: string) => `gilnet_cloud250_menu_${c}`,
   sales: (c: string) => `gilnet_cloud250_sales_${c}`,
+  guestProfiles: (c: string) => `gilnet_pms_guest_profiles_${c}`,
+  folioLines: (c: string) => `gilnet_pms_folio_lines_${c}`,
+  payments: (c: string) => `gilnet_pms_payments_${c}`,
+  activityLogs: (c: string) => `gilnet_pms_activity_logs_${c}`,
+  housekeepingTasks: (c: string) => `gilnet_pms_housekeeping_tasks_${c}`,
+  housekeepingReports: (c: string) => `gilnet_pms_housekeeping_reports_${c}`,
+  maintenanceRequests: (c: string) => `gilnet_pms_maintenance_requests_${c}`,
+  preventiveMaintenance: (c: string) => `gilnet_pms_preventive_maintenance_${c}`,
+  gateLogs: (c: string) => `gilnet_pms_gate_logs_${c}`,
+  patrolLogs: (c: string) => `gilnet_pms_patrol_logs_${c}`,
+  incidents: (c: string) => `gilnet_pms_incidents_${c}`,
+  keys: (c: string) => `gilnet_pms_keys_${c}`,
+  lostFound: (c: string) => `gilnet_pms_lost_found_${c}`,
+  channelConnections: (c: string) => `gilnet_pms_channel_connections_${c}`,
+  channelSyncLogs: (c: string) => `gilnet_pms_channel_sync_logs_${c}`,
+  nightAuditReports: (c: string) => `gilnet_pms_night_audit_reports_${c}`,
+  cashHandovers: (c: string) => `gilnet_pms_cash_handovers_${c}`,
   outbox: (c: string) => `gilnet_cloud250_outbox_${c}`,
   revisions: (c: string) => `gilnet_cloud250_revisions_${c}`,
   syncConflicts: (c: string) => `gilnet_cloud250_sync_conflicts_${c}`,
@@ -279,4 +315,6 @@ export const keys = {
   driveClientId: "gilnet_google_drive_client_id",
   session: "gilnet_cloud250_session",
   remembered: "gilnet_cloud250_remembered",
+  quickUsers: (c: string) => `gilnet_quick_users_${c}`,
+  activeQuickUser: (c: string) => `gilnet_active_quick_user_${c}`,
 };
