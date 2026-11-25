@@ -12,7 +12,15 @@ import { listPrivateMessages } from "./messages.functions";
 import { isMessageSentByStaff, isPrivateMessageForStaff } from "./privateMessages";
 import { flushPendingPropertyActivities } from "./activity";
 
-type Kind = "rooms" | "reservations" | "notices" | "messages" | "menu" | "sales" | "payments";
+type Kind =
+  | "rooms"
+  | "reservations"
+  | "notices"
+  | "messages"
+  | "menu"
+  | "sales"
+  | "payments"
+  | "stock_movements";
 type Row = {
   id?: string;
   number?: string;
@@ -46,7 +54,11 @@ export type SyncConflict = {
 };
 export type SyncConflicts = Record<string, SyncConflict>;
 const listKey = (c: string, kind: Kind, dept?: string) =>
-  kind === "messages" ? keys.messages(c, dept ?? "All Staff") : keys[kind](c);
+  kind === "messages"
+    ? keys.messages(c, dept ?? "All Staff")
+    : kind === "stock_movements"
+      ? keys.menuStockMovements(c)
+      : keys[kind](c);
 const directKeyPrefix = (c: string) => `gilnet_cloud250_direct_messages_${c}_`;
 
 export function syncInBackground(_table: string, _row: unknown) {
@@ -187,6 +199,16 @@ function connectRealtime() {
     )
     .on(
       "postgres_changes",
+      {
+        event: "*",
+        schema: "public",
+        table: "operation_rows",
+        filter: `property_code=eq.${code}`,
+      },
+      () => void synchronize(),
+    )
+    .on(
+      "postgres_changes",
       { event: "UPDATE", schema: "public", table: "properties", filter: `code=eq.${code}` },
       (event) => {
         const property = event.new as Property & { code: string };
@@ -224,6 +246,7 @@ export function startSyncLoop() {
       "menu",
       "sales",
       "payments",
+      "stock_movements",
     ];
     const kind = kinds.find((candidate) =>
       candidate === "messages"
@@ -694,7 +717,31 @@ export async function synchronize() {
       }
     }
     write(keys.outbox(code), queuedPayments, false);
-    const pending = queuedPayments;
+    const existingCloudStockMovementIds = new Set(
+      all.filter((row) => row.kind === "stock_movements").map((row) => row.id),
+    );
+    const stockMovementKey = keys.menuStockMovements(code);
+    const queuedStockMovements = read<Outbox>(keys.outbox(code), {});
+    for (const movement of read<Row[]>(stockMovementKey, [])) {
+      const movementId = String(movement.id);
+      const key = `stock_movements:${movementId}`;
+      if (
+        movement.id &&
+        !existingCloudStockMovementIds.has(movementId) &&
+        !queuedStockMovements[key]
+      ) {
+        queuedStockMovements[key] = {
+          kind: "stock_movements",
+          id: movementId,
+          payload: movement,
+          deleted: false,
+          localKey: stockMovementKey,
+          basePayload: null,
+        };
+      }
+    }
+    write(keys.outbox(code), queuedStockMovements, false);
+    const pending = queuedStockMovements;
     for (const kind of [
       "rooms",
       "reservations",
@@ -703,6 +750,7 @@ export async function synchronize() {
       "menu",
       "sales",
       "payments",
+      "stock_movements",
     ] as Kind[]) {
       const groups = kind === "messages" ? [...DEPARTMENTS] : [undefined];
       for (const department of groups) {

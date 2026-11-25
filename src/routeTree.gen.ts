@@ -39,6 +39,7 @@ import { Route as SecurityRouteImport } from './routes/security'
 import { Route as SecurityDashboardRouteImport } from './routes/security-dashboard'
 import { Route as SettingsRouteImport } from './routes/settings'
 import { Route as StaffRouteImport } from './routes/staff'
+import { Route as StockCheckRouteImport } from './routes/stock-check'
 import { Route as ManagerDashboardRouteImport } from './routes/manager/dashboard'
 import { Route as MyPropertiesDashboardRouteImport } from './routes/my-properties/dashboard'
 import { Route as OnboardingChangePasswordRouteImport } from './routes/onboarding/change-password'
@@ -198,6 +199,11 @@ const StaffRoute = StaffRouteImport.update({
   path: '/staff',
   getParentRoute: () => rootRouteImport,
 } as any)
+const StockCheckRoute = StockCheckRouteImport.update({
+  id: '/stock-check',
+  path: '/stock-check',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ManagerDashboardRoute = ManagerDashboardRouteImport.update({
   id: '/manager/dashboard',
   path: '/manager/dashboard',
@@ -271,6 +277,7 @@ export interface FileRoutesByFullPath {
   '/security-dashboard': typeof SecurityDashboardRoute
   '/settings': typeof SettingsRoute
   '/staff': typeof StaffRoute
+  '/stock-check': typeof StockCheckRoute
   '/manager/dashboard': typeof ManagerDashboardRoute
   '/my-properties/dashboard': typeof MyPropertiesDashboardRoute
   '/onboarding/change-password': typeof OnboardingChangePasswordRoute
@@ -311,6 +318,7 @@ export interface FileRoutesByTo {
   '/security-dashboard': typeof SecurityDashboardRoute
   '/settings': typeof SettingsRoute
   '/staff': typeof StaffRoute
+  '/stock-check': typeof StockCheckRoute
   '/manager/dashboard': typeof ManagerDashboardRoute
   '/my-properties/dashboard': typeof MyPropertiesDashboardRoute
   '/onboarding/change-password': typeof OnboardingChangePasswordRoute
@@ -352,6 +360,7 @@ export interface FileRoutesById {
   '/security-dashboard': typeof SecurityDashboardRoute
   '/settings': typeof SettingsRoute
   '/staff': typeof StaffRoute
+  '/stock-check': typeof StockCheckRoute
   '/manager/dashboard': typeof ManagerDashboardRoute
   '/my-properties/dashboard': typeof MyPropertiesDashboardRoute
   '/onboarding/change-password': typeof OnboardingChangePasswordRoute
@@ -394,6 +403,7 @@ export interface FileRouteTypes {
     | '/security-dashboard'
     | '/settings'
     | '/staff'
+    | '/stock-check'
     | '/manager/dashboard'
     | '/my-properties/dashboard'
     | '/onboarding/change-password'
@@ -434,6 +444,7 @@ export interface FileRouteTypes {
     | '/security-dashboard'
     | '/settings'
     | '/staff'
+    | '/stock-check'
     | '/manager/dashboard'
     | '/my-properties/dashboard'
     | '/onboarding/change-password'
@@ -474,6 +485,7 @@ export interface FileRouteTypes {
     | '/security-dashboard'
     | '/settings'
     | '/staff'
+    | '/stock-check'
     | '/manager/dashboard'
     | '/my-properties/dashboard'
     | '/onboarding/change-password'
@@ -515,6 +527,7 @@ export interface RootRouteChildren {
   SecurityDashboardRoute: typeof SecurityDashboardRoute
   SettingsRoute: typeof SettingsRoute
   StaffRoute: typeof StaffRoute
+  StockCheckRoute: typeof StockCheckRoute
   ManagerDashboardRoute: typeof ManagerDashboardRoute
   MyPropertiesDashboardRoute: typeof MyPropertiesDashboardRoute
   OnboardingChangePasswordRoute: typeof OnboardingChangePasswordRoute
@@ -737,6 +750,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof StaffRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/stock-check': {
+      id: '/stock-check'
+      path: '/stock-check'
+      fullPath: '/stock-check'
+      preLoaderRoute: typeof StockCheckRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/manager/dashboard': {
       id: '/manager/dashboard'
       path: '/manager/dashboard'
@@ -827,6 +847,7 @@ const rootRouteChildren: RootRouteChildren = {
   SecurityDashboardRoute: SecurityDashboardRoute,
   SettingsRoute: SettingsRoute,
   StaffRoute: StaffRoute,
+  StockCheckRoute: StockCheckRoute,
   ManagerDashboardRoute: ManagerDashboardRoute,
   MyPropertiesDashboardRoute: MyPropertiesDashboardRoute,
   OnboardingChangePasswordRoute: OnboardingChangePasswordRoute,

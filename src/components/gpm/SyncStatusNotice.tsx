@@ -1,18 +1,26 @@
 import { useEffect, useState } from "react";
+import { useStored } from "@/lib/db";
 
 type SyncStatusNoticeProps = {
   onSignIn: () => void;
 };
 
 export function SyncStatusNotice({ onSignIn }: SyncStatusNoticeProps) {
+  const syncStatus = useStored<string>("gilnet_sync_status", "Connecting…");
   const [showDetails, setShowDetails] = useState(true);
+  const needsSignIn = [
+    "Sign in again to sync changes.",
+    "The signed-in account changed. Please sign in again to sync changes.",
+  ].includes(syncStatus);
 
   useEffect(() => {
+    if (!needsSignIn) return;
     setShowDetails(true);
     const timeout = window.setTimeout(() => setShowDetails(false), 5000);
     return () => window.clearTimeout(timeout);
-  }, []);
+  }, [needsSignIn]);
 
+  if (!needsSignIn) return null;
   if (!showDetails) {
     return (
       <div

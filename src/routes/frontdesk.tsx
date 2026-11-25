@@ -1,7 +1,7 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, Link } from "@tanstack/react-router";
 import { useEffect, useMemo, useState, type ComponentProps } from "react";
 import { toast } from "sonner";
-import { BedDouble, Download, LogIn, LogOut, Phone, Users } from "lucide-react";
+import { BedDouble, Download, History, LogIn, LogOut, Phone, Users } from "lucide-react";
 import { AppShell, ViaFooter } from "@/components/gpm/AppShell";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -48,6 +48,7 @@ import {
   type Sale,
   type SaleMethod,
 } from "@/lib/restaurant";
+import { searchGuestStayHistory } from "@/lib/guestStayHistory";
 import { APP_NAME } from "@/lib/version";
 import type {
   GuestProfile,
@@ -81,6 +82,16 @@ export const Route = createFileRoute("/frontdesk")({
 const iso = (d: Date) => d.toISOString().slice(0, 10);
 const FD_METHODS = [...PAYMENT_METHODS, "Pending"] as const;
 const field = "mt-1 w-full rounded-md border bg-card px-3 py-2 text-sm";
+const formatHistoryDateTime = (value: string | null | undefined, fallback: string) => {
+  if (!value) return fallback;
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  return new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Africa/Lusaka",
+    dateStyle: "medium",
+    timeStyle: "short",
+  }).format(date);
+};
 
 type GuestDetails = {
   guest_name: string;
@@ -141,6 +152,9 @@ function FrontDesk() {
   const [contactName, setContactName] = useState("");
   const [contactPhone, setContactPhone] = useState("");
   const [contactSearch, setContactSearch] = useState("");
+  const [historySearch, setHistorySearch] = useState("");
+  const [historyFromDate, setHistoryFromDate] = useState("");
+  const [historyToDate, setHistoryToDate] = useState("");
   const [checkoutDueDate, setCheckoutDueDate] = useState("");
   const [checkoutReason, setCheckoutReason] = useState("");
   const [laundryRoom, setLaundryRoom] = useState("");
@@ -194,6 +208,15 @@ function FrontDesk() {
       )
       .sort((left, right) => left.full_name.localeCompare(right.full_name));
   }, [profiles, contactSearch]);
+  const guestStayHistory = useMemo(
+    () =>
+      searchGuestStayHistory(reservations, {
+        search: historySearch,
+        from: historyFromDate,
+        to: historyToDate,
+      }),
+    [reservations, historySearch, historyFromDate, historyToDate],
+  );
   const stats = useMemo(
     () => [
       {
@@ -837,6 +860,149 @@ function FrontDesk() {
             </tbody>
           </table>
         </div>
+      </section>
+
+      <section
+        className="mt-8 rounded-3xl border bg-card p-5 shadow-sm"
+        aria-labelledby="guest-stay-history-heading"
+      >
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <History className="h-5 w-5 text-primary" aria-hidden="true" />
+            <div>
+              <h2 id="guest-stay-history-heading" className="text-xl font-bold">
+                Guest check-in/out history
+              </h2>
+              <p className="text-sm text-muted-foreground">
+                Search retained stays by guest, phone, room, or the staff who checked them in or
+                out.
+              </p>
+            </div>
+          </div>
+          <Link
+            to="/attendance"
+            className="inline-flex items-center gap-2 rounded-md border px-3 py-2 text-sm font-medium hover:bg-accent"
+          >
+            <Users className="h-4 w-4" aria-hidden="true" />
+            Staff check-in/out log
+          </Link>
+        </div>
+        <div className="mb-4 grid gap-3 md:grid-cols-[minmax(0,1fr)_auto_auto]">
+          <Input
+            aria-label="Search guest check-in/out history"
+            placeholder="Guest, phone, room, team, or staff"
+            value={historySearch}
+            onChange={(event) => setHistorySearch(event.target.value)}
+          />
+          <label className="text-xs font-medium text-muted-foreground">
+            Check-in from
+            <Input
+              aria-label="History check-in from"
+              type="date"
+              className="mt-1"
+              value={historyFromDate}
+              onChange={(event) => setHistoryFromDate(event.target.value)}
+            />
+          </label>
+          <label className="text-xs font-medium text-muted-foreground">
+            Check-in to
+            <Input
+              aria-label="History check-in to"
+              type="date"
+              className="mt-1"
+              value={historyToDate}
+              onChange={(event) => setHistoryToDate(event.target.value)}
+            />
+          </label>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[1150px] text-left text-sm">
+            <thead className="border-b text-xs uppercase tracking-wider text-muted-foreground">
+              <tr>
+                {[
+                  "Guest / team",
+                  "Phone",
+                  "Room",
+                  "Check-in date / time",
+                  "Checked in by",
+                  "Check-out date / time",
+                  "Checked out by",
+                  "Status",
+                ].map((heading) => (
+                  <th key={heading} className="p-3">
+                    {heading}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {!guestStayHistory.length ? (
+                <tr>
+                  <td colSpan={8} className="p-6 text-center text-muted-foreground">
+                    {reservations.some(
+                      (reservation) =>
+                        reservation.confirmed_at ||
+                        reservation.checked_out_at ||
+                        reservation.status === "Confirmed Check-In" ||
+                        reservation.status === "Checked-Out",
+                    )
+                      ? "No guest stays match these filters."
+                      : "No guest check-in/out history has been recorded yet."}
+                  </td>
+                </tr>
+              ) : (
+                guestStayHistory.map((reservation) => (
+                  <tr key={reservation.id} className="border-b last:border-0">
+                    <td className="p-3">
+                      <p className="font-semibold">
+                        {reservation.group_name ?? reservation.guest_name}
+                      </p>
+                      {reservation.team_members?.map((member) => (
+                        <p key={member.id} className="text-xs text-muted-foreground">
+                          {member.name} · {member.title}
+                          {member.isLeader ? " · Team leader" : ""}
+                        </p>
+                      ))}
+                    </td>
+                    <td className="p-3">{reservation.phone || "—"}</td>
+                    <td className="p-3">
+                      {reservation.room_number || reservation.preferred_room
+                        ? roomLabel(reservation.room_number ?? reservation.preferred_room ?? "")
+                        : "—"}
+                    </td>
+                    <td className="p-3">
+                      {formatHistoryDateTime(
+                        reservation.confirmed_at,
+                        `${reservation.check_in_date} · time not recorded`,
+                      )}
+                    </td>
+                    <td className="p-3">
+                      {reservation.confirmed_by ?? "Not recorded"}
+                      {reservation.confirmed_role ? ` · ${reservation.confirmed_role}` : ""}
+                    </td>
+                    <td className="p-3">
+                      {formatHistoryDateTime(
+                        reservation.checked_out_at,
+                        reservation.status === "Checked-Out"
+                          ? `${reservation.check_out_date} · time not recorded`
+                          : "Not checked out",
+                      )}
+                    </td>
+                    <td className="p-3">
+                      {reservation.checked_out_by ?? "Not recorded"}
+                      {reservation.checked_out_role ? ` · ${reservation.checked_out_role}` : ""}
+                    </td>
+                    <td className="p-3">{reservation.status}</td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+        <p className="mt-3 text-xs text-muted-foreground">
+          Showing {guestStayHistory.length} stay{guestStayHistory.length === 1 ? "" : "s"}. Check-in
+          dates can be filtered across previous years.
+        </p>
       </section>
 
       <section

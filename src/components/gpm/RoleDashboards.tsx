@@ -11,6 +11,7 @@ import {
   CalendarDays,
   CreditCard,
   MessageSquare,
+  Package,
   Settings,
   TrendingUp,
   Bell,
@@ -323,6 +324,7 @@ export function PropertyAdminDashboard() {
                 ["Rooms", BedDouble, "/dashboard"],
                 ["Staff", Users, "/staff"],
                 ["Payments", CreditCard, "/payment"],
+                ["Stock Check", Package, "/stock-check"],
                 ["Messages", MessageSquare, "/messages"],
                 ["Settings", Settings, "/settings"],
               ].map(([label, Icon, href]) => (

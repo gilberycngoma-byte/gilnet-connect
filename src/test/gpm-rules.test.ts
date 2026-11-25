@@ -580,6 +580,7 @@ describe("GPM operational rules", () => {
       table_number: "3",
       order_status: "Ordered",
       total: 240,
+      items: [{ stock_tracked: true, stock_department: "Restaurant" }],
     });
     expect(JSON.parse(localStorage.getItem(keys.menu("TEST")) ?? "[]")[0].stock).toBe(3);
   });
@@ -593,6 +594,28 @@ describe("GPM operational rules", () => {
       price: 12,
       stock: 7,
     });
+    const movements = JSON.parse(
+      localStorage.getItem(keys.menuStockMovements("TEST")) ?? "[]",
+    ) as Array<Record<string, unknown>>;
+    expect(movements).toHaveLength(2);
+    expect(movements).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          item_id: item.id,
+          quantity: 2,
+          item_name: "Water",
+          department: "Bar",
+          created_at: expect.any(String),
+        }),
+        expect.objectContaining({
+          item_id: item.id,
+          quantity: 5,
+          item_name: "Water",
+          department: "Bar",
+          created_at: expect.any(String),
+        }),
+      ]),
+    );
     expect(() => addMenuStock(item.id, 0)).toThrow("greater than zero");
   });
   it("updates tracked stock when a sale is corrected or deleted", () => {
@@ -613,6 +636,9 @@ describe("GPM operational rules", () => {
       items: [{ name: "Chicken", menu_item_id: "m1", price: 120, quantity: 2 }],
     });
     expect(JSON.parse(localStorage.getItem(keys.menu("TEST")) ?? "[]")[0].stock).toBe(3);
+    expect(JSON.parse(localStorage.getItem(keys.sales("TEST")) ?? "[]")[0].items).toMatchObject([
+      { stock_tracked: true, stock_department: "Restaurant" },
+    ]);
 
     deleteSale(sale.id);
     expect(JSON.parse(localStorage.getItem(keys.menu("TEST")) ?? "[]")[0].stock).toBe(5);

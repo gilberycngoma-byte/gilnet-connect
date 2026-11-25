@@ -53,11 +53,24 @@ describe("attendance rules", () => {
     const previousNight = {
       user_id: "staff-1",
       shift_date: "2026-11-24",
+      check_in: "2026-11-24T17:00:00.000Z",
       check_out: null,
     };
-    expect(attendanceForDateOrOpenShift([previousNight], "staff-1", "2026-11-25")).toBe(
+    const todayRow = {
+      user_id: "staff-1",
+      shift_date: "2026-11-25",
+      check_in: "2026-11-25T07:00:00.000Z",
+      check_out: "2026-11-25T15:00:00.000Z",
+    };
+
+    expect(attendanceForDateOrOpenShift([todayRow, previousNight], "staff-1", "2026-11-25")).toBe(
       previousNight,
     );
+    expect(previousNight).toMatchObject({
+      shift_date: "2026-11-24",
+      check_in: "2026-11-24T17:00:00.000Z",
+      check_out: null,
+    });
   });
 
   it("maps roles to a reporting department when no department is assigned", () => {

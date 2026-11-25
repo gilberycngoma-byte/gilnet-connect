@@ -19,6 +19,7 @@ import {
   Users,
   Settings,
   CreditCard,
+  Package,
   Menu,
   MoreHorizontal,
   BookOpen,
@@ -162,6 +163,7 @@ type NavItem = {
     | "/attendance"
     | "/settings"
     | "/payment"
+    | "/stock-check"
     | "/guide"
     | "/calendar"
     | "/guests"
@@ -262,18 +264,6 @@ function AppShellContent({
     useState<GpmSubscriptionExpiryReminder | null>(null);
   const [subscriptionReminderError, setSubscriptionReminderError] = useState("");
   const [isSuperAdmin, setIsSuperAdmin] = useState(false);
-  const syncStatus = useStored<string>("gilnet_sync_status", "Connecting…");
-  const displaySyncStatus =
-    syncStatus.includes("Only message participants can update this message") ||
-    syncStatus.includes("Messages cannot be deleted")
-      ? "Cloud synced"
-      : syncStatus === "Pending sync · sign in as the original message sender"
-        ? "Pending sync"
-        : syncStatus;
-  const needsSignIn = [
-    "Sign in again to sync changes.",
-    "The signed-in account changed. Please sign in again to sync changes.",
-  ].includes(displaySyncStatus);
   const role = session?.role;
   const sidebarItems: NavItem[] = isSuperAdmin
     ? [...SIDEBAR, { to: "/security-dashboard", label: "Security Dashboard", icon: ShieldCheck }]
@@ -293,6 +283,7 @@ function AppShellContent({
             { to: "/dashboard", label: "Rooms", icon: BedDouble },
             { to: "/reservations", label: "Bookings & Calendar", icon: CalendarCheck },
             { to: "/restaurant", label: "Restaurant", icon: UtensilsCrossed },
+            { to: "/stock-check", label: "Stock Check", icon: Package },
             { to: "/payment", label: "Payments", icon: CreditCard },
             { to: "/staff", label: "Staff", icon: Users },
             { to: "/attendance", label: "Staff Attendance", icon: CalendarCheck },
@@ -454,13 +445,7 @@ function AppShellContent({
   if (!hydrated || !session)
     return (
       <div className="grid min-h-screen place-items-center bg-background">
-        <img
-          src="/gilnet-logo.png"
-          alt={APP_NAME}
-          width={120}
-          height={120}
-          className="animate-pulse"
-        />
+        <img src="/gilnet-logo.png" alt={APP_NAME} width={120} height={120} />
       </div>
     );
 
@@ -659,7 +644,7 @@ function AppShellContent({
             Subscription expiry reminders could not be checked: {subscriptionReminderError}
           </div>
         )}
-        {needsSignIn && <SyncStatusNotice onSignIn={() => void signInAgain()} />}
+        <SyncStatusNotice onSignIn={() => void signInAgain()} />
         <SyncConflictReview code={code} />
         <main className="flex-1 px-3 pb-28 pt-4 sm:px-4 md:px-8 md:pb-10 md:pt-6">
           {!hidePageHeading && (
@@ -670,9 +655,6 @@ function AppShellContent({
                   {new Date().toLocaleDateString(undefined, { dateStyle: "full" })}
                 </p>
               </div>
-              <span className="max-w-40 text-right text-[10px] text-muted-foreground md:text-xs">
-                {displaySyncStatus}
-              </span>
             </div>
           )}
           {!allow || can(session.role, allow) ? (

@@ -18,6 +18,9 @@ export type MenuStockMovement = {
   quantity: number;
   date: string;
   staff: string;
+  created_at?: string;
+  item_name?: string;
+  department?: "Bar" | "Restaurant";
 };
 export const SERVICES = ["Restaurant", "Bar", "Room Service"] as const;
 export type Service = (typeof SERVICES)[number] | "Laundry";
@@ -25,7 +28,14 @@ export type Service = (typeof SERVICES)[number] | "Laundry";
 export type SaleMethod =
   "Cash" | "Mobile" | "Visa/Card" | "Bank" | "Complimentary" | "Room Charge" | "Card";
 export type OrderStatus = "Ordered" | "Preparing" | "Served" | "Paid";
-export type SaleItem = { name: string; price: number; quantity: number; menu_item_id?: string };
+export type SaleItem = {
+  name: string;
+  price: number;
+  quantity: number;
+  menu_item_id?: string;
+  stock_tracked?: boolean;
+  stock_department?: "Bar" | "Restaurant";
+};
 export type Sale = {
   id: string;
   items: SaleItem[];
@@ -75,6 +85,22 @@ function menuItemForSaleItem(item: SaleItem, menu: MenuItem[]) {
     (item.menu_item_id && menu.find((entry) => entry.id === item.menu_item_id)) ??
     menu.find((entry) => entry.name.trim().toLowerCase() === item.name.trim().toLowerCase())
   );
+}
+function departmentForCategory(category: string): "Bar" | "Restaurant" {
+  return /beverage|drink|bar|soft|juice|water/i.test(category) ? "Bar" : "Restaurant";
+}
+function recordInventoryTracking(items: Sale["items"], menu: MenuItem[]): Sale["items"] {
+  return items.map((item) => {
+    const menuItem = menuItemForSaleItem(item, menu);
+    if (!menuItem) return item;
+    return {
+      ...item,
+      stock_tracked: menuItem.stock != null,
+      ...(menuItem.stock != null
+        ? { stock_department: departmentForCategory(menuItem.category) }
+        : {}),
+    };
+  });
 }
 function inventoryDeltas(items: SaleItem[], menu: MenuItem[], direction: 1 | -1) {
   const deltas = new Map<string, number>();
@@ -129,14 +155,18 @@ export function createMenuItem(input: {
   };
   write(keys.menu(session.property_code), [...menu, item]);
   if (item.stock > 0) {
+    const createdAt = new Date().toISOString();
     const movements = read<MenuStockMovement[]>(keys.menuStockMovements(session.property_code), []);
     write(keys.menuStockMovements(session.property_code), [
       {
         id: uid(),
         item_id: item.id,
         quantity: item.stock,
-        date: new Date().toISOString().slice(0, 10),
+        date: createdAt.slice(0, 10),
         staff: session.user_name,
+        created_at: createdAt,
+        item_name: item.name,
+        department: departmentForCategory(item.category),
       },
       ...movements,
     ]);
@@ -179,14 +209,18 @@ export function addMenuStock(id: string, quantity: number) {
     keys.menu(session.property_code),
     menu.map((item) => (item.id === id ? updated : item)),
   );
+  const createdAt = new Date().toISOString();
   const movements = read<MenuStockMovement[]>(keys.menuStockMovements(session.property_code), []);
   write(keys.menuStockMovements(session.property_code), [
     {
       id: uid(),
       item_id: id,
       quantity,
-      date: new Date().toISOString().slice(0, 10),
+      date: createdAt.slice(0, 10),
       staff: session.user_name,
+      created_at: createdAt,
+      item_name: existing.name,
+      department: departmentForCategory(existing.category),
     },
     ...movements,
   ]);
@@ -247,9 +281,10 @@ export function settleOrder(
     manualReceiptNo || nextReceiptNo(property?.name ?? s.property_code, usedReceiptNumbers);
   const menu = read<MenuItem[]>(keys.menu(s.property_code), []);
   applyInventoryDeltas(s.property_code, inventoryDeltas(items, menu, -1));
+  const recordedItems = recordInventoryTracking(items, menu);
   const sale: Sale = {
     id: uid(),
-    items,
+    items: recordedItems,
     total,
     method,
     room_number: room ? roomNumber : null,
@@ -277,11 +312,13 @@ export function updateSale(id: string, patch: Partial<Sale>) {
   if (!list.some((x) => x.id === id)) throw new Error("Sale not found.");
   const sale = list.find((x) => x.id === id);
   if (!sale) throw new Error("Sale not found.");
+  const menu = read<MenuItem[]>(keys.menu(s.property_code), []);
+  const updatedItems = recordInventoryTracking(patch.items ?? sale.items, menu);
   const next = {
     ...sale,
     ...patch,
-    total:
-      (patch.method ?? sale.method) === "Complimentary" ? 0 : orderTotal(patch.items ?? sale.items),
+    items: updatedItems,
+    total: (patch.method ?? sale.method) === "Complimentary" ? 0 : orderTotal(updatedItems),
   };
   if (
     patch.receipt_no?.trim() &&
@@ -300,7 +337,6 @@ export function updateSale(id: string, patch: Partial<Sale>) {
     )
       throw new Error("That receipt number has already been used.");
   }
-  const menu = read<MenuItem[]>(keys.menu(s.property_code), []);
   applyInventoryDeltas(
     s.property_code,
     combineInventoryDeltas(
