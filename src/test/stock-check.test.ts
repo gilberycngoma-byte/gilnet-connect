@@ -68,6 +68,7 @@ describe("property stock check ledgers", () => {
   });
 
   it("labels direct guest payments and point-of-sale payments by department", () => {
+    const pendingTableSale: Sale = { ...barSale, id: "sale-pending", method: "Pending" };
     const guestPayment: PaymentRecord = {
       id: "payment-1",
       property_code: "TEST",
@@ -81,7 +82,9 @@ describe("property stock check ledgers", () => {
       invoice_no: "ROOM-001",
     };
 
-    expect(departmentPayments([guestPayment], [barSale])).toMatchObject([
+    const rows = departmentPayments([guestPayment], [barSale, pendingTableSale]);
+    expect(rows).toHaveLength(2);
+    expect(rows).toMatchObject([
       {
         id: "sale-sale-1",
         department: "Bar",

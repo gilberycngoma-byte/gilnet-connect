@@ -22,7 +22,9 @@ export function createDailyReport(
   doc.text(`${property?.name ?? "Property"} | Daily operations | ${date}`, 14, 27);
   doc.setFontSize(9);
   doc.text(`Printed by ${printedBy} on ${new Date().toLocaleString()}`, 14, 33);
-  const daily = sales.filter((sale) => sale.created_at.startsWith(date));
+  const daily = sales.filter(
+    (sale) => sale.created_at.startsWith(date) && sale.method !== "Pending",
+  );
 
   const table = (title: string, head: string[], body: (string | number)[][]) => {
     const end = (doc as jsPDF & { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY ?? 37;

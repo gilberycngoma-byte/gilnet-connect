@@ -14,14 +14,16 @@ import { keys, uid, useStored, write } from "@/lib/db";
 import { PAYMENT_METHODS, money, roomLabel, sortRooms } from "@/lib/payments";
 import {
   SERVICES,
+  activeTableBills,
   deleteSale,
   saleDate,
   saleRevenue,
+  settleTableBill,
   settleOrder,
   updateSale,
+  updateTableOrderStatus,
   type MenuItem,
   type MenuStockMovement,
-  type OrderStatus,
   type Sale,
   type SaleMethod,
   type Service,
@@ -49,6 +51,7 @@ export const Route = createFileRoute("/restaurant")({
 });
 
 const field = "mt-1 w-full rounded-md border bg-card px-3 py-2 text-sm";
+const isBarCategory = (category: string) => /beverage|drink|bar|soft|juice|water/i.test(category);
 const L = ({ htmlFor, children }: { htmlFor: string; children: string }) => (
   <Label
     htmlFor={htmlFor}
@@ -84,9 +87,14 @@ function Restaurant() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [stockSection, setStockSection] = useState<"Beverage" | "Food">("Food");
   const [stockMonth, setStockMonth] = useState(month);
+  const [tableSettlementMethods, setTableSettlementMethods] = useState<
+    Record<string, Exclude<SaleMethod, "Pending">>
+  >({});
   const occupied = rooms.filter((r) => r.status === "Occupied");
+  const openTableBills = activeTableBills(sales);
+  const isTableOrder = (service === "Restaurant" || service === "Bar") && !!tableNumber;
   const total =
-    method === "Complimentary"
+    method === "Complimentary" && !isTableOrder
       ? 0
       : Math.round((Number(qty) || 0) * (Number(price) || 0) * 100) / 100;
   const sum = (list: Sale[]) => list.reduce((t, s) => t + saleRevenue(s), 0);
@@ -99,9 +107,7 @@ function Restaurant() {
   const monthEnd = `${stockMonth}-${String(new Date(Number(stockMonth.slice(0, 4)), Number(stockMonth.slice(5, 7)), 0).getDate()).padStart(2, "0")}`;
   const stockMonthSales = sales.filter((sale) => saleDate(sale).startsWith(stockMonth));
   const trackedItems = menu.filter((item) =>
-    stockSection === "Beverage"
-      ? /beverage|drink|bar|soft|juice|water/i.test(item.category)
-      : !/beverage|drink|bar|soft|juice|water/i.test(item.category),
+    stockSection === "Beverage" ? isBarCategory(item.category) : !isBarCategory(item.category),
   );
   const stockRows = trackedItems.map((item) => {
     const matchesItem = (saleItem: Sale["items"][number]) =>
@@ -166,7 +172,7 @@ function Restaurant() {
             ...(selected ? { menu_item_id: selected.id } : {}),
           },
         ],
-        method,
+        isTableOrder ? "Pending" : method,
         room,
         {
           service,
@@ -177,18 +183,44 @@ function Restaurant() {
           order_status: "Ordered",
         },
       );
-      toast.success(`Sale added · Receipt ${sale.receipt_no}`);
+      toast.success(
+        isTableOrder
+          ? `Added to Table ${tableNumber} bill · ${money(sale.total)} outstanding`
+          : `Sale added · Receipt ${sale.receipt_no}`,
+      );
       setItemId("");
       setCustom("");
       setQty("1");
       setPrice("0");
-      setRoom("");
-      setTableNumber("");
+      if (!isTableOrder) {
+        setRoom("");
+        setTableNumber("");
+      }
       setMethod("Cash");
       setReceiptNo("");
       setComment("");
     } catch (e) {
       toast.error((e as Error).message);
+    }
+  };
+  const updateTableStatus = (id: string, status: "Preparing" | "Served") => {
+    try {
+      updateTableOrderStatus(id, status);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not update the table order.");
+    }
+  };
+  const closeTableBill = (tableNumber: string, method: Exclude<SaleMethod, "Pending">) => {
+    try {
+      const result = settleTableBill(tableNumber, method);
+      toast.success(`Table ${tableNumber} bill settled · ${money(result.total)}`);
+      setTableSettlementMethods((current) => {
+        const next = { ...current };
+        delete next[tableNumber];
+        return next;
+      });
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not settle this table bill.");
     }
   };
   const downloadReceipt = (sale: Sale) => {
@@ -316,7 +348,11 @@ function Restaurant() {
               id="svc"
               className={field}
               value={service}
-              onChange={(e) => setService(e.target.value as Service)}
+              onChange={(e) => {
+                const nextService = e.target.value as Service;
+                setService(nextService);
+                if (nextService !== "Restaurant" && nextService !== "Bar") setTableNumber("");
+              }}
             >
               {SERVICES.map((s) => (
                 <option key={s}>{s}</option>
@@ -343,12 +379,16 @@ function Restaurant() {
             >
               <option value="">Choose item…</option>
               {menu
-                .filter(
-                  (m) =>
-                    m.category === service ||
-                    (service === "Restaurant" &&
-                      !["Bar", "Room Service", "Laundry"].includes(m.category)),
-                )
+                .filter((item) => {
+                  if (service === "Bar") return isBarCategory(item.category);
+                  if (service === "Restaurant") {
+                    return (
+                      !isBarCategory(item.category) &&
+                      !["Room Service", "Laundry"].includes(item.category)
+                    );
+                  }
+                  return item.category === service;
+                })
                 .map((m) => (
                   <option key={m.id} value={m.id}>
                     {m.name} · {money(m.price)}
@@ -408,7 +448,7 @@ function Restaurant() {
               ))}
             </select>
           </div>
-          {service === "Restaurant" && (
+          {(service === "Restaurant" || service === "Bar") && (
             <div>
               <L htmlFor="table">Table</L>
               <select
@@ -426,20 +466,31 @@ function Restaurant() {
               </select>
             </div>
           )}
-          <div>
-            <L htmlFor="pay">Payment</L>
-            <select
-              id="pay"
-              className={field}
-              value={method}
-              onChange={(e) => setMethod(e.target.value as SaleMethod)}
-            >
-              {PAYMENT_METHODS.map((m) => (
-                <option key={m}>{m}</option>
-              ))}
-              {room && <option value="Room Charge">Charge to room bill</option>}
-            </select>
-          </div>
+          {isTableOrder ? (
+            <div>
+              <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                Payment
+              </p>
+              <p className={`${field} text-muted-foreground`}>
+                Added to active table bill; payment is due when the table closes.
+              </p>
+            </div>
+          ) : (
+            <div>
+              <L htmlFor="pay">Payment</L>
+              <select
+                id="pay"
+                className={field}
+                value={method}
+                onChange={(e) => setMethod(e.target.value as SaleMethod)}
+              >
+                {PAYMENT_METHODS.map((m) => (
+                  <option key={m}>{m}</option>
+                ))}
+                {room && <option value="Room Charge">Charge to room bill</option>}
+              </select>
+            </div>
+          )}
           <div>
             <L htmlFor="receipt">Receipt number (optional)</L>
             <Input
@@ -467,56 +518,130 @@ function Restaurant() {
               disabled={!itemId || (itemId === "custom" && !custom.trim())}
               onClick={add}
             >
-              Add sale
+              {isTableOrder ? "Add to table bill" : "Add sale"}
             </Button>
           </div>
         </div>
       </section>
       <section className="mt-6 rounded-2xl border bg-card p-5 shadow-sm">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-          <h2 className="font-bold">Kitchen / Table Orders</h2>
-          <p className="text-xs text-muted-foreground">Live table order status</p>
-        </div>
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          {monthSales
-            .filter((s) => s.table_number)
-            .map((order) => (
-              <article key={order.id} className="rounded-xl border p-4">
-                <div className="flex items-center justify-between">
-                  <p className="font-bold">Table {order.table_number}</p>
-                  <span className="rounded-full bg-brand-soft px-2 py-1 text-xs font-semibold">
-                    {order.order_status ?? "Ordered"}
-                  </span>
-                </div>
-                <p className="mt-2 text-sm">
-                  {order.items.map((item) => `${item.quantity}x ${item.name}`).join(", ")}
-                </p>
-                <p className="mt-2 text-xs text-muted-foreground">Waiter: {order.staff}</p>
-                <div className="mt-3 grid grid-cols-3 gap-1">
-                  {(["Preparing", "Served", "Paid"] as OrderStatus[]).map((status) => (
-                    <Button
-                      key={status}
-                      size="sm"
-                      variant="outline"
-                      onClick={() =>
-                        updateSale(order.id, {
-                          order_status: status,
-                          method: status === "Paid" ? "Cash" : order.method,
-                        })
-                      }
-                    >
-                      {status}
-                    </Button>
-                  ))}
-                </div>
-              </article>
-            ))}
-          {!monthSales.some((s) => s.table_number) && (
-            <p className="col-span-full rounded-xl border p-6 text-center text-sm text-muted-foreground">
-              No table orders yet.
+          <div>
+            <h2 className="font-bold">Active table bills</h2>
+            <p className="text-xs text-muted-foreground">
+              Restaurant and bar orders stay open until the whole table bill is settled.
             </p>
-          )}
+          </div>
+          <p className="text-xs text-muted-foreground">{openTableBills.length} active tables</p>
         </div>
+        {!openTableBills.length ? (
+          <p className="rounded-xl border p-6 text-center text-sm text-muted-foreground">
+            No active table bills. Select a Restaurant or Bar table when adding an item to open one.
+          </p>
+        ) : (
+          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+            {openTableBills.map((bill) => {
+              const firstOrder = bill.orders[0];
+              const roomNumber = firstOrder?.room_number;
+              const reservationId = firstOrder?.reservation_id;
+              const sameRoom =
+                !!roomNumber &&
+                !!reservationId &&
+                bill.orders.every(
+                  (order) =>
+                    order.room_number === roomNumber && order.reservation_id === reservationId,
+                );
+              const selectedMethod = tableSettlementMethods[bill.table_number] ?? "Cash";
+              const billMethod =
+                selectedMethod === "Room Charge" && !sameRoom ? "Cash" : selectedMethod;
+
+              return (
+                <article key={bill.table_number} className="rounded-xl border p-4">
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <h3 className="font-bold">Table {bill.table_number}</h3>
+                      <p className="text-xs text-muted-foreground">
+                        {bill.orders.length} order{bill.orders.length === 1 ? "" : "s"}
+                      </p>
+                    </div>
+                    <p className="text-right font-bold">
+                      {money(bill.total)}
+                      <span className="block text-xs font-normal text-muted-foreground">due</span>
+                    </p>
+                  </div>
+                  <div className="mt-3 space-y-3">
+                    {bill.orders.map((order) => (
+                      <div key={order.id} className="rounded-lg bg-muted/50 p-3">
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <p className="text-sm font-medium">
+                              {order.service ?? "Restaurant"}:{" "}
+                              {order.items
+                                .map((item) => `${item.quantity}× ${item.name}`)
+                                .join(", ")}
+                            </p>
+                            <p className="mt-1 text-xs text-muted-foreground">
+                              {order.staff} · {order.order_status ?? "Ordered"} ·{" "}
+                              {money(order.total)}
+                            </p>
+                          </div>
+                        </div>
+                        <div className="mt-2 flex gap-2">
+                          {(["Preparing", "Served"] as const).map((status) => (
+                            <Button
+                              key={status}
+                              type="button"
+                              size="sm"
+                              variant={order.order_status === status ? "default" : "outline"}
+                              disabled={order.order_status === status}
+                              onClick={() => updateTableStatus(order.id, status)}
+                            >
+                              {status}
+                            </Button>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                  <div className="mt-4 flex items-end gap-2">
+                    <label className="min-w-0 flex-1 text-xs font-medium text-muted-foreground">
+                      Settle with
+                      <select
+                        aria-label={`Settle Table ${bill.table_number} bill with`}
+                        className={field}
+                        value={billMethod}
+                        onChange={(event) =>
+                          setTableSettlementMethods((current) => ({
+                            ...current,
+                            [bill.table_number]: event.target.value as Exclude<
+                              SaleMethod,
+                              "Pending"
+                            >,
+                          }))
+                        }
+                      >
+                        {PAYMENT_METHODS.map((paymentMethod) => (
+                          <option key={paymentMethod}>{paymentMethod}</option>
+                        ))}
+                        {sameRoom && <option value="Room Charge">Charge to room bill</option>}
+                      </select>
+                    </label>
+                    <Button
+                      type="button"
+                      onClick={() => closeTableBill(bill.table_number, billMethod)}
+                    >
+                      {billMethod === "Room Charge" ? "Charge room & close" : "Settle bill"}
+                    </Button>
+                  </div>
+                  {sameRoom && (
+                    <p className="mt-2 text-xs text-muted-foreground">
+                      Room charge will post to Room {roomLabel(roomNumber)}.
+                    </p>
+                  )}
+                </article>
+              );
+            })}
+          </div>
+        )}
       </section>
       <section className="mt-6 rounded-2xl border bg-card p-5 shadow-sm">
         <div className="mb-3 flex items-center justify-between">
@@ -568,13 +693,15 @@ function Restaurant() {
                   <td className="p-3 font-semibold">{money(s.total)}</td>
                   <td className="p-3">{s.receipt_no?.trim() || s.id}</td>
                   <td className="p-3">
-                    {s.method !== "Room Charge"
-                      ? "Paid"
-                      : s.settled_at && (s.settled_amount ?? 0) >= s.total
-                        ? `Cleared ${s.settled_at.slice(0, 10)}`
-                        : (s.settled_amount ?? 0) > 0
-                          ? `Part paid · ${money(s.settled_amount ?? 0)}`
-                          : "Outstanding"}
+                    {s.method === "Pending"
+                      ? "Unsettled table bill"
+                      : s.method !== "Room Charge"
+                        ? "Paid"
+                        : s.settled_at && (s.settled_amount ?? 0) >= s.total
+                          ? `Cleared ${s.settled_at.slice(0, 10)}`
+                          : (s.settled_amount ?? 0) > 0
+                            ? `Part paid · ${money(s.settled_amount ?? 0)}`
+                            : "Outstanding"}
                   </td>
                   <td className="p-3">
                     <div className="flex flex-wrap justify-end gap-2">
@@ -704,7 +831,7 @@ function EditSale({ sale, onClose }: { sale: Sale | null; onClose: () => void })
         />
         <Label htmlFor="e-comments">Correction notes</Label>
         <Textarea id="e-comments" value={comments} onChange={(e) => setComments(e.target.value)} />
-        {sale?.table_number && (
+        {sale?.table_number && sale.method !== "Pending" && (
           <>
             <Label htmlFor="e-table">Table</Label>
             <Input
@@ -714,30 +841,39 @@ function EditSale({ sale, onClose }: { sale: Sale | null; onClose: () => void })
             />
           </>
         )}
-        <Label htmlFor="e-m">Payment</Label>
-        <select
-          id="e-m"
-          className={field}
-          value={method}
-          onChange={(e) => setMethod(e.target.value as SaleMethod)}
-        >
-          {PAYMENT_METHODS.map((m) => (
-            <option key={m}>{m}</option>
-          ))}
-          {sale?.room_number && <option value="Room Charge">Charge to room bill</option>}
-        </select>
+        {sale?.method === "Pending" ? (
+          <p className="rounded-md bg-muted/50 p-3 text-sm text-muted-foreground">
+            This item remains unpaid until its active table bill is settled.
+          </p>
+        ) : (
+          <>
+            <Label htmlFor="e-m">Payment</Label>
+            <select
+              id="e-m"
+              className={field}
+              value={method}
+              onChange={(e) => setMethod(e.target.value as SaleMethod)}
+            >
+              {PAYMENT_METHODS.map((m) => (
+                <option key={m}>{m}</option>
+              ))}
+              {sale?.room_number && <option value="Room Charge">Charge to room bill</option>}
+            </select>
+          </>
+        )}
         <Button
           disabled={!valid || !date}
           onClick={() => {
             if (!sale) return;
             try {
               updateSale(sale.id, {
-                method,
+                method: sale.method === "Pending" ? "Pending" : method,
                 items: items.map((item) => ({ ...item, name: item.name.trim() })),
                 date,
                 receipt_no: receiptNo.trim() || null,
                 comments: comments.trim() || null,
-                table_number: tableNumber.trim() || null,
+                table_number:
+                  sale.method === "Pending" ? sale.table_number : tableNumber.trim() || null,
               });
               onClose();
             } catch (e) {

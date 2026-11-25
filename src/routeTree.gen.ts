@@ -40,6 +40,7 @@ import { Route as SecurityDashboardRouteImport } from './routes/security-dashboa
 import { Route as SettingsRouteImport } from './routes/settings'
 import { Route as StaffRouteImport } from './routes/staff'
 import { Route as StockCheckRouteImport } from './routes/stock-check'
+import { Route as WhatsappRouteImport } from './routes/whatsapp'
 import { Route as ManagerDashboardRouteImport } from './routes/manager/dashboard'
 import { Route as MyPropertiesDashboardRouteImport } from './routes/my-properties/dashboard'
 import { Route as OnboardingChangePasswordRouteImport } from './routes/onboarding/change-password'
@@ -204,6 +205,11 @@ const StockCheckRoute = StockCheckRouteImport.update({
   path: '/stock-check',
   getParentRoute: () => rootRouteImport,
 } as any)
+const WhatsappRoute = WhatsappRouteImport.update({
+  id: '/whatsapp',
+  path: '/whatsapp',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ManagerDashboardRoute = ManagerDashboardRouteImport.update({
   id: '/manager/dashboard',
   path: '/manager/dashboard',
@@ -278,6 +284,7 @@ export interface FileRoutesByFullPath {
   '/settings': typeof SettingsRoute
   '/staff': typeof StaffRoute
   '/stock-check': typeof StockCheckRoute
+  '/whatsapp': typeof WhatsappRoute
   '/manager/dashboard': typeof ManagerDashboardRoute
   '/my-properties/dashboard': typeof MyPropertiesDashboardRoute
   '/onboarding/change-password': typeof OnboardingChangePasswordRoute
@@ -319,6 +326,7 @@ export interface FileRoutesByTo {
   '/settings': typeof SettingsRoute
   '/staff': typeof StaffRoute
   '/stock-check': typeof StockCheckRoute
+  '/whatsapp': typeof WhatsappRoute
   '/manager/dashboard': typeof ManagerDashboardRoute
   '/my-properties/dashboard': typeof MyPropertiesDashboardRoute
   '/onboarding/change-password': typeof OnboardingChangePasswordRoute
@@ -361,6 +369,7 @@ export interface FileRoutesById {
   '/settings': typeof SettingsRoute
   '/staff': typeof StaffRoute
   '/stock-check': typeof StockCheckRoute
+  '/whatsapp': typeof WhatsappRoute
   '/manager/dashboard': typeof ManagerDashboardRoute
   '/my-properties/dashboard': typeof MyPropertiesDashboardRoute
   '/onboarding/change-password': typeof OnboardingChangePasswordRoute
@@ -404,6 +413,7 @@ export interface FileRouteTypes {
     | '/settings'
     | '/staff'
     | '/stock-check'
+    | '/whatsapp'
     | '/manager/dashboard'
     | '/my-properties/dashboard'
     | '/onboarding/change-password'
@@ -445,6 +455,7 @@ export interface FileRouteTypes {
     | '/settings'
     | '/staff'
     | '/stock-check'
+    | '/whatsapp'
     | '/manager/dashboard'
     | '/my-properties/dashboard'
     | '/onboarding/change-password'
@@ -486,6 +497,7 @@ export interface FileRouteTypes {
     | '/settings'
     | '/staff'
     | '/stock-check'
+    | '/whatsapp'
     | '/manager/dashboard'
     | '/my-properties/dashboard'
     | '/onboarding/change-password'
@@ -528,6 +540,7 @@ export interface RootRouteChildren {
   SettingsRoute: typeof SettingsRoute
   StaffRoute: typeof StaffRoute
   StockCheckRoute: typeof StockCheckRoute
+  WhatsappRoute: typeof WhatsappRoute
   ManagerDashboardRoute: typeof ManagerDashboardRoute
   MyPropertiesDashboardRoute: typeof MyPropertiesDashboardRoute
   OnboardingChangePasswordRoute: typeof OnboardingChangePasswordRoute
@@ -757,6 +770,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof StockCheckRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/whatsapp': {
+      id: '/whatsapp'
+      path: '/whatsapp'
+      fullPath: '/whatsapp'
+      preLoaderRoute: typeof WhatsappRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/manager/dashboard': {
       id: '/manager/dashboard'
       path: '/manager/dashboard'
@@ -848,6 +868,7 @@ const rootRouteChildren: RootRouteChildren = {
   SettingsRoute: SettingsRoute,
   StaffRoute: StaffRoute,
   StockCheckRoute: StockCheckRoute,
+  WhatsappRoute: WhatsappRoute,
   ManagerDashboardRoute: ManagerDashboardRoute,
   MyPropertiesDashboardRoute: MyPropertiesDashboardRoute,
   OnboardingChangePasswordRoute: OnboardingChangePasswordRoute,

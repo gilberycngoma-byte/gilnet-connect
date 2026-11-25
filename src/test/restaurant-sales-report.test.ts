@@ -48,6 +48,11 @@ describe("restaurant sales reports", () => {
           method: "Room Charge",
           total: 250,
         }),
+        sale({
+          id: "open-table-sale",
+          method: "Pending",
+          table_number: "4",
+        }),
         sale({ id: "laundry-sale", service: "Laundry" }),
       ],
       "2026-10-01",
@@ -82,6 +87,7 @@ describe("restaurant sales reports", () => {
       roomServiceQuantity: 2,
       status: "Room Charge",
     });
+    expect(rowsByReceipt.has("open-table-sale")).toBe(false);
     expect(rowsByReceipt.get("sale-1")?.comments).toBe("");
   });
 

@@ -79,7 +79,7 @@ export function buildRestaurantSalesRows(
   }
 
   return sales
-    .filter((sale) => (sale.service ?? "Restaurant") !== "Laundry")
+    .filter((sale) => sale.method !== "Pending" && (sale.service ?? "Restaurant") !== "Laundry")
     .map((sale) => {
       const service = sale.service ?? "Restaurant";
       if (!["Restaurant", "Bar", "Room Service"].includes(service)) {

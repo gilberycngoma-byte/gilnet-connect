@@ -15,15 +15,20 @@ import {
 import { keys, write } from "@/lib/db";
 import { reservationBalance } from "@/lib/payments";
 import {
+  activeTableBills,
   addMenuStock,
   createMenuItem,
   deleteSale,
   orderTotal,
   roomFolio,
+  saleRevenue,
+  settleTableBill,
   settleOrder,
   SERVICES,
+  type Sale,
   updateMenuItem,
   updateSale,
+  updateTableOrderStatus,
 } from "@/lib/restaurant";
 import type { Reservation } from "@/lib/types";
 
@@ -583,6 +588,67 @@ describe("GPM operational rules", () => {
       items: [{ stock_tracked: true, stock_department: "Restaurant" }],
     });
     expect(JSON.parse(localStorage.getItem(keys.menu("TEST")) ?? "[]")[0].stock).toBe(3);
+  });
+  it("keeps Restaurant and Bar items on one unpaid table bill until settlement", () => {
+    write(keys.session, {
+      property_code: "TEST",
+      user_name: "Waiter",
+      user_email: "waiter@example.com",
+      role: "Restaurant",
+      remember: true,
+      login_time: new Date().toISOString(),
+      token: "waiter",
+    });
+    const restaurantOrder = settleOrder([{ name: "Meal", price: 80, quantity: 1 }], "Pending", "", {
+      service: "Restaurant",
+      table_number: "4",
+    });
+    const barOrder = settleOrder([{ name: "Juice", price: 20, quantity: 2 }], "Pending", "", {
+      service: "Bar",
+      table_number: "4",
+    });
+
+    expect(saleRevenue(restaurantOrder)).toBe(0);
+    expect(
+      activeTableBills(JSON.parse(localStorage.getItem(keys.sales("TEST")) ?? "[]") as Sale[]),
+    ).toMatchObject([
+      {
+        table_number: "4",
+        orders: expect.arrayContaining([restaurantOrder, barOrder]),
+        total: 120,
+      },
+    ]);
+    expect(updateTableOrderStatus(restaurantOrder.id, "Served").order_status).toBe("Served");
+
+    expect(settleTableBill("4", "Mobile")).toMatchObject({
+      table_number: "4",
+      total: 120,
+      method: "Mobile",
+    });
+    const sales = JSON.parse(localStorage.getItem(keys.sales("TEST")) ?? "[]") as Sale[];
+    expect(sales).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: restaurantOrder.id,
+          method: "Mobile",
+          order_status: "Paid",
+          table_closed_at: expect.any(String),
+        }),
+        expect.objectContaining({
+          id: barOrder.id,
+          method: "Mobile",
+          order_status: "Paid",
+          table_closed_at: expect.any(String),
+        }),
+      ]),
+    );
+    expect(activeTableBills(sales)).toEqual([]);
+    expect(sales.reduce((total, sale) => total + saleRevenue(sale), 0)).toBe(120);
+  });
+  it("requires a table for an unpaid table order", () => {
+    expect(() => settleOrder([{ name: "Meal", price: 80, quantity: 1 }], "Pending", "")).toThrow(
+      "Pending orders must belong to a Restaurant or Bar table.",
+    );
   });
   it("adds stock to existing items and edits menu details", () => {
     const item = createMenuItem({ name: "Water", category: "Bar", price: 10, stock: 2 });

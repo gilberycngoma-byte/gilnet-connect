@@ -95,7 +95,12 @@ export function departmentPayments(payments: PaymentRecord[], sales: Sale[]): De
     receipt: payment.invoice_no || payment.reference || "—",
   }));
   const pointOfSalePayments = sales
-    .filter((sale) => sale.method !== "Room Charge" && sale.method !== "Complimentary")
+    .filter(
+      (sale) =>
+        sale.method !== "Room Charge" &&
+        sale.method !== "Complimentary" &&
+        sale.method !== "Pending",
+    )
     .map((sale) => ({
       id: `sale-${sale.id}`,
       date: sale.created_at,

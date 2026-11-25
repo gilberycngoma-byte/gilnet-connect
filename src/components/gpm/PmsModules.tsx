@@ -36,7 +36,7 @@ import {
   type Reservation,
   type Room,
 } from "@/lib/types";
-import { settleOrder, type MenuItem, type Sale } from "@/lib/restaurant";
+import { saleRevenue, settleOrder, type MenuItem, type Sale } from "@/lib/restaurant";
 import { addReservation, reservationOverlaps } from "@/lib/actions";
 import { usePropertyActivity } from "@/lib/activity";
 
@@ -1630,10 +1630,7 @@ export function NightAuditModule() {
     }>
   >(keys.nightAuditReports(code), []);
   const occupied = rooms.filter((room) => room.status === "Occupied").length;
-  const revenue = sales.reduce(
-    (total, sale) => total + (sale.method === "Complimentary" ? 0 : sale.total),
-    0,
-  );
+  const revenue = sales.reduce((total, sale) => total + saleRevenue(sale), 0);
   const checkIns = reservations.filter(
     (reservation) => reservation.status === "Confirmed Check-In",
   ).length;

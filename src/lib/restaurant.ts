@@ -26,7 +26,7 @@ export const SERVICES = ["Restaurant", "Bar", "Room Service"] as const;
 export type Service = (typeof SERVICES)[number] | "Laundry";
 /** 'Room Charge' adds to the guest bill; other methods are settled immediately. 'Card' is kept for older sales. */
 export type SaleMethod =
-  "Cash" | "Mobile" | "Visa/Card" | "Bank" | "Complimentary" | "Room Charge" | "Card";
+  "Cash" | "Mobile" | "Visa/Card" | "Bank" | "Complimentary" | "Room Charge" | "Card" | "Pending";
 export type OrderStatus = "Ordered" | "Preparing" | "Served" | "Paid";
 export type SaleItem = {
   name: string;
@@ -54,12 +54,36 @@ export type Sale = {
   settled_amount?: number;
   settled_at?: string | null;
   settlement_receipt_no?: string | null;
+  table_closed_at?: string | null;
+};
+export type ActiveTableBill = {
+  table_number: string;
+  orders: Sale[];
+  total: number;
 };
 export function orderTotal(items: Sale["items"]) {
   return Math.round(items.reduce((sum, i) => sum + i.price * i.quantity, 0) * 100) / 100;
 }
 export const saleDate = (s: Sale) => s.date ?? s.created_at.slice(0, 10);
-export const saleRevenue = (s: Sale) => (s.method === "Complimentary" ? 0 : s.total);
+export const saleRevenue = (s: Sale) =>
+  s.method === "Complimentary" || s.method === "Pending" ? 0 : s.total;
+export function activeTableBills(sales: Sale[]): ActiveTableBill[] {
+  const grouped = new Map<string, Sale[]>();
+  for (const sale of sales) {
+    const table = sale.table_number?.trim();
+    if (!table || sale.method !== "Pending") continue;
+    const orders = grouped.get(table) ?? [];
+    orders.push(sale);
+    grouped.set(table, orders);
+  }
+  return Array.from(grouped, ([table_number, orders]) => ({
+    table_number,
+    orders: orders.sort((left, right) => left.created_at.localeCompare(right.created_at)),
+    total: orders.reduce((sum, order) => sum + order.total, 0),
+  })).sort((left, right) =>
+    left.table_number.localeCompare(right.table_number, undefined, { numeric: true }),
+  );
+}
 function occupied(code: string, roomNumber: string) {
   return read<Room[]>(keys.rooms(code), []).find(
     (r) => r.number === roomNumber && r.status === "Occupied" && r.reservationId,
@@ -256,6 +280,13 @@ export function settleOrder(
   const permitted =
     extra.service === "Laundry" ? can(s?.role, "frontdesk") : can(s?.role, "restaurant");
   if (!s || !permitted) throw new Error("You cannot record sales.");
+  const service = extra.service ?? "Restaurant";
+  if (
+    method === "Pending" &&
+    (!extra.table_number?.trim() || (service !== "Restaurant" && service !== "Bar"))
+  ) {
+    throw new Error("Pending orders must belong to a Restaurant or Bar table.");
+  }
   if (!validItems(items)) throw new Error("Add valid items to the order.");
   const room = roomNumber ? occupied(s.property_code, roomNumber) : undefined;
   if (method === "Room Charge" && !room) throw new Error("Select an occupied guest room.");
@@ -291,7 +322,7 @@ export function settleOrder(
     reservation_id: room?.reservationId ?? null,
     created_at: new Date().toISOString(),
     staff: s.user_name,
-    service: extra.service ?? "Restaurant",
+    service,
     receipt_no: receiptNo,
     ...(extra.date ? { date: extra.date } : {}),
     ...(extra.comments?.trim() ? { comments: extra.comments.trim() } : {}),
@@ -302,6 +333,67 @@ export function settleOrder(
   write(keys.sales(s.property_code), [sale, ...existingSales]);
   recordActivity("Sale recorded", { roomNumber: sale.room_number, amount: sale.total });
   return sale;
+}
+export function updateTableOrderStatus(id: string, status: Exclude<OrderStatus, "Paid">) {
+  const session = getCurrentUser();
+  if (!session || (!can(session.role, "restaurant") && !can(session.role, "sale_edit"))) {
+    throw new Error("You cannot update table orders.");
+  }
+  const sales = read<Sale[]>(keys.sales(session.property_code), []);
+  const sale = sales.find((item) => item.id === id);
+  if (!sale?.table_number || sale.method !== "Pending") {
+    throw new Error("This order is not part of an active table bill.");
+  }
+  const updated = { ...sale, order_status: status };
+  write(
+    keys.sales(session.property_code),
+    sales.map((item) => (item.id === id ? updated : item)),
+  );
+  recordActivity("Table order status updated", { roomNumber: sale.room_number });
+  return updated;
+}
+export function settleTableBill(tableNumber: string, method: Exclude<SaleMethod, "Pending">) {
+  const session = getCurrentUser();
+  if (!session || !can(session.role, "restaurant")) {
+    throw new Error("You cannot settle table bills.");
+  }
+  const table = tableNumber.trim();
+  if (!table) throw new Error("Choose a table before settling its bill.");
+  const sales = read<Sale[]>(keys.sales(session.property_code), []);
+  const orders = sales.filter(
+    (sale) => sale.table_number?.trim() === table && sale.method === "Pending",
+  );
+  if (!orders.length) throw new Error("This table has no active bill to settle.");
+  if (method === "Room Charge") {
+    const roomNumber = orders[0]?.room_number;
+    const reservationId = orders[0]?.reservation_id;
+    if (
+      !roomNumber ||
+      !reservationId ||
+      orders.some(
+        (order) => order.room_number !== roomNumber || order.reservation_id !== reservationId,
+      ) ||
+      !occupied(session.property_code, roomNumber)
+    ) {
+      throw new Error(
+        "Room charges require every table order to belong to the same occupied room.",
+      );
+    }
+  }
+  const settledAt = new Date().toISOString();
+  const updatedOrders = new Map(
+    orders.map((order) => [
+      order.id,
+      { ...order, method, order_status: "Paid" as const, table_closed_at: settledAt },
+    ]),
+  );
+  write(
+    keys.sales(session.property_code),
+    sales.map((sale) => updatedOrders.get(sale.id) ?? sale),
+  );
+  const total = orders.reduce((sum, order) => sum + order.total, 0);
+  recordActivity(`Table bill settled: Table ${table}`, { amount: total });
+  return { table_number: table, total, method, settled_at: settledAt };
 }
 export function updateSale(id: string, patch: Partial<Sale>) {
   const s = getCurrentUser();

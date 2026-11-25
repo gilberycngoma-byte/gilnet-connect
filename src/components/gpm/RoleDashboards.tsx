@@ -68,7 +68,10 @@ export function PropertyAdminDashboard() {
   const vacant = rooms.filter((room) => room.status === "Available").length;
   const salesToday = sales.filter(
     (sale) =>
-      saleDate(sale) === today && sale.method !== "Room Charge" && sale.method !== "Complimentary",
+      saleDate(sale) === today &&
+      sale.method !== "Room Charge" &&
+      sale.method !== "Complimentary" &&
+      sale.method !== "Pending",
   );
   const roomPaymentsToday = payments
     .filter((payment) => payment.date.slice(0, 10) === today)
@@ -86,7 +89,12 @@ export function PropertyAdminDashboard() {
       receipt: payment.invoice_no || payment.reference || "—",
     })),
     ...sales
-      .filter((sale) => sale.method !== "Room Charge" && sale.method !== "Complimentary")
+      .filter(
+        (sale) =>
+          sale.method !== "Room Charge" &&
+          sale.method !== "Complimentary" &&
+          sale.method !== "Pending",
+      )
       .map((sale) => ({
         id: `sale-${sale.id}`,
         date: sale.created_at,

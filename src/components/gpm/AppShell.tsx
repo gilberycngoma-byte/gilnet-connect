@@ -25,6 +25,7 @@ import {
   BookOpen,
   ShieldCheck,
   Building2,
+  MessageCircle,
 } from "lucide-react";
 import { can, homeFor, logout, useSession, type Action } from "@/lib/auth";
 import { keys, useStored } from "@/lib/db";
@@ -39,7 +40,7 @@ import {
   compareVersions,
   fetchLatestVersion,
 } from "@/lib/version";
-import { deptForRole, type Department, type Message, type Property } from "@/lib/types";
+import { deptForRole, type Department, type Message, type Property, type Role } from "@/lib/types";
 import { countUnreadMessagesForStaff } from "@/lib/message-unread";
 import { cn } from "@/lib/utils";
 import { InstallAppButton } from "./InstallApp";
@@ -159,6 +160,7 @@ type NavItem = {
     | "/reports"
     | "/notices"
     | "/messages"
+    | "/whatsapp"
     | "/staff"
     | "/attendance"
     | "/settings"
@@ -185,6 +187,7 @@ type NavItem = {
   label: string;
   icon: typeof Home;
   allow?: Action;
+  roles?: Role[];
 };
 const SIDEBAR: NavItem[] = [
   { to: "/dashboard", label: "Rooms Dashboard", icon: LayoutGrid, allow: "rooms" },
@@ -201,6 +204,13 @@ const SIDEBAR: NavItem[] = [
   { to: "/activity", label: "Tasks & Activity", icon: BookOpen, allow: "reports" },
   { to: "/channel-manager", label: "Channel Manager", icon: ShieldCheck, allow: "updates" },
   { to: "/messages", label: "Messages", icon: MessageSquare },
+  {
+    to: "/whatsapp",
+    label: "WhatsApp",
+    icon: MessageCircle,
+    allow: "frontdesk",
+    roles: ["Front Desk", "Admin", "property_admin"],
+  },
   { to: "/staff", label: "Staff Management", icon: Users, allow: "users" },
   { to: "/attendance", label: "Staff Attendance", icon: CalendarCheck },
   { to: "/settings", label: "Settings", icon: Settings },
@@ -282,6 +292,13 @@ function AppShellContent({
             { to: "/properties", label: "My Properties", icon: Building2 },
             { to: "/dashboard", label: "Rooms", icon: BedDouble },
             { to: "/reservations", label: "Bookings & Calendar", icon: CalendarCheck },
+            {
+              to: "/whatsapp",
+              label: "WhatsApp",
+              icon: MessageCircle,
+              allow: "frontdesk",
+              roles: ["Admin"],
+            },
             { to: "/restaurant", label: "Restaurant", icon: UtensilsCrossed },
             { to: "/stock-check", label: "Stock Check", icon: Package },
             { to: "/payment", label: "Payments", icon: CreditCard },
@@ -294,6 +311,13 @@ function AppShellContent({
           ? [
               { to: "/manager/dashboard", label: "Manager Dashboard", icon: LayoutGrid },
               { to: "/frontdesk", label: "Front Desk", icon: ConciergeBell },
+              {
+                to: "/whatsapp",
+                label: "WhatsApp",
+                icon: MessageCircle,
+                allow: "frontdesk",
+                roles: ["property_admin"],
+              },
               { to: "/dashboard", label: "Rooms", icon: BedDouble },
               { to: "/restaurant", label: "Bar / Restaurant", icon: UtensilsCrossed },
               { to: "/payment", label: "Payments", icon: CreditCard },
@@ -474,7 +498,11 @@ function AppShellContent({
         </p>
         <nav className="space-y-1">
           {sidebarItems
-            .filter((n) => !n.allow || can(session.role, n.allow))
+            .filter(
+              (n) =>
+                (!n.allow || can(session.role, n.allow)) &&
+                (!n.roles || n.roles.includes(session.role)),
+            )
             .map((n) => (
               <Link
                 key={n.to}
@@ -742,7 +770,11 @@ function AppShellContent({
           </p>
           <nav className="flex-1 space-y-1 overflow-y-auto">
             {sidebarItems
-              .filter((item) => !item.allow || can(session.role, item.allow))
+              .filter(
+                (item) =>
+                  (!item.allow || can(session.role, item.allow)) &&
+                  (!item.roles || item.roles.includes(session.role)),
+              )
               .map((item) => (
                 <Link
                   key={item.to}
