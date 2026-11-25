@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildCheckInRows, generateCheckInStatusPdf } from "@/lib/pdfReport";
+import { createDailyReport } from "@/lib/report";
 import type { Reservation, Room } from "@/lib/types";
 
 const room: Room = {
@@ -95,10 +96,22 @@ describe("guest stay reporting", () => {
       type: "Standard",
       status: "Available",
     };
+    const roomWithoutClient: Room = {
+      number: "03",
+      type: "Standard",
+      status: "Occupied",
+      reservationId: "stay-empty",
+    };
+    const reservationWithoutClient: Reservation = {
+      ...reservation,
+      id: "stay-empty",
+      guest_name: " ",
+      room_number: "03",
+    };
     const pdf = generateCheckInStatusPdf({
       propertyName: "Lusaka Lodge",
-      rooms: [room, vacantRoom],
-      reservations: [reservation],
+      rooms: [room, vacantRoom, roomWithoutClient],
+      reservations: [reservation, reservationWithoutClient],
       dateFrom: "2026-10-01",
       dateTo: "2026-10-03",
       frontDeskUserName: "Manager One",
@@ -108,5 +121,23 @@ describe("guest stay reporting", () => {
     expect(pdf.doc.getNumberOfPages()).toBeGreaterThan(0);
     expect(pdf.filename).toContain("Room_CheckIn_Status_Report");
     expect(pdf.rows.map((row) => row.room)).toEqual(["01"]);
+  });
+
+  it("omits rooms without clients from the daily operations report", () => {
+    const pdf = createDailyReport(
+      null,
+      [
+        { number: "NO-CLIENT-ROOM", type: "Standard", status: "Dirty" },
+        { number: "GUEST-ROOM", type: "Standard", status: "Occupied", guestName: "Guest One" },
+      ],
+      [],
+      [],
+      [],
+      "2026-10-01",
+    );
+    const output = pdf.output();
+
+    expect(output).toContain("GUEST-ROOM");
+    expect(output).not.toContain("NO-CLIENT-ROOM");
   });
 });

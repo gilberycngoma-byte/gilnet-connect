@@ -150,7 +150,7 @@ export function generateCheckInStatusPdf(o: {
     o.dateTo,
     o.sales,
   );
-  const rows = allRows.filter((row) => row.status !== "Available");
+  const rows = allRows.filter((row) => row.guest.trim().length > 0);
   const doc = new jsPDF("landscape", "mm", "a3");
   doc.setFont("helvetica", "bold");
   doc.setFontSize(12);

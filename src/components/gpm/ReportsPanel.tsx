@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { Download, FileSpreadsheet, FileText, Printer } from "lucide-react";
+import { ChevronDown, Download, FileSpreadsheet, FileText, Printer } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -78,6 +78,7 @@ export function ReportsPanel() {
   const [from, setFrom] = useState(today());
   const [to, setTo] = useState(today());
   const [shown, setShown] = useState(true);
+  const [reportsExpanded, setReportsExpanded] = useState(true);
   const [reportType, setReportType] = useState<"room-status" | "restaurant-sales">("room-status");
   const restaurantReport = useMemo(() => {
     try {
@@ -96,7 +97,11 @@ export function ReportsPanel() {
         Reports are available to front desk, supervisors and managers.
       </p>
     );
-  const preview = buildCheckInRows(d.rooms, d.reservations, from, to, d.sales);
+  const checkInReport = buildCheckInRows(d.rooms, d.reservations, from, to, d.sales);
+  const preview = {
+    ...checkInReport,
+    rows: checkInReport.rows.filter((row) => row.guest.trim().length > 0),
+  };
   const pdf = () =>
     generateCheckInStatusPdf({
       propertyName: name,
@@ -171,7 +176,21 @@ export function ReportsPanel() {
     }
   };
   return (
-    <div className="space-y-6">
+    <div className={`space-y-6 ${reportsExpanded ? "" : "[&>*:not(:first-child)]:hidden"}`}>
+      <div className="flex items-center justify-between gap-3 rounded-2xl border bg-card p-4">
+        <h2 className="text-lg font-semibold">Reports folder</h2>
+        <Button
+          type="button"
+          variant="outline"
+          aria-expanded={reportsExpanded}
+          onClick={() => setReportsExpanded((expanded) => !expanded)}
+        >
+          <ChevronDown
+            className={`h-4 w-4 transition-transform ${reportsExpanded ? "" : "-rotate-90"}`}
+          />
+          {reportsExpanded ? "Fold reports" : "Unfold reports"}
+        </Button>
+      </div>
       <div role="group" aria-label="Report type" className="flex flex-wrap gap-2">
         <Button
           type="button"

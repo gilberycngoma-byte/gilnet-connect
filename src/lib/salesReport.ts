@@ -109,7 +109,11 @@ export function buildSalesRows(
   }
 
   return reservations
-    .filter((r) => r.status === "Confirmed Check-In" || r.status === "Checked-Out")
+    .filter(
+      (r) =>
+        (r.status === "Confirmed Check-In" || r.status === "Checked-Out") &&
+        r.guest_name.trim().length > 0,
+    )
     .flatMap((r) => {
       if (
         !isIsoDate(r.check_in_date) ||

@@ -62,20 +62,23 @@ export function createDailyReport(
   table(
     "Room statuses",
     ["Room", "Type / Floor", "Status", "Guest", "Scheduled departure"],
-    rooms
-      .filter((room) => room.status !== "Available")
-      .map((room) => {
-        const reservation = reservations.find((item) => item.id === room.reservationId);
-        return [
+    rooms.flatMap((room) => {
+      if (room.status === "Available") return [];
+      const reservation = reservations.find((item) => item.id === room.reservationId);
+      const guest = room.guestName?.trim() || reservation?.guest_name.trim() || "";
+      if (!guest) return [];
+      return [
+        [
           room.number,
           `${room.type} / ${room.floor ?? "-"}`,
           room.status,
-          room.guestName ?? "-",
+          guest,
           reservation
             ? `${reservation.check_out_date} ${reservation.check_out_time ?? ""}`.trim()
             : (room.checkOut ?? "-"),
-        ];
-      }),
+        ],
+      ];
+    }),
   );
 
   table(

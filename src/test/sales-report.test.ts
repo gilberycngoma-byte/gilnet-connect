@@ -100,6 +100,19 @@ describe("monthly room sales reports", () => {
     );
   });
 
+  it("omits stays without a guest from the report", () => {
+    const rows = buildSalesRows(
+      rooms,
+      [reservation(), reservation({ id: "no-guest", guest_name: " " })],
+      [],
+      "2026-10-01",
+      "2026-10-31",
+    );
+
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.guest).toBe("Guest One");
+  });
+
   it("does not count the checkout date or invent a night for a zero-length stay", () => {
     const checkoutOnStart = reservation({
       check_in_date: "2026-09-30",
