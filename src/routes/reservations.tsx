@@ -11,6 +11,7 @@ import {
   Search,
 } from "lucide-react";
 import { AppShell, ViaFooter } from "@/components/gpm/AppShell";
+import { BookingComPanel } from "@/components/gpm/BookingComPanel";
 import {
   CancelDialog,
   ConfirmCheckInDialog,
@@ -200,6 +201,7 @@ function ReservationsPage() {
           </Button>
         )}
       </div>
+      <BookingComPanel />
       <div className="mb-5 flex flex-wrap items-end justify-between gap-4">
         <div>
           <h2 className="text-xl font-semibold">Reservations</h2>
@@ -764,9 +766,11 @@ function AddReservationDialog({
               paid > groupTotal ||
               (balance > 0 && (!dueDate || !reason.trim()))
             }
-            onClick={() => {
+            onClick={async () => {
+              let created: Reservation[];
+              let payment: PaymentRecord | undefined;
               try {
-                const created =
+                created =
                   selectedRooms.length > 1
                     ? addReservationGroup({
                         group_name: guest.trim(),
@@ -803,29 +807,42 @@ function AddReservationDialog({
                           preferred_room: selectedRooms[0] ?? null,
                         }),
                       ];
-                const payment = read<PaymentRecord[]>(keys.payments(propertyCode), []).find(
+                payment = read<PaymentRecord[]>(keys.payments(propertyCode), []).find(
                   (entry) =>
                     entry.reservation_ids?.some((id) =>
                       created.some((reservation) => reservation.id === id),
                     ) || created.some((reservation) => reservation.id === entry.reservation_id),
                 );
-                const firstReservation = created[0];
-                if (payment && firstReservation) {
-                  const invoice = generateGuestPaymentInvoicePdf(
+              } catch (error) {
+                toast.error(error instanceof Error ? error.message : "Could not save booking.");
+                return;
+              }
+
+              const firstReservation = created[0];
+              let invoiceError: unknown;
+              if (payment && firstReservation) {
+                try {
+                  const invoice = await generateGuestPaymentInvoicePdf(
                     propertyName,
                     firstReservation,
                     payment,
                   );
                   invoice.doc.save(invoice.filename);
+                } catch (error) {
+                  invoiceError = error;
                 }
-                toast.success(
-                  selectedRooms.length > 1
-                    ? `${guest.trim()} booked into ${selectedRooms.length} rooms.`
-                    : "Reservation saved.",
+              }
+              toast.success(
+                selectedRooms.length > 1
+                  ? `${guest.trim()} booked into ${selectedRooms.length} rooms.`
+                  : "Reservation saved.",
+              );
+              if (invoiceError) {
+                toast.error(
+                  invoiceError instanceof Error
+                    ? `Reservation saved, but invoice could not be generated: ${invoiceError.message}`
+                    : "Reservation saved, but invoice could not be generated.",
                 );
-              } catch (error) {
-                toast.error(error instanceof Error ? error.message : "Could not save booking.");
-                return;
               }
               setGuest("");
               setPhone("");

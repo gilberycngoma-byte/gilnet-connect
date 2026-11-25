@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { departmentPayments, stockLedger } from "@/lib/stockCheck";
+import {
+  departmentPayments,
+  propertyLocalDate,
+  restaurantStockReport,
+  stockLedger,
+} from "@/lib/stockCheck";
 import type { MenuItem, MenuStockMovement, Sale } from "@/lib/restaurant";
 import type { PaymentRecord } from "@/lib/types";
 
@@ -67,8 +72,39 @@ describe("property stock check ledgers", () => {
     ]);
   });
 
-  it("labels direct guest payments and point-of-sale payments by department", () => {
+  it("uses Lusaka business dates for timestamps near midnight UTC", () => {
+    expect(propertyLocalDate(new Date("2026-11-25T23:30:00.000Z"))).toBe("2026-11-26");
+  });
+
+  it("calculates the Restaurant stock table and excludes unpaid table bills from revenue", () => {
+    const pendingBarSale: Sale = { ...barSale, id: "sale-pending", method: "Pending" };
+    const [row] = restaurantStockReport(
+      menu,
+      [received],
+      [barSale, pendingBarSale],
+      "2026-11",
+      "Beverage",
+    );
+
+    expect(row).toMatchObject({
+      item: { id: "cola" },
+      openingStock: 0,
+      receivedThisMonth: 12,
+      totalStock: 12,
+      soldThisMonth: 4,
+      revenueThisMonth: 40,
+      closingStock: 8,
+    });
+  });
+
+  it("labels accommodation and point-of-sale payments by department", () => {
     const pendingTableSale: Sale = { ...barSale, id: "sale-pending", method: "Pending" };
+    const roomServiceSale: Sale = {
+      ...barSale,
+      id: "sale-room-service",
+      method: "Cash",
+      service: "Room Service",
+    };
     const guestPayment: PaymentRecord = {
       id: "payment-1",
       property_code: "TEST",
@@ -82,8 +118,8 @@ describe("property stock check ledgers", () => {
       invoice_no: "ROOM-001",
     };
 
-    const rows = departmentPayments([guestPayment], [barSale, pendingTableSale]);
-    expect(rows).toHaveLength(2);
+    const rows = departmentPayments([guestPayment], [barSale, pendingTableSale, roomServiceSale]);
+    expect(rows).toHaveLength(3);
     expect(rows).toMatchObject([
       {
         id: "sale-sale-1",
@@ -93,8 +129,12 @@ describe("property stock check ledgers", () => {
         amount: 40,
       },
       {
+        id: "sale-sale-room-service",
+        department: "Restaurant",
+      },
+      {
         id: "payment-payment-1",
-        department: "Front Desk",
+        department: "Accommodation",
         staff: "Front Desk Staff",
         date: "2026-11-25T10:00:00.000Z",
         amount: 100,

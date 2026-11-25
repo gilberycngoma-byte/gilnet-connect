@@ -1,7 +1,19 @@
-import type { MenuItem, MenuStockMovement, Sale } from "./restaurant";
+import { saleRevenue, type MenuItem, type MenuStockMovement, type Sale } from "./restaurant";
 import type { PaymentRecord } from "./types";
 
 export type StockDepartment = "Bar" | "Restaurant";
+export type PaymentDepartment = "Accommodation" | "Restaurant" | "Bar" | "Laundry" | "Other";
+export type StockSection = "Food" | "Beverage";
+
+export type RestaurantStockRow = {
+  item: MenuItem;
+  openingStock: number;
+  receivedThisMonth: number;
+  totalStock: number;
+  soldThisMonth: number;
+  revenueThisMonth: number;
+  closingStock: number;
+};
 
 export type StockLedgerEntry = {
   id: string;
@@ -17,7 +29,7 @@ export type StockLedgerEntry = {
 export type DepartmentPayment = {
   id: string;
   date: string;
-  department: string;
+  department: PaymentDepartment;
   staff: string;
   purpose: string;
   method: string;
@@ -27,6 +39,87 @@ export type DepartmentPayment = {
 
 export function stockDepartment(category: string): StockDepartment {
   return /beverage|drink|bar|soft|juice|water/i.test(category) ? "Bar" : "Restaurant";
+}
+
+export function propertyLocalDate(date: Date): string {
+  const parts = new Intl.DateTimeFormat("en", {
+    timeZone: "Africa/Lusaka",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(date);
+  const part = (type: string) => parts.find((item) => item.type === type)?.value ?? "";
+  return `${part("year")}-${part("month")}-${part("day")}`;
+}
+
+export function propertySaleDate(sale: Sale): string {
+  return sale.date ?? propertyLocalDate(new Date(sale.created_at));
+}
+
+export function restaurantStockReport(
+  menu: MenuItem[],
+  movements: MenuStockMovement[],
+  sales: Sale[],
+  month: string,
+  section: StockSection,
+): RestaurantStockRow[] {
+  const monthStart = `${month}-01`;
+  const monthNumber = Number(month.slice(5, 7));
+  const monthEnd = `${month}-${String(
+    new Date(Number(month.slice(0, 4)), monthNumber, 0).getDate(),
+  ).padStart(2, "0")}`;
+  const monthSales = sales.filter((sale) => propertySaleDate(sale).startsWith(month));
+  const salesSinceMonthStart = sales.filter((sale) => propertySaleDate(sale) >= monthStart);
+  const trackedItems = menu.filter(
+    (item) => (section === "Beverage") === (stockDepartment(item.category) === "Bar"),
+  );
+
+  return trackedItems.map((item) => {
+    const matchesItem = (saleItem: Sale["items"][number]) =>
+      saleItem.menu_item_id === item.id ||
+      (!saleItem.menu_item_id &&
+        saleItem.name.trim().toLowerCase() === item.name.trim().toLowerCase());
+    const quantityIn = (sale: Sale) =>
+      sale.items.filter(matchesItem).reduce((sum, saleItem) => sum + saleItem.quantity, 0);
+    const soldThisMonth = monthSales.reduce((sum, sale) => sum + quantityIn(sale), 0);
+    const revenueThisMonth = monthSales.reduce(
+      (sum, sale) =>
+        sum +
+        (sale.method === "Complimentary" || sale.method === "Pending"
+          ? 0
+          : sale.items
+              .filter(matchesItem)
+              .reduce((itemSum, saleItem) => itemSum + saleItem.price * saleItem.quantity, 0)),
+      0,
+    );
+    const receivedThisMonth = movements
+      .filter(
+        (movement) =>
+          movement.item_id === item.id && movement.date >= monthStart && movement.date <= monthEnd,
+      )
+      .reduce((sum, movement) => sum + movement.quantity, 0);
+    const soldSinceMonthStart = salesSinceMonthStart.reduce(
+      (sum, sale) => sum + quantityIn(sale),
+      0,
+    );
+    const receivedSinceMonthStart = movements
+      .filter((movement) => movement.item_id === item.id && movement.date >= monthStart)
+      .reduce((sum, movement) => sum + movement.quantity, 0);
+    const openingStock = Math.max(
+      0,
+      (item.stock ?? 0) + soldSinceMonthStart - receivedSinceMonthStart,
+    );
+
+    return {
+      item,
+      openingStock,
+      receivedThisMonth,
+      totalStock: openingStock + receivedThisMonth,
+      soldThisMonth,
+      revenueThisMonth,
+      closingStock: openingStock + receivedThisMonth - soldThisMonth,
+    };
+  });
 }
 
 export function stockLedger(
@@ -85,7 +178,7 @@ export function departmentPayments(payments: PaymentRecord[], sales: Sale[]): De
   const roomPayments = payments.map((payment) => ({
     id: `payment-${payment.id}`,
     date: payment.date,
-    department: "Front Desk",
+    department: "Accommodation" as const,
     staff: payment.received_by || "Staff",
     purpose: payment.group_name
       ? `${payment.group_name} · Rooms ${(payment.room_numbers ?? []).join(", ")}`
@@ -104,11 +197,18 @@ export function departmentPayments(payments: PaymentRecord[], sales: Sale[]): De
     .map((sale) => ({
       id: `sale-${sale.id}`,
       date: sale.created_at,
-      department: sale.service ?? "Restaurant",
+      department:
+        sale.service === "Bar"
+          ? ("Bar" as const)
+          : sale.service === "Laundry"
+            ? ("Laundry" as const)
+            : sale.service === "Restaurant" || sale.service === "Room Service" || !sale.service
+              ? ("Restaurant" as const)
+              : ("Other" as const),
       staff: sale.staff || "Staff",
       purpose: sale.items.map((item) => `${item.quantity}× ${item.name}`).join(", ") || "Sale",
       method: sale.method,
-      amount: sale.total,
+      amount: saleRevenue(sale),
       receipt: sale.receipt_no || "—",
     }));
 

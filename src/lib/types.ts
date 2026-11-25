@@ -340,6 +340,12 @@ export type Reservation = {
   group_id?: string | null;
   group_name?: string | null;
   team_members?: TeamMember[];
+  booking_com_hotel_id?: string;
+  booking_com_reservation_id?: string;
+  booking_com_room_index?: string;
+  booking_com_room_type_id?: string | null;
+  booking_com_currency?: string;
+  booking_com_event_hash?: string;
 };
 
 export type NoticeType = "Urgent" | "Maintenance" | "Instruction" | "Info" | "Task";

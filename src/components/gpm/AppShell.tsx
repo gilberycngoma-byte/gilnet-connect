@@ -496,7 +496,7 @@ function AppShellContent({
         <p className="mb-2 px-3 text-[11px] font-semibold uppercase tracking-wider text-sidebar-foreground/60">
           Operations
         </p>
-        <nav className="space-y-1">
+        <nav className="min-h-0 flex-1 space-y-1 overflow-y-auto overscroll-contain pr-1">
           {sidebarItems
             .filter(
               (n) =>
@@ -768,7 +768,7 @@ function AppShellContent({
           <p className="mb-2 px-2 text-[11px] font-semibold uppercase tracking-wider text-sidebar-foreground/60">
             All operations
           </p>
-          <nav className="flex-1 space-y-1 overflow-y-auto">
+          <nav className="min-h-0 flex-1 space-y-1 overflow-y-auto overscroll-contain pr-1">
             {sidebarItems
               .filter(
                 (item) =>

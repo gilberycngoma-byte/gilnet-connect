@@ -1,9 +1,16 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
-import { Download, Pencil, Printer } from "lucide-react";
+import { Download, Printer } from "lucide-react";
 import { toast } from "sonner";
 import { AppShell } from "@/components/gpm/AppShell";
 import { MenuInventoryDialog } from "@/components/gpm/MenuInventoryDialog";
+import { RestaurantStockTrackingTable } from "@/components/gpm/RestaurantStockTrackingTable";
+import {
+  Accordion,
+  AccordionContent,
+  AccordionItem,
+  AccordionTrigger,
+} from "@/components/ui/accordion";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -29,6 +36,7 @@ import {
   type Service,
 } from "@/lib/restaurant";
 import { generateRestaurantReceiptPdf } from "@/lib/restaurantReceipt";
+import { propertyLocalDate } from "@/lib/stockCheck";
 import type { Property, Room } from "@/lib/types";
 import { APP_NAME } from "@/lib/version";
 
@@ -70,7 +78,7 @@ function Restaurant() {
   const sales = useStored<Sale[]>(keys.sales(code), []);
   const stockMovements = useStored<MenuStockMovement[]>(keys.menuStockMovements(code), []);
   const rooms = sortRooms(useStored<Room[]>(keys.rooms(code), []));
-  const today = new Date().toISOString().slice(0, 10);
+  const today = propertyLocalDate(new Date());
   const month = today.slice(0, 7);
   const [service, setService] = useState<Service>("Restaurant");
   const [date, setDate] = useState(today);
@@ -85,8 +93,6 @@ function Restaurant() {
   const [tableNumber, setTableNumber] = useState("");
   const [editing, setEditing] = useState<Sale | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
-  const [stockSection, setStockSection] = useState<"Beverage" | "Food">("Food");
-  const [stockMonth, setStockMonth] = useState(month);
   const [tableSettlementMethods, setTableSettlementMethods] = useState<
     Record<string, Exclude<SaleMethod, "Pending">>
   >({});
@@ -103,56 +109,6 @@ function Restaurant() {
     .sort(
       (a, b) => saleDate(b).localeCompare(saleDate(a)) || b.created_at.localeCompare(a.created_at),
     );
-  const monthStart = `${stockMonth}-01`;
-  const monthEnd = `${stockMonth}-${String(new Date(Number(stockMonth.slice(0, 4)), Number(stockMonth.slice(5, 7)), 0).getDate()).padStart(2, "0")}`;
-  const stockMonthSales = sales.filter((sale) => saleDate(sale).startsWith(stockMonth));
-  const trackedItems = menu.filter((item) =>
-    stockSection === "Beverage" ? isBarCategory(item.category) : !isBarCategory(item.category),
-  );
-  const stockRows = trackedItems.map((item) => {
-    const matchesItem = (saleItem: Sale["items"][number]) =>
-      saleItem.menu_item_id === item.id ||
-      (!saleItem.menu_item_id &&
-        saleItem.name.trim().toLowerCase() === item.name.trim().toLowerCase());
-    const quantityIn = (sale: Sale) =>
-      sale.items.filter(matchesItem).reduce((sum, saleItem) => sum + saleItem.quantity, 0);
-    const soldThisMonth = stockMonthSales.reduce((sum, sale) => sum + quantityIn(sale), 0);
-    const revenueThisMonth = stockMonthSales.reduce(
-      (sum, sale) =>
-        sum +
-        (sale.method === "Complimentary"
-          ? 0
-          : sale.items
-              .filter(matchesItem)
-              .reduce((itemSum, saleItem) => itemSum + saleItem.price * saleItem.quantity, 0)),
-      0,
-    );
-    const receivedThisMonth = stockMovements
-      .filter(
-        (movement) =>
-          movement.item_id === item.id && movement.date >= monthStart && movement.date <= monthEnd,
-      )
-      .reduce((sum, movement) => sum + movement.quantity, 0);
-    const soldSinceMonthStart = sales
-      .filter((sale) => saleDate(sale) >= monthStart)
-      .reduce((sum, sale) => sum + quantityIn(sale), 0);
-    const receivedSinceMonthStart = stockMovements
-      .filter((movement) => movement.item_id === item.id && movement.date >= monthStart)
-      .reduce((sum, movement) => sum + movement.quantity, 0);
-    const openingStock = Math.max(
-      0,
-      (item.stock ?? 0) + soldSinceMonthStart - receivedSinceMonthStart,
-    );
-    return {
-      item,
-      openingStock,
-      receivedThisMonth,
-      totalStock: openingStock + receivedThisMonth,
-      soldThisMonth,
-      revenueThisMonth,
-      closingStock: openingStock + receivedThisMonth - soldThisMonth,
-    };
-  });
   const pickItem = (id: string) => {
     setItemId(id);
     const m = menu.find((i) => i.id === id);
@@ -254,92 +210,6 @@ function Restaurant() {
           </div>
         ))}
       </div>
-      <section className="mb-6 rounded-2xl border bg-card p-5 shadow-sm">
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="font-bold">Restaurant stock tracking</h2>
-            <p className="text-sm text-muted-foreground">
-              Stock decreases automatically as menu items are sold.
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <Input
-              aria-label="Stock report month"
-              type="month"
-              value={stockMonth}
-              onChange={(event) => event.target.value && setStockMonth(event.target.value)}
-            />
-            {can(role, "menu_manage") && (
-              <Button size="sm" variant="outline" onClick={() => setMenuOpen(true)}>
-                <Pencil className="h-4 w-4" /> Edit / Add stock
-              </Button>
-            )}
-          </div>
-        </div>
-        <div className="mb-4 flex gap-2" role="tablist" aria-label="Stock section">
-          {(["Food", "Beverage"] as const).map((section) => (
-            <Button
-              key={section}
-              type="button"
-              role="tab"
-              aria-selected={stockSection === section}
-              variant={stockSection === section ? "default" : "outline"}
-              onClick={() => setStockSection(section)}
-            >
-              {section === "Food" ? "Food stock" : "Beverage stock"}
-            </Button>
-          ))}
-        </div>
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[1050px] border-collapse text-left text-sm">
-            <thead className="bg-brand-navy text-primary-foreground">
-              <tr>
-                {[
-                  "Date",
-                  "Item name",
-                  "Opening stock",
-                  "Qty received",
-                  "Units",
-                  "Total stock",
-                  "Total sold",
-                  "Price per unit",
-                  "Total revenue",
-                  "Closing stock",
-                  "Comment",
-                ].map((heading) => (
-                  <th key={heading} className="border p-2 font-semibold">
-                    {heading}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {stockRows.map((row) => (
-                <tr key={row.item.id} className="border-b bg-muted/40">
-                  <td className="border p-2">{stockMonth}</td>
-                  <td className="border p-2 font-medium">{row.item.name}</td>
-                  <td className="border p-2">{row.openingStock}</td>
-                  <td className="border p-2">{row.receivedThisMonth}</td>
-                  <td className="border p-2">units</td>
-                  <td className="border p-2">{row.totalStock}</td>
-                  <td className="border p-2">{row.soldThisMonth}</td>
-                  <td className="border p-2">{money(row.item.price)}</td>
-                  <td className="border p-2">{money(row.revenueThisMonth)}</td>
-                  <td className="border p-2 font-semibold">{row.closingStock}</td>
-                  <td className="border p-2">—</td>
-                </tr>
-              ))}
-              {!stockRows.length && (
-                <tr>
-                  <td colSpan={11} className="p-6 text-center text-muted-foreground">
-                    No {stockSection.toLowerCase()} items yet. Add one using Edit / Add stock.
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
-      </section>
       <section className="rounded-2xl border bg-card p-5 shadow-sm">
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-6">
           <div>
@@ -523,223 +393,258 @@ function Restaurant() {
           </div>
         </div>
       </section>
-      <section className="mt-6 rounded-2xl border bg-card p-5 shadow-sm">
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="font-bold">Active table bills</h2>
-            <p className="text-xs text-muted-foreground">
-              Restaurant and bar orders stay open until the whole table bill is settled.
-            </p>
-          </div>
-          <p className="text-xs text-muted-foreground">{openTableBills.length} active tables</p>
-        </div>
-        {!openTableBills.length ? (
-          <p className="rounded-xl border p-6 text-center text-sm text-muted-foreground">
-            No active table bills. Select a Restaurant or Bar table when adding an item to open one.
-          </p>
-        ) : (
-          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-            {openTableBills.map((bill) => {
-              const firstOrder = bill.orders[0];
-              const roomNumber = firstOrder?.room_number;
-              const reservationId = firstOrder?.reservation_id;
-              const sameRoom =
-                !!roomNumber &&
-                !!reservationId &&
-                bill.orders.every(
-                  (order) =>
-                    order.room_number === roomNumber && order.reservation_id === reservationId,
-                );
-              const selectedMethod = tableSettlementMethods[bill.table_number] ?? "Cash";
-              const billMethod =
-                selectedMethod === "Room Charge" && !sameRoom ? "Cash" : selectedMethod;
+      <Accordion
+        type="multiple"
+        defaultValue={["active-bills", "month-sales"]}
+        className="mt-6 space-y-3"
+      >
+        <AccordionItem value="active-bills" className="rounded-2xl border bg-card px-5 shadow-sm">
+          <AccordionTrigger className="text-left">
+            <span>
+              <span className="block font-bold">Active table bills</span>
+              <span className="mt-1 block text-xs text-muted-foreground">
+                Restaurant and bar orders stay open until settled · {openTableBills.length} active
+                tables
+              </span>
+            </span>
+          </AccordionTrigger>
+          <AccordionContent>
+            {!openTableBills.length ? (
+              <p className="rounded-xl border p-6 text-center text-sm text-muted-foreground">
+                No active table bills. Select a Restaurant or Bar table when adding an item to open
+                one.
+              </p>
+            ) : (
+              <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+                {openTableBills.map((bill) => {
+                  const firstOrder = bill.orders[0];
+                  const roomNumber = firstOrder?.room_number;
+                  const reservationId = firstOrder?.reservation_id;
+                  const sameRoom =
+                    !!roomNumber &&
+                    !!reservationId &&
+                    bill.orders.every(
+                      (order) =>
+                        order.room_number === roomNumber && order.reservation_id === reservationId,
+                    );
+                  const selectedMethod = tableSettlementMethods[bill.table_number] ?? "Cash";
+                  const billMethod =
+                    selectedMethod === "Room Charge" && !sameRoom ? "Cash" : selectedMethod;
 
-              return (
-                <article key={bill.table_number} className="rounded-xl border p-4">
-                  <div className="flex items-start justify-between gap-3">
-                    <div>
-                      <h3 className="font-bold">Table {bill.table_number}</h3>
-                      <p className="text-xs text-muted-foreground">
-                        {bill.orders.length} order{bill.orders.length === 1 ? "" : "s"}
-                      </p>
-                    </div>
-                    <p className="text-right font-bold">
-                      {money(bill.total)}
-                      <span className="block text-xs font-normal text-muted-foreground">due</span>
-                    </p>
-                  </div>
-                  <div className="mt-3 space-y-3">
-                    {bill.orders.map((order) => (
-                      <div key={order.id} className="rounded-lg bg-muted/50 p-3">
-                        <div className="flex items-start justify-between gap-2">
-                          <div>
-                            <p className="text-sm font-medium">
-                              {order.service ?? "Restaurant"}:{" "}
-                              {order.items
-                                .map((item) => `${item.quantity}× ${item.name}`)
-                                .join(", ")}
-                            </p>
-                            <p className="mt-1 text-xs text-muted-foreground">
-                              {order.staff} · {order.order_status ?? "Ordered"} ·{" "}
-                              {money(order.total)}
-                            </p>
-                          </div>
+                  return (
+                    <article key={bill.table_number} className="rounded-xl border p-4">
+                      <div className="flex items-start justify-between gap-3">
+                        <div>
+                          <h3 className="font-bold">Table {bill.table_number}</h3>
+                          <p className="text-xs text-muted-foreground">
+                            {bill.orders.length} order{bill.orders.length === 1 ? "" : "s"}
+                          </p>
                         </div>
-                        <div className="mt-2 flex gap-2">
-                          {(["Preparing", "Served"] as const).map((status) => (
-                            <Button
-                              key={status}
-                              type="button"
-                              size="sm"
-                              variant={order.order_status === status ? "default" : "outline"}
-                              disabled={order.order_status === status}
-                              onClick={() => updateTableStatus(order.id, status)}
-                            >
-                              {status}
-                            </Button>
-                          ))}
-                        </div>
+                        <p className="text-right font-bold">
+                          {money(bill.total)}
+                          <span className="block text-xs font-normal text-muted-foreground">
+                            due
+                          </span>
+                        </p>
                       </div>
-                    ))}
-                  </div>
-                  <div className="mt-4 flex items-end gap-2">
-                    <label className="min-w-0 flex-1 text-xs font-medium text-muted-foreground">
-                      Settle with
-                      <select
-                        aria-label={`Settle Table ${bill.table_number} bill with`}
-                        className={field}
-                        value={billMethod}
-                        onChange={(event) =>
-                          setTableSettlementMethods((current) => ({
-                            ...current,
-                            [bill.table_number]: event.target.value as Exclude<
-                              SaleMethod,
-                              "Pending"
-                            >,
-                          }))
-                        }
-                      >
-                        {PAYMENT_METHODS.map((paymentMethod) => (
-                          <option key={paymentMethod}>{paymentMethod}</option>
+                      <div className="mt-3 space-y-3">
+                        {bill.orders.map((order) => (
+                          <div key={order.id} className="rounded-lg bg-muted/50 p-3">
+                            <div className="flex items-start justify-between gap-2">
+                              <div>
+                                <p className="text-sm font-medium">
+                                  {order.service ?? "Restaurant"}:{" "}
+                                  {order.items
+                                    .map((item) => `${item.quantity}× ${item.name}`)
+                                    .join(", ")}
+                                </p>
+                                <p className="mt-1 text-xs text-muted-foreground">
+                                  {order.staff} · {order.order_status ?? "Ordered"} ·{" "}
+                                  {money(order.total)}
+                                </p>
+                              </div>
+                            </div>
+                            <div className="mt-2 flex gap-2">
+                              {(["Preparing", "Served"] as const).map((status) => (
+                                <Button
+                                  key={status}
+                                  type="button"
+                                  size="sm"
+                                  variant={order.order_status === status ? "default" : "outline"}
+                                  disabled={order.order_status === status}
+                                  onClick={() => updateTableStatus(order.id, status)}
+                                >
+                                  {status}
+                                </Button>
+                              ))}
+                            </div>
+                          </div>
                         ))}
-                        {sameRoom && <option value="Room Charge">Charge to room bill</option>}
-                      </select>
-                    </label>
-                    <Button
-                      type="button"
-                      onClick={() => closeTableBill(bill.table_number, billMethod)}
-                    >
-                      {billMethod === "Room Charge" ? "Charge room & close" : "Settle bill"}
-                    </Button>
-                  </div>
-                  {sameRoom && (
-                    <p className="mt-2 text-xs text-muted-foreground">
-                      Room charge will post to Room {roomLabel(roomNumber)}.
-                    </p>
-                  )}
-                </article>
-              );
-            })}
-          </div>
-        )}
-      </section>
-      <section className="mt-6 rounded-2xl border bg-card p-5 shadow-sm">
-        <div className="mb-3 flex items-center justify-between">
-          <h2 className="font-bold">This month's sales</h2>
-          {can(role, "menu_manage") && (
-            <Button size="sm" variant="outline" onClick={() => setMenuOpen(true)}>
-              Manage menu items
-            </Button>
-          )}
-        </div>
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[980px] text-left text-sm">
-            <thead className="border-b text-muted-foreground">
-              <tr>
-                {[
-                  "Date",
-                  "Item",
-                  "Service",
-                  "Qty",
-                  "Room",
-                  "Payment",
-                  "Total",
-                  "Receipt No",
-                  "Room bill",
-                  "Actions",
-                ].map((h) => (
-                  <th key={h} className="p-3 font-semibold">
-                    {h}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {!monthSales.length && (
-                <tr>
-                  <td colSpan={10} className="p-6 text-center text-muted-foreground">
-                    No sales this month yet.
-                  </td>
-                </tr>
-              )}
-              {monthSales.map((s) => (
-                <tr key={s.id} className="border-b">
-                  <td className="p-3">{saleDate(s)}</td>
-                  <td className="p-3">{s.items.map((i) => i.name).join(", ")}</td>
-                  <td className="p-3">{s.service ?? "Restaurant"}</td>
-                  <td className="p-3">{s.items.reduce((q, i) => q + i.quantity, 0)}</td>
-                  <td className="p-3">{s.room_number ? roomLabel(s.room_number) : "Walk-in"}</td>
-                  <td className="p-3">{s.method === "Card" ? "Visa/Card" : s.method}</td>
-                  <td className="p-3 font-semibold">{money(s.total)}</td>
-                  <td className="p-3">{s.receipt_no?.trim() || s.id}</td>
-                  <td className="p-3">
-                    {s.method === "Pending"
-                      ? "Unsettled table bill"
-                      : s.method !== "Room Charge"
-                        ? "Paid"
-                        : s.settled_at && (s.settled_amount ?? 0) >= s.total
-                          ? `Cleared ${s.settled_at.slice(0, 10)}`
-                          : (s.settled_amount ?? 0) > 0
-                            ? `Part paid · ${money(s.settled_amount ?? 0)}`
-                            : "Outstanding"}
-                  </td>
-                  <td className="p-3">
-                    <div className="flex flex-wrap justify-end gap-2">
-                      <Button size="sm" variant="outline" onClick={() => downloadReceipt(s)}>
-                        <Download className="h-4 w-4" /> Receipt PDF
-                      </Button>
-                      <Button size="sm" variant="outline" onClick={() => printReceipt(s)}>
-                        <Printer className="h-4 w-4" /> Print
-                      </Button>
-                      {can(role, "sale_edit") && (
-                        <>
-                          <button className="text-primary" onClick={() => setEditing(s)}>
-                            Edit
-                          </button>
-                          <button
-                            className="text-destructive"
-                            onClick={() => {
-                              if (window.confirm("Delete this sale?")) {
-                                try {
-                                  deleteSale(s.id);
-                                } catch (e) {
-                                  toast.error((e as Error).message);
-                                }
-                              }
-                            }}
+                      </div>
+                      <div className="mt-4 flex items-end gap-2">
+                        <label className="min-w-0 flex-1 text-xs font-medium text-muted-foreground">
+                          Settle with
+                          <select
+                            aria-label={`Settle Table ${bill.table_number} bill with`}
+                            className={field}
+                            value={billMethod}
+                            onChange={(event) =>
+                              setTableSettlementMethods((current) => ({
+                                ...current,
+                                [bill.table_number]: event.target.value as Exclude<
+                                  SaleMethod,
+                                  "Pending"
+                                >,
+                              }))
+                            }
                           >
-                            Delete
-                          </button>
-                        </>
+                            {PAYMENT_METHODS.map((paymentMethod) => (
+                              <option key={paymentMethod}>{paymentMethod}</option>
+                            ))}
+                            {sameRoom && <option value="Room Charge">Charge to room bill</option>}
+                          </select>
+                        </label>
+                        <Button
+                          type="button"
+                          onClick={() => closeTableBill(bill.table_number, billMethod)}
+                        >
+                          {billMethod === "Room Charge" ? "Charge room & close" : "Settle bill"}
+                        </Button>
+                      </div>
+                      {sameRoom && (
+                        <p className="mt-2 text-xs text-muted-foreground">
+                          Room charge will post to Room {roomLabel(roomNumber)}.
+                        </p>
                       )}
-                    </div>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </section>
+                    </article>
+                  );
+                })}
+              </div>
+            )}
+          </AccordionContent>
+        </AccordionItem>
+        <AccordionItem value="month-sales" className="rounded-2xl border bg-card px-5 shadow-sm">
+          <AccordionTrigger className="text-left">
+            <span className="font-bold">This month&apos;s sales · {monthSales.length} records</span>
+          </AccordionTrigger>
+          <AccordionContent>
+            <div className="mb-4 flex justify-end">
+              {can(role, "menu_manage") && (
+                <Button size="sm" variant="outline" onClick={() => setMenuOpen(true)}>
+                  Manage menu items
+                </Button>
+              )}
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[980px] text-left text-sm">
+                <thead className="border-b text-muted-foreground">
+                  <tr>
+                    {[
+                      "Date",
+                      "Item",
+                      "Service",
+                      "Qty",
+                      "Room",
+                      "Payment",
+                      "Total",
+                      "Receipt No",
+                      "Room bill",
+                      "Actions",
+                    ].map((h) => (
+                      <th key={h} className="p-3 font-semibold">
+                        {h}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {!monthSales.length && (
+                    <tr>
+                      <td colSpan={10} className="p-6 text-center text-muted-foreground">
+                        No sales this month yet.
+                      </td>
+                    </tr>
+                  )}
+                  {monthSales.map((s) => (
+                    <tr key={s.id} className="border-b">
+                      <td className="p-3">{saleDate(s)}</td>
+                      <td className="p-3">{s.items.map((i) => i.name).join(", ")}</td>
+                      <td className="p-3">{s.service ?? "Restaurant"}</td>
+                      <td className="p-3">{s.items.reduce((q, i) => q + i.quantity, 0)}</td>
+                      <td className="p-3">
+                        {s.room_number ? roomLabel(s.room_number) : "Walk-in"}
+                      </td>
+                      <td className="p-3">{s.method === "Card" ? "Visa/Card" : s.method}</td>
+                      <td className="p-3 font-semibold">{money(s.total)}</td>
+                      <td className="p-3">{s.receipt_no?.trim() || s.id}</td>
+                      <td className="p-3">
+                        {s.method === "Pending"
+                          ? "Unsettled table bill"
+                          : s.method !== "Room Charge"
+                            ? "Paid"
+                            : s.settled_at && (s.settled_amount ?? 0) >= s.total
+                              ? `Cleared ${s.settled_at.slice(0, 10)}`
+                              : (s.settled_amount ?? 0) > 0
+                                ? `Part paid · ${money(s.settled_amount ?? 0)}`
+                                : "Outstanding"}
+                      </td>
+                      <td className="p-3">
+                        <div className="flex flex-wrap justify-end gap-2">
+                          <Button size="sm" variant="outline" onClick={() => downloadReceipt(s)}>
+                            <Download className="h-4 w-4" /> Receipt PDF
+                          </Button>
+                          <Button size="sm" variant="outline" onClick={() => printReceipt(s)}>
+                            <Printer className="h-4 w-4" /> Print
+                          </Button>
+                          {can(role, "sale_edit") && (
+                            <>
+                              <button className="text-primary" onClick={() => setEditing(s)}>
+                                Edit
+                              </button>
+                              <button
+                                className="text-destructive"
+                                onClick={() => {
+                                  if (window.confirm("Delete this sale?")) {
+                                    try {
+                                      deleteSale(s.id);
+                                    } catch (e) {
+                                      toast.error((e as Error).message);
+                                    }
+                                  }
+                                }}
+                              >
+                                Delete
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </AccordionContent>
+        </AccordionItem>
+        <AccordionItem value="stock-tracking" className="rounded-2xl border bg-card px-5 shadow-sm">
+          <AccordionTrigger className="text-left">
+            <span>
+              <span className="block font-bold">Restaurant stock tracking</span>
+              <span className="mt-1 block text-xs text-muted-foreground">
+                Food and beverage inventory by month
+              </span>
+            </span>
+          </AccordionTrigger>
+          <AccordionContent>
+            <RestaurantStockTrackingTable
+              menu={menu}
+              sales={sales}
+              movements={stockMovements}
+              onEditStock={can(role, "menu_manage") ? () => setMenuOpen(true) : undefined}
+            />
+          </AccordionContent>
+        </AccordionItem>
+      </Accordion>
       <EditSale sale={editing} onClose={() => setEditing(null)} />
       <MenuDialog open={menuOpen} onOpenChange={setMenuOpen} menu={menu} />
     </AppShell>

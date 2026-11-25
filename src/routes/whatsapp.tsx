@@ -439,6 +439,11 @@ function WhatsAppPage() {
             <span>{connection.display_phone}</span>
             {connection.verified_name && <span>· {connection.verified_name}</span>}
             <span>· Existing WhatsApp Business app remains connected</span>
+            {connection.safe_mode ? (
+              <span>· Meta safe-send mode active</span>
+            ) : (
+              <span className="font-medium text-destructive">· Safe-send mode blocked</span>
+            )}
             {isAdmin && (
               <Button
                 variant="ghost"
@@ -599,6 +604,11 @@ function WhatsAppPage() {
                     )}
                     {preference?.status === "opted_in" && (
                       <span className="ml-2 text-emerald-700">· Guest opt-in recorded</span>
+                    )}
+                    {preference?.status === "pending" && (
+                      <span className="ml-2 text-amber-700">
+                        · Consent request sent; awaiting guest choice
+                      </span>
                     )}
                   </p>
                   <div className="mt-3 flex flex-wrap items-end gap-2">

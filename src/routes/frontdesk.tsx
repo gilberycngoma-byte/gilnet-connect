@@ -1463,7 +1463,7 @@ function TeamCheckInDialog({
     }
   };
 
-  const submit = () => {
+  const submit = async () => {
     try {
       if (!teamName.trim() || !phone.trim())
         throw new Error("Enter the team name and phone number.");
@@ -1499,9 +1499,18 @@ function TeamCheckInDialog({
       const payment = read<PaymentRecord[]>(keys.payments(propertyCode), []).find(
         (entry) => entry.group_id === firstReservation?.group_id,
       );
+      let invoiceError: unknown;
       if (payment && firstReservation) {
-        const invoice = generateGuestPaymentInvoicePdf(propertyName, firstReservation, payment);
-        invoice.doc.save(invoice.filename);
+        try {
+          const invoice = await generateGuestPaymentInvoicePdf(
+            propertyName,
+            firstReservation,
+            payment,
+          );
+          invoice.doc.save(invoice.filename);
+        } catch (error) {
+          invoiceError = error;
+        }
       }
       const savedRoster: SavedTeamRoster = {
         group_name: teamName.trim(),
@@ -1520,6 +1529,13 @@ function TeamCheckInDialog({
         ),
       ]);
       toast.success(`${teamName.trim()} checked in to ${selectedRooms.length} rooms.`);
+      if (invoiceError) {
+        toast.error(
+          invoiceError instanceof Error
+            ? `Team checked in, but invoice could not be generated: ${invoiceError.message}`
+            : "Team checked in, but invoice could not be generated.",
+        );
+      }
       onClose();
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Could not check in the team.");
@@ -1935,10 +1951,22 @@ function PaymentDialog({
                       type="button"
                       size="sm"
                       variant="outline"
-                      onClick={() => {
+                      onClick={async () => {
                         if (!res) return;
-                        const invoice = generateGuestPaymentInvoicePdf(propertyName, res, payment);
-                        invoice.doc.save(invoice.filename);
+                        try {
+                          const invoice = await generateGuestPaymentInvoicePdf(
+                            propertyName,
+                            res,
+                            payment,
+                          );
+                          invoice.doc.save(invoice.filename);
+                        } catch (error) {
+                          toast.error(
+                            error instanceof Error
+                              ? error.message
+                              : "Could not generate the invoice.",
+                          );
+                        }
                       }}
                     >
                       <Download className="h-4 w-4" /> Invoice
@@ -2000,10 +2028,11 @@ function PaymentDialog({
             !receipt.trim() ||
             (remaining > 0 && (!dueDate || !reason.trim()))
           }
-          onClick={() => {
+          onClick={async () => {
+            if (!res) return;
+            let payment: PaymentRecord;
             try {
-              if (!res) return;
-              const payment =
+              payment =
                 stayGroup.length > 1
                   ? recordGroupPayment(stayGroup, Number(amount), method, receipt.trim(), {
                       totals: stayGroup.map((reservation) => ({
@@ -2018,16 +2047,25 @@ function PaymentDialog({
                       payment_due_date: dueDate,
                       payment_reason: reason,
                     });
-              const invoice = generateGuestPaymentInvoicePdf(propertyName, res, payment);
-              invoice.doc.save(invoice.filename);
-              toast.success(`Payment recorded · Invoice ${invoice.invoiceNumber}`);
-              onClose();
-              setAmount("");
-              setReceipt("");
-              setDueDate("");
-              setReason("");
             } catch (error) {
               toast.error(error instanceof Error ? error.message : "Could not record payment.");
+              return;
+            }
+            onClose();
+            setAmount("");
+            setReceipt("");
+            setDueDate("");
+            setReason("");
+            try {
+              const invoice = await generateGuestPaymentInvoicePdf(propertyName, res, payment);
+              invoice.doc.save(invoice.filename);
+              toast.success(`Payment recorded · Invoice ${invoice.invoiceNumber}`);
+            } catch (error) {
+              toast.error(
+                error instanceof Error
+                  ? `Payment recorded, but invoice could not be generated: ${error.message}`
+                  : "Payment recorded, but invoice could not be generated.",
+              );
             }
           }}
         >

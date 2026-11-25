@@ -1,4 +1,9 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
+import {
+  classifyConsentReply,
+  CONSENT_PROMPT,
+  CONSENT_PROMPT_SOURCE,
+} from "../_shared/whatsapp-consent.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -244,11 +249,131 @@ async function saveMessage(
 
   if (direction === "inbound") {
     const body = readableMessage(item, type).trim();
-    if (/^(stop|unsubscribe|cancel|end|quit)$/i.test(body)) {
-      await updatePreference(client, propertyCode, phone, "opted_out", "Guest message", null);
-    } else if (/^(start|subscribe)$/i.test(body)) {
-      await updatePreference(client, propertyCode, phone, "opted_in", "Guest message", null);
+    await recordInboundConsent(client, propertyCode, phone, body);
+  }
+}
+
+async function recordInboundConsent(
+  client: ReturnType<typeof serviceClient>,
+  propertyCode: string,
+  phone: string,
+  body: string,
+) {
+  const { data: preference, error: preferenceError } = await client
+    .from("whatsapp_guest_preferences")
+    .select("status")
+    .eq("property_code", propertyCode)
+    .eq("guest_phone", phone)
+    .maybeSingle();
+  if (preferenceError) {
+    console.error("WhatsApp guest preference lookup failed.", preferenceError);
+    throw new Error("The guest WhatsApp preference could not be checked.");
+  }
+
+  const status = classifyConsentReply(body, preference?.status === "pending");
+  if (status) {
+    await updatePreference(
+      client,
+      propertyCode,
+      phone,
+      status,
+      status === "opted_in" ? "Guest affirmative WhatsApp reply" : "Guest WhatsApp reply",
+      null,
+    );
+    return;
+  }
+  if (preference) return;
+
+  const { data: claim, error: claimError } = await client
+    .from("whatsapp_guest_preferences")
+    .upsert(
+      {
+        property_code: propertyCode,
+        guest_phone: phone,
+        status: "pending",
+        consent_source: CONSENT_PROMPT_SOURCE,
+        updated_by: null,
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: "property_code,guest_phone", ignoreDuplicates: true },
+    )
+    .select("guest_phone")
+    .maybeSingle();
+  if (claimError) {
+    console.error("WhatsApp consent prompt could not be claimed.", claimError);
+    throw new Error("The guest WhatsApp consent prompt could not be prepared.");
+  }
+  if (!claim) return;
+
+  let acceptedByMeta = false;
+  try {
+    const { data: connection, error: connectionError } = await client
+      .from("whatsapp_business_connections")
+      .select("phone_number_id,access_token_encrypted,safe_mode")
+      .eq("property_code", propertyCode)
+      .eq("enabled", true)
+      .maybeSingle();
+    if (connectionError) {
+      console.error("WhatsApp consent prompt connection lookup failed.", connectionError);
+      throw new Error("The WhatsApp connection could not be loaded for the consent prompt.");
     }
+    if (!connection) throw new Error("The WhatsApp connection is no longer enabled.");
+    if (connection.safe_mode !== true) {
+      throw new Error("Meta-safe sending is disabled for this WhatsApp number.");
+    }
+
+    const accessToken = await decryptToken(connection.access_token_encrypted);
+    const response = await graphRequest(`${connection.phone_number_id}/messages`, accessToken, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        messaging_product: "whatsapp",
+        recipient_type: "individual",
+        to: phone,
+        type: "text",
+        text: { preview_url: false, body: CONSENT_PROMPT },
+      }),
+    });
+    const responseData: unknown = await response.json().catch(() => undefined);
+    if (!response.ok) {
+      console.warn("WhatsApp consent prompt send failed.", response.status);
+      throw new Error("Meta could not send the WhatsApp consent prompt.");
+    }
+    acceptedByMeta = true;
+    const providerMessage =
+      isRecord(responseData) && Array.isArray(responseData["messages"])
+        ? responseData["messages"][0]
+        : undefined;
+    if (!isRecord(providerMessage) || typeof providerMessage["id"] !== "string") {
+      throw new Error("Meta accepted the consent prompt without returning a message ID.");
+    }
+
+    await saveMessage(
+      client,
+      propertyCode,
+      {
+        id: providerMessage["id"],
+        to: phone,
+        type: "text",
+        text: { body: CONSENT_PROMPT },
+      },
+      "outbound",
+      new Map(),
+    );
+  } catch (error) {
+    if (!acceptedByMeta) {
+      const { error: cleanupError } = await client
+        .from("whatsapp_guest_preferences")
+        .delete()
+        .eq("property_code", propertyCode)
+        .eq("guest_phone", phone)
+        .eq("status", "pending")
+        .eq("consent_source", CONSENT_PROMPT_SOURCE);
+      if (cleanupError) {
+        console.error("Failed WhatsApp consent prompt claim could not be cleared.", cleanupError);
+      }
+    }
+    throw error;
   }
 }
 
@@ -417,7 +542,7 @@ Deno.serve(async (request) => {
       const { data, error } = await client
         .from("whatsapp_business_connections")
         .select(
-          "phone_number_id,messaging_account_id,display_phone,verified_name,enabled,updated_at",
+          "phone_number_id,messaging_account_id,display_phone,verified_name,enabled,safe_mode,updated_at",
         )
         .eq("property_code", propertyCode)
         .maybeSingle();
@@ -580,6 +705,7 @@ Deno.serve(async (request) => {
             typeof phoneData["verified_name"] === "string" ? phoneData["verified_name"] : null,
           access_token_encrypted: encryptedToken,
           enabled: true,
+          safe_mode: true,
           updated_by: user.id,
           updated_at: new Date().toISOString(),
         },
@@ -603,6 +729,7 @@ Deno.serve(async (request) => {
           verified_name:
             typeof phoneData["verified_name"] === "string" ? phoneData["verified_name"] : null,
           enabled: true,
+          safe_mode: true,
         },
       });
     } catch (error) {
@@ -740,7 +867,7 @@ Deno.serve(async (request) => {
     }
     const { data: connection, error: connectionError } = await client
       .from("whatsapp_business_connections")
-      .select("phone_number_id,access_token_encrypted,enabled")
+      .select("phone_number_id,access_token_encrypted,enabled,safe_mode")
       .eq("property_code", propertyCode)
       .maybeSingle();
     if (connectionError) {
@@ -749,6 +876,12 @@ Deno.serve(async (request) => {
     }
     if (!connection?.enabled)
       return jsonResponse({ error: "WhatsApp is not connected for this property." }, 409);
+    if (connection.safe_mode !== true) {
+      return jsonResponse(
+        { error: "Meta-safe sending is disabled for this WhatsApp number." },
+        409,
+      );
+    }
 
     const { data: preference, error: preferenceError } = await client
       .from("whatsapp_guest_preferences")

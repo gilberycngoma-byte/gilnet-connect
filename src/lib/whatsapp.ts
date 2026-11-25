@@ -6,6 +6,7 @@ export type WhatsAppConnection = {
   display_phone: string;
   verified_name: string | null;
   enabled: boolean;
+  safe_mode: boolean;
   updated_at?: string;
 };
 
@@ -22,7 +23,7 @@ export type WhatsAppMessage = {
 
 export type WhatsAppPreference = {
   guest_phone: string;
-  status: "opted_in" | "opted_out";
+  status: "pending" | "opted_in" | "opted_out";
   consent_source: string | null;
   updated_at: string;
 };

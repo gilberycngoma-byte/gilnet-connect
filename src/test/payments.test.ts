@@ -1,6 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { jsPDF } from "jspdf";
 import { daysRemaining, paidNights, paymentPlanFor, reservationPaymentPlan } from "@/lib/payments";
-import { generateGuestPaymentInvoicePdf } from "@/lib/guestPaymentInvoice";
+import { createInvoiceBarcodeSvg, generateGuestPaymentInvoicePdf } from "@/lib/guestPaymentInvoice";
 import type { Reservation } from "@/lib/types";
 
 describe("guest payment plans", () => {
@@ -67,7 +68,12 @@ describe("guest payment plans", () => {
     expect(reservationPaymentPlan({ ...reservation, payment_plan: "Pay Later" })).toBe("Pay Later");
   });
 
-  it("generates a downloadable invoice for a guest payment", () => {
+  it("generates a downloadable invoice with a Code 128 barcode for its invoice number", async () => {
+    const barcodeRenderer = vi.spyOn(jsPDF.API, "addSvgAsImage").mockImplementation(function (
+      this: jsPDF,
+    ) {
+      return this;
+    });
     const reservation: Reservation = {
       id: "stay-invoice",
       property_code: "TEST",
@@ -89,7 +95,7 @@ describe("guest payment plans", () => {
       noShowAt: null,
       created_at: "2026-10-01T10:00:00.000Z",
     };
-    const invoice = generateGuestPaymentInvoicePdf("Test Lodge", reservation, {
+    const invoice = await generateGuestPaymentInvoicePdf("Test Lodge", reservation, {
       id: "payment-1",
       property_code: "TEST",
       guest_id: reservation.id,
@@ -109,5 +115,17 @@ describe("guest payment plans", () => {
     expect(invoice.invoiceNumber).toBe("TEST-0001");
     expect(invoice.filename).toBe("TEST-0001_Guest_Payment_Invoice.pdf");
     expect(invoice.doc.getNumberOfPages()).toBeGreaterThan(0);
+    const barcode = createInvoiceBarcodeSvg("TEST-0001");
+    expect(barcode).toMatch(/^<svg\b/);
+    expect(barcode).toContain("<path");
+    expect(barcodeRenderer).toHaveBeenCalledWith(
+      expect.stringContaining("<svg"),
+      expect.any(Number),
+      expect.any(Number),
+      80,
+      23,
+    );
+    expect(barcodeRenderer.mock.calls[0]?.[0]).toContain("<path");
+    barcodeRenderer.mockRestore();
   });
 });

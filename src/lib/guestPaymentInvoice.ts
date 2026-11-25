@@ -1,9 +1,26 @@
+import { code128, drawingSVG } from "bwip-js";
 import { jsPDF } from "jspdf";
 import autoTable from "jspdf-autotable";
 import { money } from "./payments";
 import type { PaymentRecord, Reservation } from "./types";
 
-export function generateGuestPaymentInvoicePdf(
+export function createInvoiceBarcodeSvg(invoiceNo: string): string {
+  return code128(
+    {
+      bcid: "code128",
+      text: invoiceNo,
+      height: 12,
+      includetext: true,
+      textxalign: "center",
+      textsize: 8,
+      paddingwidth: 8,
+      paddingheight: 2,
+    },
+    drawingSVG(),
+  );
+}
+
+export async function generateGuestPaymentInvoicePdf(
   propertyName: string,
   reservation: Reservation,
   payment: PaymentRecord,
@@ -62,6 +79,9 @@ export function generateGuestPaymentInvoicePdf(
   doc.text(`Payment method: ${payment.method}`, 12, paymentY + 9);
   doc.text(`Balance before payment: ${money(payment.balance_before ?? 0)}`, 12, paymentY + 15);
   doc.text("Thank you for your payment.", pageWidth / 2, paymentY + 25, { align: "center" });
+
+  const barcode = createInvoiceBarcodeSvg(invoiceNo);
+  await doc.addSvgAsImage(barcode, (pageWidth - 80) / 2, paymentY + 31, 80, 23);
 
   return {
     doc,

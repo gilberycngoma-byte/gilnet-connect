@@ -28,29 +28,9 @@ import { useSession } from "@/lib/auth";
 import { keys, uid, useStored, write } from "@/lib/db";
 import { usePropertyActivity } from "@/lib/activity";
 import { money } from "@/lib/payments";
+import { departmentPayments, propertyLocalDate, propertySaleDate } from "@/lib/stockCheck";
 import type { PaymentRecord, Property, Reservation, Room } from "@/lib/types";
-import { saleDate, saleRevenue, type Sale } from "@/lib/restaurant";
-
-type PaymentLedgerEntry = {
-  id: string;
-  date: string;
-  source: string;
-  purpose: string;
-  method: string;
-  amount: number;
-  receipt: string;
-};
-
-function propertyDate(date: Date) {
-  const parts = new Intl.DateTimeFormat("en", {
-    timeZone: "Africa/Lusaka",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).formatToParts(date);
-  const part = (type: string) => parts.find((item) => item.type === type)?.value ?? "";
-  return `${part("year")}-${part("month")}-${part("day")}`;
-}
+import { saleRevenue, type Sale } from "@/lib/restaurant";
 
 export function PropertyAdminDashboard() {
   const session = useSession();
@@ -62,61 +42,32 @@ export function PropertyAdminDashboard() {
   const payments = useStored<PaymentRecord[]>(keys.payments(code), []);
   const { activities, connection, error: activityError } = usePropertyActivity(code);
 
-  const today = propertyDate(new Date());
+  const today = propertyLocalDate(new Date());
+  const month = today.slice(0, 7);
   const inHouse = reservations.filter((item) => item.status === "Confirmed Check-In");
   const occupied = rooms.filter((room) => room.status === "Occupied").length;
   const vacant = rooms.filter((room) => room.status === "Available").length;
   const salesToday = sales.filter(
     (sale) =>
-      saleDate(sale) === today &&
+      propertySaleDate(sale) === today &&
       sale.method !== "Room Charge" &&
       sale.method !== "Complimentary" &&
       sale.method !== "Pending",
   );
   const roomPaymentsToday = payments
-    .filter((payment) => payment.date.slice(0, 10) === today)
+    .filter((payment) => propertyLocalDate(new Date(payment.date)) === today)
     .reduce((total, payment) => total + payment.amount, 0);
-  const paymentLedger: PaymentLedgerEntry[] = [
-    ...payments.map((payment) => ({
-      id: `payment-${payment.id}`,
-      date: payment.date,
-      source: `Front Desk · ${payment.received_by || "Staff"}`,
-      purpose: payment.group_name
-        ? `${payment.group_name} · Rooms ${(payment.room_numbers ?? []).join(", ")}`
-        : `${payment.guest_name || "Guest"}${payment.room_number ? ` · Room ${payment.room_number}` : ""}`,
-      method: payment.method,
-      amount: payment.amount,
-      receipt: payment.invoice_no || payment.reference || "—",
-    })),
-    ...sales
-      .filter(
-        (sale) =>
-          sale.method !== "Room Charge" &&
-          sale.method !== "Complimentary" &&
-          sale.method !== "Pending",
-      )
-      .map((sale) => ({
-        id: `sale-${sale.id}`,
-        date: sale.created_at,
-        source: `${sale.service ?? "Restaurant"} · ${sale.staff || "Staff"}`,
-        purpose:
-          sale.items.map((item) => `${item.quantity}× ${item.name}`).join(", ") ||
-          sale.service ||
-          "Sale",
-        method: sale.method,
-        amount: saleRevenue(sale),
-        receipt: sale.receipt_no || "—",
-      })),
-  ].sort((left, right) => right.date.localeCompare(left.date));
-  const departments = ["rooms", "restaurant", "bar", "laundry", "other"];
+  const paymentLedger = departmentPayments(payments, sales);
+  const monthPayments = paymentLedger.filter((payment) => {
+    const date = new Date(payment.date);
+    return !Number.isNaN(date.getTime()) && propertyLocalDate(date).startsWith(month);
+  });
+  const departments = ["Accommodation", "Restaurant", "Bar", "Laundry", "Other"];
   const departmentSales = departments.map((department) => ({
     department,
-    sales:
-      department === "rooms"
-        ? roomPaymentsToday
-        : salesToday
-            .filter((sale) => (sale.service ?? "Restaurant").toLowerCase().startsWith(department))
-            .reduce((total, sale) => total + saleRevenue(sale), 0),
+    sales: monthPayments
+      .filter((payment) => payment.department === department)
+      .reduce((total, payment) => total + payment.amount, 0),
   }));
 
   if (session?.role !== "property_admin" && session?.role !== "Admin") {
@@ -242,6 +193,9 @@ export function PropertyAdminDashboard() {
                   Operations
                 </p>
                 <h2 className="mt-1 text-xl font-bold">Revenue by department</h2>
+                <p className="mt-1 text-xs text-muted-foreground">
+                  Month to date · saved accommodation payments and paid department sales
+                </p>
               </div>
               <TrendingUp className="h-5 w-5 text-emerald-500" />
             </div>
@@ -271,7 +225,7 @@ export function PropertyAdminDashboard() {
                 </p>
                 <h2 className="mt-1 text-xl font-bold">All payments</h2>
                 <p className="mt-1 text-xs text-muted-foreground">
-                  Room payments and settled Restaurant, Bar, and Laundry sales.
+                  Accommodation payments and settled Restaurant, Bar, and Laundry sales.
                 </p>
               </div>
               <span className="text-sm font-semibold text-muted-foreground">
@@ -279,10 +233,18 @@ export function PropertyAdminDashboard() {
               </span>
             </div>
             <div className="max-h-[32rem] overflow-auto">
-              <table className="w-full min-w-[880px] text-left text-sm">
+              <table className="w-full min-w-[960px] text-left text-sm">
                 <thead className="sticky top-0 border-b bg-brand-soft text-xs uppercase tracking-wider text-muted-foreground">
                   <tr>
-                    {["Date", "From", "For", "Method", "Amount", "Receipt No."].map((heading) => (
+                    {[
+                      "Date",
+                      "Department",
+                      "Entered by",
+                      "For",
+                      "Method",
+                      "Amount",
+                      "Receipt No.",
+                    ].map((heading) => (
                       <th key={heading} className="whitespace-nowrap px-3 py-2 font-semibold">
                         {heading}
                       </th>
@@ -297,7 +259,8 @@ export function PropertyAdminDashboard() {
                           timeZone: "Africa/Lusaka",
                         })}
                       </td>
-                      <td className="px-3 py-2">{payment.source}</td>
+                      <td className="px-3 py-2">{payment.department}</td>
+                      <td className="px-3 py-2">{payment.staff}</td>
                       <td className="max-w-sm px-3 py-2">{payment.purpose}</td>
                       <td className="whitespace-nowrap px-3 py-2">{payment.method}</td>
                       <td className="whitespace-nowrap px-3 py-2 font-semibold">
@@ -308,7 +271,7 @@ export function PropertyAdminDashboard() {
                   ))}
                   {paymentLedger.length === 0 && (
                     <tr>
-                      <td colSpan={6} className="px-3 py-8 text-center text-muted-foreground">
+                      <td colSpan={7} className="px-3 py-8 text-center text-muted-foreground">
                         No payments have been recorded yet.
                       </td>
                     </tr>
