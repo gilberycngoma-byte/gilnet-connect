@@ -58,6 +58,12 @@ export function PropertyAdminDashboard() {
     .filter((payment) => propertyLocalDate(new Date(payment.date)) === today)
     .reduce((total, payment) => total + payment.amount, 0);
   const paymentLedger = departmentPayments(payments, sales);
+  const accommodationLedger = paymentLedger.filter(
+    (payment) => payment.department === "Accommodation",
+  );
+  const departmentSalesLedger = paymentLedger.filter(
+    (payment) => payment.department !== "Accommodation",
+  );
   const monthPayments = paymentLedger.filter((payment) => {
     const date = new Date(payment.date);
     return !Number.isNaN(date.getTime()) && propertyLocalDate(date).startsWith(month);
@@ -217,69 +223,85 @@ export function PropertyAdminDashboard() {
               })}
             </div>
           </section>
-          <section className="overflow-hidden rounded-2xl border border-brand-border bg-card shadow-sm">
-            <div className="flex flex-wrap items-end justify-between gap-2 border-b p-5">
-              <div>
-                <p className="text-xs font-bold uppercase tracking-wider text-primary">
-                  Payment records
-                </p>
-                <h2 className="mt-1 text-xl font-bold">All payments</h2>
-                <p className="mt-1 text-xs text-muted-foreground">
-                  Accommodation payments and settled Restaurant, Bar, and Laundry sales.
-                </p>
+          {[
+            {
+              title: "Accommodation payments",
+              description: "Guest room payments and receipts.",
+              records: accommodationLedger,
+              emptyMessage: "No accommodation payments have been recorded yet.",
+            },
+            {
+              title: "Restaurant, Bar & Other Department Payments",
+              description: "Restaurant and bar sales, plus Laundry and other department payments.",
+              records: departmentSalesLedger,
+              emptyMessage: "No department sales have been recorded yet.",
+            },
+          ].map((group) => (
+            <section
+              key={group.title}
+              className="overflow-hidden rounded-2xl border border-brand-border bg-card shadow-sm"
+            >
+              <div className="flex flex-wrap items-end justify-between gap-2 border-b p-5">
+                <div>
+                  <p className="text-xs font-bold uppercase tracking-wider text-primary">
+                    Payment records
+                  </p>
+                  <h2 className="mt-1 text-xl font-bold">{group.title}</h2>
+                  <p className="mt-1 text-xs text-muted-foreground">{group.description}</p>
+                </div>
+                <span className="text-sm font-semibold text-muted-foreground">
+                  {group.records.length} records
+                </span>
               </div>
-              <span className="text-sm font-semibold text-muted-foreground">
-                {paymentLedger.length} records
-              </span>
-            </div>
-            <div className="max-h-[32rem] overflow-auto">
-              <table className="w-full min-w-[960px] text-left text-sm">
-                <thead className="sticky top-0 border-b bg-brand-soft text-xs uppercase tracking-wider text-muted-foreground">
-                  <tr>
-                    {[
-                      "Date",
-                      "Department",
-                      "Entered by",
-                      "For",
-                      "Method",
-                      "Amount",
-                      "Receipt No.",
-                    ].map((heading) => (
-                      <th key={heading} className="whitespace-nowrap px-3 py-2 font-semibold">
-                        {heading}
-                      </th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  {paymentLedger.map((payment) => (
-                    <tr key={payment.id} className="border-b last:border-0">
-                      <td className="whitespace-nowrap px-3 py-2">
-                        {new Date(payment.date).toLocaleString(undefined, {
-                          timeZone: "Africa/Lusaka",
-                        })}
-                      </td>
-                      <td className="px-3 py-2">{payment.department}</td>
-                      <td className="px-3 py-2">{payment.staff}</td>
-                      <td className="max-w-sm px-3 py-2">{payment.purpose}</td>
-                      <td className="whitespace-nowrap px-3 py-2">{payment.method}</td>
-                      <td className="whitespace-nowrap px-3 py-2 font-semibold">
-                        {money(payment.amount)}
-                      </td>
-                      <td className="whitespace-nowrap px-3 py-2 font-mono">{payment.receipt}</td>
-                    </tr>
-                  ))}
-                  {paymentLedger.length === 0 && (
+              <div className="max-h-[32rem] overflow-auto">
+                <table className="w-full min-w-[960px] text-left text-sm">
+                  <thead className="sticky top-0 border-b bg-brand-soft text-xs uppercase tracking-wider text-muted-foreground">
                     <tr>
-                      <td colSpan={7} className="px-3 py-8 text-center text-muted-foreground">
-                        No payments have been recorded yet.
-                      </td>
+                      {[
+                        "Date",
+                        "Department",
+                        "Entered by",
+                        "For",
+                        "Method",
+                        "Amount",
+                        "Receipt No.",
+                      ].map((heading) => (
+                        <th key={heading} className="whitespace-nowrap px-3 py-2 font-semibold">
+                          {heading}
+                        </th>
+                      ))}
                     </tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </section>
+                  </thead>
+                  <tbody>
+                    {group.records.map((payment) => (
+                      <tr key={payment.id} className="border-b last:border-0">
+                        <td className="whitespace-nowrap px-3 py-2">
+                          {new Date(payment.date).toLocaleString(undefined, {
+                            timeZone: "Africa/Lusaka",
+                          })}
+                        </td>
+                        <td className="px-3 py-2">{payment.department}</td>
+                        <td className="px-3 py-2">{payment.staff}</td>
+                        <td className="max-w-sm px-3 py-2">{payment.purpose}</td>
+                        <td className="whitespace-nowrap px-3 py-2">{payment.method}</td>
+                        <td className="whitespace-nowrap px-3 py-2 font-semibold">
+                          {money(payment.amount)}
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-2 font-mono">{payment.receipt}</td>
+                      </tr>
+                    ))}
+                    {group.records.length === 0 && (
+                      <tr>
+                        <td colSpan={7} className="px-3 py-8 text-center text-muted-foreground">
+                          {group.emptyMessage}
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          ))}
           <section className="rounded-2xl border border-brand-border bg-card p-5 shadow-sm">
             <div className="mb-4 flex items-center justify-between">
               <div>
@@ -292,6 +314,7 @@ export function PropertyAdminDashboard() {
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
               {[
                 ["Bookings", CalendarDays, "/reservations"],
+                ["Other Bookings", CalendarDays, "/reservations#other-bookings"],
                 ["Rooms", BedDouble, "/dashboard"],
                 ["Staff", Users, "/staff"],
                 ["Payments", CreditCard, "/payment"],

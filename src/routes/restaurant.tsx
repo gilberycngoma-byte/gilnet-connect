@@ -16,7 +16,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { can, useSession } from "@/lib/auth";
+import { can, canManageStock, useSession } from "@/lib/auth";
 import { keys, uid, useStored, write } from "@/lib/db";
 import { PAYMENT_METHODS, money, roomLabel, sortRooms } from "@/lib/payments";
 import {
@@ -73,6 +73,7 @@ function Restaurant() {
   const session = useSession();
   const code = session?.property_code ?? "";
   const role = session?.role;
+  const stockManagementAccess = canManageStock(session);
   const property = useStored<Property | null>(keys.property(code), null);
   const menu = useStored<MenuItem[]>(keys.menu(code), []);
   const sales = useStored<Sale[]>(keys.sales(code), []);
@@ -529,7 +530,7 @@ function Restaurant() {
           </AccordionTrigger>
           <AccordionContent>
             <div className="mb-4 flex justify-end">
-              {can(role, "menu_manage") && (
+              {stockManagementAccess && (
                 <Button size="sm" variant="outline" onClick={() => setMenuOpen(true)}>
                   Manage menu items
                 </Button>
@@ -626,24 +627,29 @@ function Restaurant() {
             </div>
           </AccordionContent>
         </AccordionItem>
-        <AccordionItem value="stock-tracking" className="rounded-2xl border bg-card px-5 shadow-sm">
-          <AccordionTrigger className="text-left">
-            <span>
-              <span className="block font-bold">Restaurant stock tracking</span>
-              <span className="mt-1 block text-xs text-muted-foreground">
-                Food and beverage inventory by month
+        {stockManagementAccess && (
+          <AccordionItem
+            value="stock-tracking"
+            className="rounded-2xl border bg-card px-5 shadow-sm"
+          >
+            <AccordionTrigger className="text-left">
+              <span>
+                <span className="block font-bold">Restaurant stock tracking</span>
+                <span className="mt-1 block text-xs text-muted-foreground">
+                  Food and beverage inventory by month
+                </span>
               </span>
-            </span>
-          </AccordionTrigger>
-          <AccordionContent>
-            <RestaurantStockTrackingTable
-              menu={menu}
-              sales={sales}
-              movements={stockMovements}
-              onEditStock={can(role, "menu_manage") ? () => setMenuOpen(true) : undefined}
-            />
-          </AccordionContent>
-        </AccordionItem>
+            </AccordionTrigger>
+            <AccordionContent>
+              <RestaurantStockTrackingTable
+                menu={menu}
+                sales={sales}
+                movements={stockMovements}
+                onEditStock={() => setMenuOpen(true)}
+              />
+            </AccordionContent>
+          </AccordionItem>
+        )}
       </Accordion>
       <EditSale sale={editing} onClose={() => setEditing(null)} />
       <MenuDialog open={menuOpen} onOpenChange={setMenuOpen} menu={menu} />

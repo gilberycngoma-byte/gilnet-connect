@@ -1,6 +1,16 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
-import { ArrowLeft, Camera, Mic, Paperclip, Pin, Search, Send, Trash2 } from "lucide-react";
+import {
+  ArrowLeft,
+  Camera,
+  CheckCheck,
+  Mic,
+  Paperclip,
+  Pin,
+  Search,
+  Send,
+  Trash2,
+} from "lucide-react";
 import { AppShell } from "@/components/gpm/AppShell";
 import { timeAgo } from "@/lib/time";
 import { readFile } from "@/lib/notice-utils";
@@ -9,14 +19,15 @@ import { Input } from "@/components/ui/input";
 import { markDeptRead, postMessage, postPrivateMessage } from "@/lib/actions";
 import { useSession } from "@/lib/auth";
 import { keys, useStored, write, read } from "@/lib/db";
-import { DEPARTMENTS, type Department, type Message } from "@/lib/types";
+import { deptForRole, DEPARTMENTS, type Department, type Message } from "@/lib/types";
 import { fmtDur, useVoiceRecorder } from "@/lib/useVoiceRecorder";
 import { APP_NAME } from "@/lib/version";
 import { cn } from "@/lib/utils";
 import { listStaffRecipients } from "@/lib/staff.functions";
-import { isPrivateMessageForStaff } from "@/lib/privateMessages";
+import { isPrivateMessageForStaff, markIncomingPrivateMessagesRead } from "@/lib/privateMessages";
 import { resolveMessageDestination, type MessageRecipient } from "@/lib/message-routing";
 import { toast } from "sonner";
+import { countUnreadMessagesForStaff } from "@/lib/message-unread";
 
 export const Route = createFileRoute("/messages")({
   head: () => ({
@@ -46,6 +57,10 @@ function MessagesPage() {
   const [recipients, setRecipients] = useState<StaffRecipient[]>([]);
   const [q, setQ] = useState("");
   const staffId = session?.staff_id ?? "";
+  const department = deptForRole(session?.role);
+  const departmentMessages = useStored<Message[]>(keys.messages(code, department), []);
+  const broadcastMessages = useStored<Message[]>(keys.messages(code, "All Staff"), []);
+  const unreadTotal = countUnreadMessagesForStaff(departmentMessages, broadcastMessages, staffId);
   useEffect(() => {
     if (!staffId) return;
     let active = true;
@@ -61,6 +76,17 @@ function MessagesPage() {
       active = false;
     };
   }, [staffId]);
+  const markAllRead = () => {
+    markDeptRead(department);
+    markDeptRead("All Staff");
+    recipients.forEach((person) => {
+      const key = keys.directMessages(code, staffId, person.id);
+      const current = read<Message[]>(key, []);
+      const updated = markIncomingPrivateMessagesRead(current, staffId);
+      if (updated.some((message, index) => message !== current[index])) write(key, updated);
+    });
+    toast.success("All unread messages marked as read.");
+  };
   return (
     <AppShell title="Messages">
       <div className="flex h-[calc(100vh-11rem)] overflow-hidden rounded-2xl border border-brand-border bg-card md:h-[calc(100vh-12rem)]">
@@ -70,6 +96,18 @@ function MessagesPage() {
             dept || recipient ? "hidden" : "flex",
           )}
         >
+          <div className="mb-2 flex items-center justify-between gap-2">
+            <p className="text-sm font-semibold">Inbox</p>
+            <button
+              type="button"
+              onClick={markAllRead}
+              title="Mark all messages as read"
+              className="inline-flex items-center gap-1 rounded-full border px-2.5 py-1.5 text-xs font-medium text-muted-foreground hover:bg-muted"
+            >
+              <CheckCheck className="h-3.5 w-3.5" />
+              Mark all read{unreadTotal > 0 ? ` · ${unreadTotal}` : ""}
+            </button>
+          </div>
           <div className="relative mb-2">
             <Search className="absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
             <Input
@@ -286,15 +324,7 @@ function DepartmentChat({
             !message.is_read,
         )
       ) {
-        write(
-          k,
-          current.map((message) =>
-            isPrivateMessageForStaff(message, currentStaffId) &&
-            message.receiver_staff_id === currentStaffId
-              ? { ...message, is_read: true }
-              : message,
-          ),
-        );
+        write(k, markIncomingPrivateMessagesRead(current, currentStaffId));
       }
     } else if (dept) markDeptRead(dept);
   }, [dept, recipientId, list.length, currentStaffId, k]);

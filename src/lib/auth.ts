@@ -96,33 +96,55 @@ export type QuickSwitchUser = {
   id: string;
   name: string;
   role: Role;
+  email: string;
+  property_code: string;
+  mode: LoginMode;
 };
 export function getQuickSwitchUsers(propertyCode: string): QuickSwitchUser[] {
-  const users = read<QuickSwitchUser[]>(keys.quickUsers(propertyCode), []);
-  return Array.isArray(users) ? users : [];
+  const code = propertyCode.trim().toUpperCase();
+  const users = read<unknown>(keys.quickUsers(code), []);
+  if (!Array.isArray(users)) return [];
+  return users.filter(
+    (user): user is QuickSwitchUser =>
+      isRecord(user) &&
+      typeof user["id"] === "string" &&
+      typeof user["name"] === "string" &&
+      typeof user["email"] === "string" &&
+      typeof user["property_code"] === "string" &&
+      user["property_code"] === code &&
+      typeof user["role"] === "string" &&
+      ROLES.includes(user["role"] as Role) &&
+      (user["mode"] === "staff" || user["mode"] === "management"),
+  );
 }
 export function registerQuickSwitchUser(user: QuickSwitchUser) {
-  const propertyCode = getCurrentUser()?.property_code;
-  if (!propertyCode) return;
+  const propertyCode = user.property_code.trim().toUpperCase();
+  if (!propertyCode || !user.email.trim()) return;
   const users = getQuickSwitchUsers(propertyCode).filter((item) => item.id !== user.id);
-  write(keys.quickUsers(propertyCode), [{ ...user }, ...users], false);
+  write(keys.quickUsers(propertyCode), [{ ...user, property_code: propertyCode }, ...users], false);
   write(keys.activeQuickUser(propertyCode), user.id, false);
 }
-export function switchQuickUser(user: QuickSwitchUser) {
+export async function switchQuickUser(user: QuickSwitchUser) {
   const session = getCurrentUser();
   if (!session) throw new Error("Sign in first.");
+  const target = getQuickSwitchUsers(session.property_code).find(
+    (candidate) =>
+      candidate.id === user.id &&
+      candidate.email === user.email &&
+      candidate.property_code === user.property_code,
+  );
+  if (!target) throw new Error("That account is not saved on this device. Sign in to add it.");
+  await logout();
   write(
-    keys.session,
+    keys.remembered,
     {
-      ...session,
-      user_name: user.name,
-      role: user.role,
-      staff_id: user.id,
-      token: user.id,
+      property_code: target.property_code,
+      email: target.email,
+      remember: true,
+      mode: target.mode,
     },
     false,
   );
-  write(keys.activeQuickUser(session.property_code), user.id, false);
 }
 export async function loadIdentity(remember = true, expectedCode?: string) {
   const {
@@ -182,6 +204,14 @@ export async function loadIdentity(remember = true, expectedCode?: string) {
       typeof roleRow.temp_password_changed === "boolean" ? roleRow.temp_password_changed : true,
   };
   write(keys.session, s, false);
+  registerQuickSwitchUser({
+    id: user.id,
+    name: s.user_name,
+    role: s.role,
+    email: s.user_email,
+    property_code: s.property_code,
+    mode: isLoginModeAllowed(s.role, "management") ? "management" : "staff",
+  });
   return s;
 }
 function getSessionStorage(): Storage | null {
@@ -545,7 +575,8 @@ export type Action =
   | "users"
   | "profile_edit"
   | "password"
-  | "room_admin";
+  | "room_admin"
+  | "stock_check";
 
 const MANAGERS: Role[] = [
   "super_admin",
@@ -578,7 +609,8 @@ const RULES: Record<Action, Role[]> = {
   room_clean: [...DESK, "Housekeeping", "Maintenance"],
   out_of_order: [...DESK, "Maintenance"],
   restaurant: [...DESK, "Restaurant"],
-  menu_manage: [...MANAGERS, "Restaurant"],
+  menu_manage: ["property_admin", "Admin", "Restaurant"],
+  stock_check: ["property_admin", "Admin", "Restaurant", "Front Desk"],
   room_admin: ["Admin"],
 };
 
@@ -606,4 +638,23 @@ export function homeFor(
 /** Client-side visibility only; the database re-checks every change. */
 export function can(role: Role | undefined, action: Action): boolean {
   return !!role && RULES[action].includes(role);
+}
+
+export function canManageStock(
+  session: Pick<Session, "role" | "department"> | null | undefined,
+): boolean {
+  return (
+    can(session?.role, "menu_manage") ||
+    (session?.role === "staff" && session.department === "Restaurant")
+  );
+}
+
+export function canViewStockCheck(
+  session: Pick<Session, "role" | "department"> | null | undefined,
+): boolean {
+  return (
+    can(session?.role, "stock_check") ||
+    (session?.role === "staff" &&
+      (session.department === "Restaurant" || session.department === "Front Desk"))
+  );
 }

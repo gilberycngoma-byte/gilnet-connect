@@ -189,7 +189,32 @@ describe("monthly room sales reports", () => {
   it("centers the property title and configures the workbook for landscape printing", async () => {
     const rows = buildSalesRows(
       rooms,
-      [reservation({ amount_paid: 900, payment_status: "Unpaid" })],
+      [
+        reservation({
+          amount_paid: 900,
+          payment_status: "Unpaid",
+          confirmed_at: "2026-09-30T10:15:00.000Z",
+          confirmed_role: "Supervisor",
+          checked_out_at: "2026-10-03T17:10:00.000Z",
+          checked_out_by: "Manager One",
+          checked_out_role: "Manager",
+          payment_plan: "Partial",
+          payment_due_date: "2026-10-10",
+          payment_reason: "Balance due later",
+          stay_extensions: [
+            {
+              from_date: "2026-10-02",
+              from_time: "11:00",
+              to_date: "2026-10-03",
+              to_time: "16:30",
+              changed_at: "2026-10-02T09:00:00.000Z",
+              changed_by: "Manager One",
+              changed_role: "Manager",
+              reason: "Guest requested another night",
+            },
+          ],
+        }),
+      ],
       [sale("2026-10-02", "laundry-in")],
       "2026-10-01",
       "2026-10-31",
@@ -211,7 +236,18 @@ describe("monthly room sales reports", () => {
     expect(worksheet?.getCell("O4").value).toBe("AMOUNT PAID");
     expect(worksheet?.getCell("P4").value).toBe("BALANCE");
     expect(worksheet?.getCell("Q4").value).toBe("RECEIPT NO");
-    expect(worksheet?.autoFilter).toMatchObject({ from: "A4", to: "Q4" });
+    expect(worksheet?.getCell("R4").value).toBe("ROOM STATUS");
+    expect(worksheet?.getCell("R5").value).toBe("Checked-Out");
+    expect(worksheet?.getCell("S5").value).toBe("2026-09-30T10:15:00.000Z");
+    expect(worksheet?.getCell("T5").value).toBe("Manager / Supervisor");
+    expect(worksheet?.getCell("U5").value).toBe("");
+    expect(worksheet?.getCell("V5").value).toBe("2026-10-03T17:10:00.000Z");
+    expect(worksheet?.getCell("W5").value).toBe("Manager One / Manager");
+    expect(worksheet?.getCell("X5").value).toBe("Partial");
+    expect(worksheet?.getCell("Y5").value).toBe("2026-10-10");
+    expect(worksheet?.getCell("Z5").value).toBe("Balance due later");
+    expect(worksheet?.getCell("AA5").value).toContain("Guest requested another night");
+    expect(worksheet?.autoFilter).toMatchObject({ from: "A4", to: "AA4" });
     expect(worksheet?.pageSetup.orientation).toBe("landscape");
     expect(worksheet?.pageSetup.fitToWidth).toBe(1);
     expect(worksheet?.pageSetup.printTitlesRow).toBe("1:4");
@@ -228,9 +264,11 @@ describe("monthly room sales reports", () => {
     const report = generateSalesReportPdf("Lusaka Lodge", rows, "2026-10-01", "2026-10-31");
 
     expect(report.filename).toContain("2026-10-01_to_2026-10-31.pdf");
-    expect(SALES_HEADERS).toHaveLength(17);
+    expect(SALES_HEADERS).toHaveLength(27);
     expect(SALES_HEADERS.slice(0, 16)).not.toContain("RECEIPT NO");
     expect(SALES_HEADERS[16]).toBe("RECEIPT NO");
+    expect(SALES_HEADERS[17]).toBe("ROOM STATUS");
+    expect(SALES_HEADERS[18]).toBe("ACTUAL CHECK-IN");
     expect(report.doc.getNumberOfPages()).toBeGreaterThan(0);
   });
 });

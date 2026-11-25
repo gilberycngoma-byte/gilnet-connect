@@ -24,15 +24,23 @@ vi.mock("@/integrations/supabase/client", () => ({
 
 import {
   can,
+  canManageStock,
+  canViewStockCheck,
   completeSetup,
   createAdmin,
+  getRemembered,
+  getQuickSwitchUsers,
   getCurrentUser,
   isLoginModeAllowed,
   login,
+  registerQuickSwitchUser,
+  switchQuickUser,
 } from "@/lib/auth";
+import { keys, write } from "@/lib/db";
 
 beforeEach(() => {
   sessionStorage.clear();
+  localStorage.clear();
   signUp.mockReset();
   signInWithPassword.mockReset();
   invoke.mockReset();
@@ -72,6 +80,67 @@ it("clears the authenticated session when the property code does not match", asy
 
   expect(signOut).toHaveBeenCalledWith({ scope: "local" });
   expect(getCurrentUser()).toBeNull();
+});
+
+it("limits stock management and gives Front Desk availability-only access", () => {
+  expect(canManageStock({ role: "Admin" })).toBe(true);
+  expect(canManageStock({ role: "Restaurant" })).toBe(true);
+  expect(canManageStock({ role: "Manager" })).toBe(false);
+  expect(canManageStock({ role: "staff", department: "Restaurant" })).toBe(true);
+  expect(canViewStockCheck({ role: "Front Desk" })).toBe(true);
+  expect(canViewStockCheck({ role: "staff", department: "Front Desk" })).toBe(true);
+  expect(canManageStock({ role: "Front Desk" })).toBe(false);
+  expect(canViewStockCheck({ role: "Housekeeping" })).toBe(false);
+});
+
+it("keeps quick-switch accounts local and excludes old unverified staff entries", () => {
+  registerQuickSwitchUser({
+    id: "staff-user",
+    name: "Staff User",
+    role: "Front Desk",
+    email: "staff@example.com",
+    property_code: "TEST",
+    mode: "staff",
+  });
+  expect(getQuickSwitchUsers("TEST")).toMatchObject([
+    { id: "staff-user", email: "staff@example.com", property_code: "TEST" },
+  ]);
+
+  write(keys.quickUsers("TEST"), [{ id: "other-staff", name: "Other", role: "Front Desk" }], false);
+  expect(getQuickSwitchUsers("TEST")).toEqual([]);
+});
+
+it("signs out before selecting a remembered account and never swaps only the local role", async () => {
+  const target = {
+    id: "target-user",
+    name: "Target User",
+    role: "Front Desk" as const,
+    email: "target@example.com",
+    property_code: "TEST",
+    mode: "staff" as const,
+  };
+  write(keys.session, {
+    property_code: "TEST",
+    user_email: "active@example.com",
+    user_name: "Active User",
+    role: "Admin",
+    login_time: new Date().toISOString(),
+    remember: true,
+    token: "active-user",
+    staff_id: "active-user",
+  });
+  registerQuickSwitchUser(target);
+
+  await switchQuickUser(target);
+
+  expect(signOut).toHaveBeenCalledWith({ scope: "local" });
+  expect(getCurrentUser()).toBeNull();
+  expect(getRemembered()).toEqual({
+    property_code: "TEST",
+    email: "target@example.com",
+    remember: true,
+    mode: "staff",
+  });
 });
 
 const property = {

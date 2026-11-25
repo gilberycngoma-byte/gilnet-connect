@@ -197,6 +197,7 @@ const SIDEBAR: NavItem[] = [
   { to: "/guests", label: "Guest Memory", icon: Users, allow: "frontdesk" },
   { to: "/restaurant", label: "Restaurant / POS", icon: UtensilsCrossed, allow: "restaurant" },
   { to: "/bar", label: "Bar POS", icon: UtensilsCrossed, allow: "restaurant" },
+  { to: "/stock-check", label: "Stock Check", icon: Package, allow: "stock_check" },
   { to: "/maintenance", label: "Maintenance", icon: ShieldAlert, allow: "rooms" },
   { to: "/security", label: "Gate Security", icon: ShieldCheck, allow: "rooms" },
   { to: "/reports", label: "Reports", icon: BarChart3, allow: "reports" },
@@ -330,14 +331,29 @@ function AppShellContent({
                 { to: "/frontdesk", label: "Front Desk", icon: ConciergeBell },
                 { to: "/dashboard", label: "Rooms", icon: BedDouble },
                 { to: "/restaurant", label: "Bar / Restaurant", icon: UtensilsCrossed },
+                ...(session?.department === "Restaurant" || session?.department === "Front Desk"
+                  ? [
+                      {
+                        to: "/stock-check" as const,
+                        label:
+                          session.department === "Restaurant" ? "Stock Check" : "Available Items",
+                        icon: Package,
+                      },
+                    ]
+                  : []),
                 { to: "/attendance", label: "My Shift", icon: CalendarCheck },
                 { to: "/settings", label: "Settings", icon: Settings },
               ]
-            : SIDEBAR.map((item): NavItem =>
-                item.to === "/attendance" && ["Admin", "Manager", "Supervisor"].includes(role ?? "")
-                  ? { ...item, label: "Staff Attendance Log" }
-                  : item,
-              );
+            : SIDEBAR.map((item): NavItem => {
+                if (item.to === "/stock-check" && role === "Front Desk")
+                  return { ...item, label: "Available Items" };
+                if (
+                  item.to === "/attendance" &&
+                  ["Admin", "Manager", "Supervisor"].includes(role ?? "")
+                )
+                  return { ...item, label: "Staff Attendance Log" };
+                return item;
+              });
 
   const signInAgain = async () => {
     try {

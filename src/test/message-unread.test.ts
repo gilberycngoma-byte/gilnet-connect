@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { countUnreadMessagesForStaff } from "@/lib/message-unread";
+import { markIncomingPrivateMessagesRead } from "@/lib/privateMessages";
 import type { Message } from "@/lib/types";
 
 const message = (overrides: Partial<Message> = {}): Message => ({
@@ -23,6 +24,26 @@ const message = (overrides: Partial<Message> = {}): Message => ({
 describe("staff unread message counts", () => {
   it("shows no unread count when there are no messages", () => {
     expect(countUnreadMessagesForStaff([], [], "staff-1")).toBe(0);
+  });
+
+  it("marks all incoming private messages as read without changing outgoing messages", () => {
+    const incoming = message({
+      receiver_type: "specific",
+      receiver_staff_id: "staff-1",
+      sender_staff_id: "staff-2",
+      is_read: false,
+    });
+    const outgoing = message({
+      receiver_type: "specific",
+      receiver_staff_id: "staff-2",
+      sender_staff_id: "staff-1",
+      is_read: false,
+    });
+
+    expect(markIncomingPrivateMessagesRead([incoming, outgoing], "staff-1")).toMatchObject([
+      { is_read: true },
+      { is_read: false },
+    ]);
   });
 
   it("counts unread department and broadcast messages from other staff only", () => {

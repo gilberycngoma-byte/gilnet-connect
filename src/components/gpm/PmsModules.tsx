@@ -24,7 +24,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { can, useSession } from "@/lib/auth";
+import { can, canManageStock, useSession } from "@/lib/auth";
 import { keys, uid, useStored, write } from "@/lib/db";
 import { money } from "@/lib/payments";
 import {
@@ -889,7 +889,7 @@ export function BarModule() {
           </p>
           <h1 className="mt-2 text-3xl font-semibold">Bar POS</h1>
         </div>
-        {can(session?.role, "menu_manage") && (
+        {canManageStock(session) && (
           <Button type="button" variant="outline" onClick={() => setInventoryOpen(true)}>
             <PackagePlus /> Manage bar items / stock
           </Button>

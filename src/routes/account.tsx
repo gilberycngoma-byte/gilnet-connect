@@ -31,10 +31,10 @@ import {
   can,
   clearRemembered,
   enc,
+  getCurrentUser,
   getQuickSwitchUsers,
   getRemembered,
   logout,
-  registerQuickSwitchUser,
   switchQuickUser,
   useSession,
 } from "@/lib/auth";
@@ -50,9 +50,8 @@ import {
 import { manageStaff } from "@/lib/staff.functions";
 import { isValidEmail } from "@/lib/auth-identifier";
 import { supabase } from "@/integrations/supabase/client";
-import { listStaffRecipients } from "@/lib/staff.functions";
 import { useQueryClient } from "@tanstack/react-query";
-import { stopSync } from "@/lib/supabaseSync";
+import { startSyncLoop, stopSync } from "@/lib/supabaseSync";
 import { applyWebUpdate } from "@/lib/app-update";
 import { toast } from "sonner";
 import { ROLES, type Property, type Role, type User } from "@/lib/types";
@@ -145,7 +144,7 @@ export function AccountPage({ title = "Account" }: { title?: string }) {
   );
   const [switchAccountOpen, setSwitchAccountOpen] = useState(false);
   const [quickUsers, setQuickUsers] = useState(() => getQuickSwitchUsers(code));
-  const [quickName, setQuickName] = useState("");
+  const [switchBusy, setSwitchBusy] = useState(false);
   const newer = latest && compareVersions(latest.latestStable, APP_VERSION) > 0;
   const isDesktopApp = typeof window !== "undefined" && !!window.gilnetElectron;
   const isAndroidApp = typeof navigator !== "undefined" && /android/i.test(navigator.userAgent);
@@ -176,37 +175,8 @@ export function AccountPage({ title = "Account" }: { title?: string }) {
   ]);
 
   useEffect(() => {
-    if (!session) return;
-    registerQuickSwitchUser({
-      id: session.staff_id ?? session.token,
-      name: session.user_name,
-      role: session.role,
-    });
     setQuickUsers(getQuickSwitchUsers(code));
-  }, [session, code]);
-
-  useEffect(() => {
-    if (!session) return;
-    let active = true;
-    void listStaffRecipients()
-      .then((recipients) => {
-        if (!active) return;
-        recipients.forEach((recipient) => {
-          registerQuickSwitchUser({
-            id: recipient.id,
-            name: recipient.name,
-            role: "Front Desk",
-          });
-        });
-        setQuickUsers(getQuickSwitchUsers(code));
-      })
-      .catch((error: unknown) => {
-        if (active) console.warn("Could not load quick-switch staff.", error);
-      });
-    return () => {
-      active = false;
-    };
-  }, [session, code]);
+  }, [code]);
 
   useEffect(() => {
     if (!propertyFile) {
@@ -623,61 +593,42 @@ export function AccountPage({ title = "Account" }: { title?: string }) {
             <DialogTitle>Switch Staff Account</DialogTitle>
           </DialogHeader>
           <p className="text-sm text-muted-foreground">
-            Switch instantly between staff users on this device. This keeps the same property and
-            company login.
+            Choose an account previously signed in on this device. You will be signed out first,
+            then returned to sign-in for that account. Saved browser passwords may autofill; GILNET
+            does not store passwords.
           </p>
-          <div className="flex gap-2">
-            <Input
-              aria-label="New staff display name"
-              placeholder="Staff name"
-              value={quickName}
-              onChange={(event) => setQuickName(event.target.value)}
-            />
-            <Button
-              type="button"
-              variant="outline"
-              disabled={!quickName.trim()}
-              onClick={() => {
-                const name = quickName.trim();
-                const id = `shared-${name
-                  .toLowerCase()
-                  .replace(/[^a-z0-9]+/g, "-")
-                  .replace(/^-|-$/g, "")}`;
-                registerQuickSwitchUser({
-                  id,
-                  name,
-                  role: session?.role ?? "Front Desk",
-                });
-                setQuickUsers(getQuickSwitchUsers(code));
-                setQuickName("");
-                toast.success(`${name} added to this device.`);
-              }}
-            >
-              Add User
-            </Button>
-          </div>
           <div className="max-h-72 space-y-2 overflow-y-auto">
             {quickUsers.map((user) => (
               <button
                 key={user.id}
                 type="button"
-                onClick={() => {
+                disabled={switchBusy || session?.staff_id === user.id || session?.token === user.id}
+                onClick={async () => {
+                  setSwitchBusy(true);
+                  stopSync();
                   try {
-                    switchQuickUser(user);
+                    await queryClient.cancelQueries();
+                    queryClient.clear();
+                    await switchQuickUser(user);
                     setSwitchAccountOpen(false);
-                    toast.success(`Switched to ${user.name}`);
-                    window.location.reload();
+                    toast.success(`${user.name} selected. Sign in to continue.`);
+                    await navigate({ to: "/login", replace: true });
                   } catch (error) {
+                    if (getCurrentUser()) startSyncLoop();
+                    else await navigate({ to: "/login", replace: true });
                     toast.error(
-                      error instanceof Error ? error.message : "Could not switch staff account.",
+                      error instanceof Error ? error.message : "Could not safely switch accounts.",
                     );
+                    setSwitchBusy(false);
                   }
                 }}
-                className="flex w-full items-center justify-between rounded-2xl border border-brand-border bg-card p-3 text-left"
+                className="flex w-full items-center justify-between rounded-2xl border border-brand-border bg-card p-3 text-left disabled:cursor-not-allowed disabled:opacity-60"
               >
                 <span>
                   <span className="block font-semibold">{user.name}</span>
-                  <span className="block text-xs text-muted-foreground">{user.role}</span>
+                  <span className="block text-xs text-muted-foreground">
+                    {user.email} · {user.role}
+                  </span>
                 </span>
                 {session?.staff_id === user.id || session?.token === user.id ? (
                   <span className="rounded-full bg-brand-mint px-2 py-1 text-xs font-semibold text-accent-foreground">
@@ -690,13 +641,15 @@ export function AccountPage({ title = "Account" }: { title?: string }) {
             ))}
             {!quickUsers.length && (
               <p className="rounded-xl border p-4 text-sm text-muted-foreground">
-                No switchable staff users yet. Open this device with each staff account once.
+                No previously used accounts are saved on this device yet. Sign in with each account
+                once to add it here.
               </p>
             )}
           </div>
           <Button
             variant="outline"
             className="rounded-full"
+            disabled={switchBusy}
             onClick={() => setSwitchAccountOpen(false)}
           >
             Cancel

@@ -348,6 +348,32 @@ export type Reservation = {
   booking_com_event_hash?: string;
 };
 
+export const OTHER_BOOKING_TYPES = [
+  "Conference hall",
+  "Garden",
+  "Catering",
+  "Meeting room",
+] as const;
+export type OtherBookingType = (typeof OTHER_BOOKING_TYPES)[number];
+export type ServiceBookingStatus = "Reserved" | "Completed" | "Cancelled";
+export type ServiceBooking = {
+  id: string;
+  property_code: string;
+  booking_type: OtherBookingType;
+  event_name: string;
+  customer_name: string;
+  phone: string;
+  booking_date: string;
+  start_time: string;
+  end_time: string;
+  attendees: number;
+  quoted_price: number;
+  status: ServiceBookingStatus;
+  notes: string;
+  created_at: string;
+  created_by: string;
+};
+
 export type NoticeType = "Urgent" | "Maintenance" | "Instruction" | "Info" | "Task";
 export type Priority = "Low" | "Medium" | "High" | "Urgent";
 export type Notice = {

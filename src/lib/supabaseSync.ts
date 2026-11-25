@@ -20,7 +20,8 @@ type Kind =
   | "menu"
   | "sales"
   | "payments"
-  | "stock_movements";
+  | "stock_movements"
+  | "service_bookings";
 type Row = {
   id?: string;
   number?: string;
@@ -58,7 +59,9 @@ const listKey = (c: string, kind: Kind, dept?: string) =>
     ? keys.messages(c, dept ?? "All Staff")
     : kind === "stock_movements"
       ? keys.menuStockMovements(c)
-      : keys[kind](c);
+      : kind === "service_bookings"
+        ? keys.serviceBookings(c)
+        : keys[kind](c);
 const directKeyPrefix = (c: string) => `gilnet_cloud250_direct_messages_${c}_`;
 
 export function syncInBackground(_table: string, _row: unknown) {
@@ -247,6 +250,7 @@ export function startSyncLoop() {
       "sales",
       "payments",
       "stock_movements",
+      "service_bookings",
     ];
     const kind = kinds.find((candidate) =>
       candidate === "messages"
@@ -751,6 +755,7 @@ export async function synchronize() {
       "sales",
       "payments",
       "stock_movements",
+      "service_bookings",
     ] as Kind[]) {
       const groups = kind === "messages" ? [...DEPARTMENTS] : [undefined];
       for (const department of groups) {

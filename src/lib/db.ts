@@ -282,6 +282,7 @@ export const keys = {
   property: (c: string) => `gilnet_cloud250_property_${c}`,
   rooms: (c: string) => `gilnet_cloud250_rooms_${c}`,
   reservations: (c: string) => `gilnet_cloud250_reservations_${c}`,
+  serviceBookings: (c: string) => `gilnet_pms_service_bookings_${c}`,
   notices: (c: string) => `gilnet_cloud250_notices_${c}`,
   messages: (c: string, dept: string) => `gilnet_cloud250_messages_${c}_${dept}`,
   directMessages: (c: string, firstStaffId: string, secondStaffId: string) =>

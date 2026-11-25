@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { AppShell, ViaFooter } from "@/components/gpm/AppShell";
 import { BookingComPanel } from "@/components/gpm/BookingComPanel";
+import { ServiceBookingsPanel } from "@/components/gpm/ServiceBookingsPanel";
 import {
   CancelDialog,
   ConfirmCheckInDialog,
@@ -202,6 +203,7 @@ function ReservationsPage() {
         )}
       </div>
       <BookingComPanel />
+      <ServiceBookingsPanel />
       <div className="mb-5 flex flex-wrap items-end justify-between gap-4">
         <div>
           <h2 className="text-xl font-semibold">Reservations</h2>

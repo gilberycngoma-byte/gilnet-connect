@@ -1,5 +1,5 @@
 import { keys, read, uid, write } from "./db";
-import { getCurrentUser, can } from "./auth";
+import { getCurrentUser, can, canManageStock } from "./auth";
 import { nextReceiptNo } from "./payments";
 import { recordActivity } from "./actions";
 import type { Property, Reservation, Room } from "./types";
@@ -159,8 +159,7 @@ export function createMenuItem(input: {
   stock: number;
 }) {
   const session = getCurrentUser();
-  if (!session || !can(session.role, "menu_manage"))
-    throw new Error("You cannot manage menu items.");
+  if (!session || !canManageStock(session)) throw new Error("You cannot manage menu items.");
   const name = input.name.trim();
   if (!name || !input.category) throw new Error("Enter an item name and service.");
   if (!Number.isFinite(input.price) || input.price < 0)
@@ -200,8 +199,7 @@ export function createMenuItem(input: {
 }
 export function updateMenuItem(id: string, patch: Pick<MenuItem, "name" | "category" | "price">) {
   const session = getCurrentUser();
-  if (!session || !can(session.role, "menu_manage"))
-    throw new Error("You cannot manage menu items.");
+  if (!session || !canManageStock(session)) throw new Error("You cannot manage menu items.");
   const name = patch.name.trim();
   if (!name || !patch.category) throw new Error("Enter an item name and service.");
   if (!Number.isFinite(patch.price) || patch.price < 0)
@@ -221,8 +219,7 @@ export function updateMenuItem(id: string, patch: Pick<MenuItem, "name" | "categ
 }
 export function addMenuStock(id: string, quantity: number) {
   const session = getCurrentUser();
-  if (!session || !can(session.role, "menu_manage"))
-    throw new Error("You cannot manage menu stock.");
+  if (!session || !canManageStock(session)) throw new Error("You cannot manage menu stock.");
   if (!Number.isInteger(quantity) || quantity < 1)
     throw new Error("Stock quantity must be a whole number greater than zero.");
   const menu = read<MenuItem[]>(keys.menu(session.property_code), []);
@@ -253,8 +250,7 @@ export function addMenuStock(id: string, quantity: number) {
 }
 export function deleteMenuItem(id: string) {
   const session = getCurrentUser();
-  if (!session || !can(session.role, "menu_manage"))
-    throw new Error("You cannot manage menu items.");
+  if (!session || !canManageStock(session)) throw new Error("You cannot manage menu items.");
   const menu = read<MenuItem[]>(keys.menu(session.property_code), []);
   if (!menu.some((item) => item.id === id)) throw new Error("Menu item not found.");
   write(

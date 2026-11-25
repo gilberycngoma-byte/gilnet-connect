@@ -40,6 +40,8 @@ export type RestaurantSalesRow = {
   receiptNumber: string;
 };
 
+export type RestaurantSalesScope = "all" | "restaurant" | "bar";
+
 function isIsoDate(value: string) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
   const parsed = Date.parse(`${value}T00:00:00Z`);
@@ -73,18 +75,31 @@ export function buildRestaurantSalesRows(
   sales: Sale[],
   from: string,
   to: string,
+  scope: RestaurantSalesScope = "all",
 ): RestaurantSalesRow[] {
   if (!isIsoDate(from) || !isIsoDate(to) || from > to) {
     throw new RangeError("Choose a valid report start date and end date.");
   }
 
-  return sales
-    .filter((sale) => sale.method !== "Pending" && (sale.service ?? "Restaurant") !== "Laundry")
+  const reportableSales = sales.filter(
+    (sale) => sale.method !== "Pending" && (sale.service ?? "Restaurant") !== "Laundry",
+  );
+  reportableSales.forEach((sale) => {
+    const service = sale.service ?? "Restaurant";
+    if (!["Restaurant", "Bar", "Room Service"].includes(service)) {
+      throw new Error(`Sale ${sale.id} has an unsupported service and cannot be included.`);
+    }
+  });
+
+  return reportableSales
+    .filter((sale) => {
+      const service = sale.service ?? "Restaurant";
+      if (scope === "bar") return service === "Bar";
+      if (scope === "restaurant") return service === "Restaurant" || service === "Room Service";
+      return true;
+    })
     .map((sale) => {
       const service = sale.service ?? "Restaurant";
-      if (!["Restaurant", "Bar", "Room Service"].includes(service)) {
-        throw new Error(`Sale ${sale.id} has an unsupported service and cannot be included.`);
-      }
       const date = saleDate(sale);
       if (!isIsoDate(date)) {
         throw new Error(
@@ -126,9 +141,15 @@ export function buildRestaurantSalesRows(
         row.quantity = details.quantity;
         row.price = details.unitPrice;
       } else if (service === "Bar") {
-        row.beveragesAndOther = details.name;
-        row.beveragesPrice = details.unitPrice;
-        row.beveragesQuantity = details.quantity;
+        if (scope === "bar") {
+          row.itemName = details.name;
+          row.quantity = details.quantity;
+          row.price = details.unitPrice;
+        } else {
+          row.beveragesAndOther = details.name;
+          row.beveragesPrice = details.unitPrice;
+          row.beveragesQuantity = details.quantity;
+        }
       } else {
         row.roomService = details.name;
         row.roomServiceQuantity = details.quantity;
@@ -148,11 +169,12 @@ export async function buildRestaurantSalesWorkbook(
   from: string,
   to: string,
   printedBy = "",
+  reportTitle = "Restaurant Sales",
 ) {
   const ExcelJS = (await import("exceljs")).default;
   const workbook = new ExcelJS.Workbook();
   workbook.creator = "GILNET GPM CONNECT";
-  const worksheet = workbook.addWorksheet("Restaurant Sales", {
+  const worksheet = workbook.addWorksheet(reportTitle, {
     views: [{ state: "frozen", ySplit: 4 }],
   });
   const lastColumn = RESTAURANT_SALES_HEADERS.length;
@@ -164,7 +186,8 @@ export async function buildRestaurantSalesWorkbook(
   });
 
   worksheet.mergeCells(`A1:${lastLetter}1`);
-  worksheet.getCell("A1").value = `${propertyName.toUpperCase()} RESTAURANT SALES REPORT`;
+  worksheet.getCell("A1").value =
+    `${propertyName.toUpperCase()} ${reportTitle.toUpperCase()} REPORT`;
   worksheet.getCell("A1").font = {
     name: "Arial",
     size: 12,
@@ -187,7 +210,7 @@ export async function buildRestaurantSalesWorkbook(
   worksheet.getRow(2).height = 16;
   worksheet.mergeCells(`A3:${lastLetter}3`);
   worksheet.getCell("A3").value =
-    `Restaurant, bar, and room-service sales${printedBy ? ` · Printed by ${printedBy}` : ""}`;
+    `${reportTitle === "Bar Sales" ? "Bar sales" : "Restaurant and room-service sales"}${printedBy ? ` · Printed by ${printedBy}` : ""}`;
   worksheet.getCell("A3").font = { ...font, italic: true, color: { argb: "FF555555" } };
   worksheet.getCell("A3").alignment = { horizontal: "center", vertical: "middle" };
 
@@ -349,8 +372,16 @@ export async function downloadRestaurantSalesExcel(
   from: string,
   to: string,
   printedBy = "",
+  reportTitle = "Restaurant Sales",
 ) {
-  const workbook = await buildRestaurantSalesWorkbook(propertyName, rows, from, to, printedBy);
+  const workbook = await buildRestaurantSalesWorkbook(
+    propertyName,
+    rows,
+    from,
+    to,
+    printedBy,
+    reportTitle,
+  );
   const buffer = await workbook.xlsx.writeBuffer();
   const url = URL.createObjectURL(
     new Blob([buffer], {
@@ -359,7 +390,7 @@ export async function downloadRestaurantSalesExcel(
   );
   const anchor = document.createElement("a");
   anchor.href = url;
-  anchor.download = `${propertyName.replace(/[^\w-]+/g, "_")}_Restaurant_Sales_Report_${from}_to_${to}.xlsx`;
+  anchor.download = `${propertyName.replace(/[^\w-]+/g, "_")}_${reportTitle.replace(/[^\w-]+/g, "_")}_Report_${from}_to_${to}.xlsx`;
   anchor.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
@@ -370,6 +401,7 @@ export function generateRestaurantSalesReportPdf(
   from: string,
   to: string,
   printedBy = "",
+  reportTitle = "Restaurant Sales",
 ) {
   const document = new jsPDF("landscape", "mm", "a4");
   const pageWidth = document.internal.pageSize.getWidth();
@@ -377,10 +409,15 @@ export function generateRestaurantSalesReportPdf(
   document.setFont("helvetica", "bold");
   document.setFontSize(12);
   document.setTextColor(0, 0, 0);
-  document.text(`${propertyName.toUpperCase()} RESTAURANT SALES REPORT`, pageWidth / 2, 14, {
-    align: "center",
-    maxWidth: pageWidth - 20,
-  });
+  document.text(
+    `${propertyName.toUpperCase()} ${reportTitle.toUpperCase()} REPORT`,
+    pageWidth / 2,
+    14,
+    {
+      align: "center",
+      maxWidth: pageWidth - 20,
+    },
+  );
   document.setFont("helvetica", "normal");
   document.setFontSize(8);
   document.setTextColor(80, 80, 80);
@@ -410,7 +447,7 @@ export function generateRestaurantSalesReportPdf(
         ])
       : [
           [
-            "No restaurant sales recorded for this period",
+            `No ${reportTitle.toLowerCase()} recorded for this period`,
             ...Array(RESTAURANT_SALES_HEADERS.length - 1).fill(""),
           ],
         ],
@@ -468,6 +505,6 @@ export function generateRestaurantSalesReportPdf(
 
   return {
     doc: document,
-    filename: `${propertyName.replace(/[^\w-]+/g, "_")}_Restaurant_Sales_Report_${from}_to_${to}.pdf`,
+    filename: `${propertyName.replace(/[^\w-]+/g, "_")}_${reportTitle.replace(/[^\w-]+/g, "_")}_Report_${from}_to_${to}.pdf`,
   };
 }

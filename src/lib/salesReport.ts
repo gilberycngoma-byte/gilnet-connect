@@ -28,6 +28,16 @@ export const SALES_HEADERS = [
   "AMOUNT PAID",
   "BALANCE",
   "RECEIPT NO",
+  "ROOM STATUS",
+  "ACTUAL CHECK-IN",
+  "CHECKED IN BY / ROLE",
+  "SCHEDULED CHECK-OUT TIME",
+  "ACTUAL CHECK-OUT",
+  "CHECKED OUT BY / ROLE",
+  "PAYMENT PLAN",
+  "DUE DATE",
+  "BALANCE REASON",
+  "EXTENSIONS",
 ] as const;
 
 export type SalesRow = {
@@ -229,7 +239,7 @@ export async function buildSalesWorkbook(
   wb.creator = "GILNET GPM CONNECT";
   const ws = wb.addWorksheet("Sales Report", { views: [{ state: "frozen", ySplit: 4 }] });
   const font = { name: "Arial", size: 10 };
-  ws.mergeCells("A1:Q1");
+  ws.mergeCells("A1:AA1");
   ws.getCell("A1").value = `${propertyName} Room Status Sales Report`;
   ws.getCell("A1").font = { name: "Arial", size: 14, bold: true, color: { argb: "FFFFFFFF" } };
   ws.getCell("A1").alignment = { horizontal: "center", vertical: "middle" };
@@ -241,12 +251,12 @@ export async function buildSalesWorkbook(
       fgColor: { argb: "FF0D47A1" },
     };
   }
-  ws.mergeCells("A2:Q2");
+  ws.mergeCells("A2:AA2");
   ws.getCell("A2").value = `Period: ${from} to ${to}`;
   ws.getCell("A2").font = { ...font, color: { argb: "FF555555" } };
   ws.getCell("A2").alignment = { horizontal: "center", vertical: "middle" };
   ws.getRow(2).height = 22;
-  ws.mergeCells("A3:Q3");
+  ws.mergeCells("A3:AA3");
   ws.getCell("A3").value =
     `Room status and sales details for stays overlapping the selected period${printedBy ? ` · Printed by ${printedBy}` : ""}`;
   ws.getCell("A3").font = { ...font, size: 9, italic: true, color: { argb: "FF555555" } };
@@ -282,6 +292,16 @@ export async function buildSalesWorkbook(
       r.amountPaid,
       r.balance,
       r.receipt,
+      r.occupancy,
+      r.actualCheckIn,
+      [r.checkedInBy, r.checkInRole].filter(Boolean).join(" / "),
+      r.scheduledCheckOutTime,
+      r.actualCheckOut,
+      [r.checkedOutBy, r.checkOutRole].filter(Boolean).join(" / "),
+      r.paymentPlan,
+      r.dueDate,
+      r.balanceReason,
+      r.extensionHistory,
     ];
     row.font = { ...font, color: { argb: "FF333333" } };
     row.eachCell({ includeEmpty: true }, (cell) => {
@@ -356,7 +376,10 @@ export async function buildSalesWorkbook(
   ["A", "F", "G"].forEach((c) => {
     ws.getColumn(c).numFmt = "yyyy-mm-dd";
   });
-  [12, 24, 7, 9, 13, 12, 12, 8, 12, 13, 12, 14, 16, 10, 14, 12, 17].forEach((w, i) => {
+  [
+    12, 24, 7, 9, 13, 12, 12, 8, 12, 13, 12, 14, 16, 10, 14, 12, 17, 14, 22, 22, 14, 22, 22, 14, 12,
+    24, 40,
+  ].forEach((w, i) => {
     ws.getColumn(i + 1).width = w;
   });
   for (let n = 4; n <= t; n++)
@@ -368,7 +391,7 @@ export async function buildSalesWorkbook(
         bottom: c.border?.bottom ?? { style: "thin", color: { argb: "FFC8C8C8" } },
       };
     });
-  ws.autoFilter = { from: "A4", to: "Q4" };
+  ws.autoFilter = { from: "A4", to: "AA4" };
   ws.pageSetup = {
     orientation: "landscape",
     paperSize: 5,
@@ -376,7 +399,7 @@ export async function buildSalesWorkbook(
     fitToWidth: 1,
     fitToHeight: 0,
     horizontalCentered: true,
-    printArea: `A1:Q${t + 4}`,
+    printArea: `A1:AA${t + 4}`,
     printTitlesRow: "1:4",
     margins: { left: 0.25, right: 0.25, top: 0.4, bottom: 0.4, header: 0.2, footer: 0.2 },
   };
@@ -448,6 +471,16 @@ export function generateSalesReportPdf(
           r.amountPaid.toFixed(2),
           r.balance.toFixed(2),
           r.receipt,
+          r.occupancy,
+          r.actualCheckIn,
+          [r.checkedInBy, r.checkInRole].filter(Boolean).join(" / "),
+          r.scheduledCheckOutTime,
+          r.actualCheckOut,
+          [r.checkedOutBy, r.checkOutRole].filter(Boolean).join(" / "),
+          r.paymentPlan,
+          r.dueDate,
+          r.balanceReason,
+          r.extensionHistory,
         ])
       : [["No stays recorded for this period", ...Array(SALES_HEADERS.length - 1).fill("")]],
     theme: "grid",

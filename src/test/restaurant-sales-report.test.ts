@@ -108,6 +108,42 @@ describe("restaurant sales reports", () => {
     );
   });
 
+  it("isolates bar transactions for the Bar Sales report", () => {
+    const rows = buildRestaurantSalesRows(
+      [
+        sale({ id: "restaurant-sale", service: "Restaurant" }),
+        sale({ id: "bar-sale", service: "Bar", receipt_no: "BAR-0001" }),
+        sale({ id: "room-service-sale", service: "Room Service" }),
+      ],
+      "2026-10-01",
+      "2026-10-31",
+      "bar",
+    );
+
+    expect(rows.map((row) => row.receiptNumber)).toEqual(["BAR-0001"]);
+    expect(rows[0]).toMatchObject({
+      itemName: "Grilled fish",
+      quantity: 2,
+      price: 125,
+      totalSales: 250,
+    });
+
+    const restaurantRows = buildRestaurantSalesRows(
+      [
+        sale({ id: "restaurant-sale", service: "Restaurant" }),
+        sale({ id: "bar-sale", service: "Bar", receipt_no: "BAR-0001" }),
+        sale({ id: "room-service-sale", service: "Room Service" }),
+      ],
+      "2026-10-01",
+      "2026-10-31",
+      "restaurant",
+    );
+    expect(restaurantRows.map((row) => row.receiptNumber)).toEqual([
+      "restaurant-sale",
+      "room-service-sale",
+    ]);
+  });
+
   it("builds the Excel template and a downloadable PDF with matching report headers", async () => {
     const rows = buildRestaurantSalesRows([sale()], "2026-10-01", "2026-10-31");
     const workbook = await buildRestaurantSalesWorkbook(
@@ -146,6 +182,33 @@ describe("restaurant sales reports", () => {
     expect(report.doc.internal.pageSize.getWidth()).toBeCloseTo(297, 0);
     expect(report.doc.internal.pageSize.getHeight()).toBeCloseTo(210, 0);
     expect(report.doc.getNumberOfPages()).toBeGreaterThan(0);
+
+    const barRows = buildRestaurantSalesRows(
+      [sale({ id: "bar-sale", service: "Bar", receipt_no: "BAR-0001" })],
+      "2026-10-01",
+      "2026-10-31",
+      "bar",
+    );
+    const barWorkbook = await buildRestaurantSalesWorkbook(
+      "Chaniche Executive Lodge",
+      barRows,
+      "2026-10-01",
+      "2026-10-31",
+      "",
+      "Bar Sales",
+    );
+    expect(barWorkbook.getWorksheet("Bar Sales")?.getCell("A1").value).toBe(
+      "CHANICHE EXECUTIVE LODGE BAR SALES REPORT",
+    );
+    const barReport = generateRestaurantSalesReportPdf(
+      "Chaniche Executive Lodge",
+      barRows,
+      "2026-10-01",
+      "2026-10-31",
+      "",
+      "Bar Sales",
+    );
+    expect(barReport.filename).toContain("_Bar_Sales_Report_");
   }, 20_000);
 
   it("creates a printable receipt using the stored sale receipt number", () => {

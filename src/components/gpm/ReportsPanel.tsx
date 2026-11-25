@@ -7,17 +7,18 @@ import { Label } from "@/components/ui/label";
 import { can, useSession } from "@/lib/auth";
 import { keys, useStored } from "@/lib/db";
 import { createDailyReport } from "@/lib/report";
-import { buildCheckInRows, generateCheckInStatusPdf, totalsLine } from "@/lib/pdfReport";
 import {
+  SALES_HEADERS,
   buildSalesRows,
   downloadSalesExcel,
   generateSalesReportPdf,
-  getMonthDateRange,
+  type SalesRow,
 } from "@/lib/salesReport";
 import {
   buildRestaurantSalesRows,
   downloadRestaurantSalesExcel,
   generateRestaurantSalesReportPdf,
+  type RestaurantSalesScope,
 } from "@/lib/restaurantSalesReport";
 import { money } from "@/lib/payments";
 import type { HousekeepingShiftReport, Notice, Property, Reservation, Room } from "@/lib/types";
@@ -66,23 +67,56 @@ const today = () => {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
 };
 
+function salesPreviewValues(row: SalesRow): (string | number)[] {
+  return [
+    row.date,
+    row.guest,
+    row.pax,
+    row.room,
+    row.type,
+    row.checkIn,
+    row.checkOut,
+    row.nights,
+    money(row.rate),
+    money(row.laundryPrice),
+    row.laundryQty,
+    money(row.revenue),
+    row.method,
+    row.status,
+    money(row.amountPaid),
+    money(row.balance),
+    row.receipt,
+    row.occupancy,
+    row.actualCheckIn,
+    [row.checkedInBy, row.checkInRole].filter(Boolean).join(" / "),
+    row.scheduledCheckOutTime,
+    row.actualCheckOut,
+    [row.checkedOutBy, row.checkOutRole].filter(Boolean).join(" / "),
+    row.paymentPlan,
+    row.dueDate,
+    row.balanceReason,
+    row.extensionHistory,
+  ];
+}
+
 export function ReportsPanel() {
   const d = useReportData();
   const name = d.property?.name ?? d.session?.property_code ?? "Property";
   const printedBy = `${d.session?.user_name ?? "Unknown"} (${d.session?.role ?? "Unknown"})`;
-  const initialMonth = today().slice(0, 7);
-  const initialRange = getMonthDateRange(initialMonth) ?? { from: today(), to: today() };
-  const [month, setMonth] = useState(initialMonth);
-  const [sFrom, setSFrom] = useState(initialRange.from);
-  const [sTo, setSTo] = useState(initialRange.to);
-  const [from, setFrom] = useState(today());
-  const [to, setTo] = useState(today());
-  const [shown, setShown] = useState(true);
+  const [sFrom, setSFrom] = useState(today());
+  const [sTo, setSTo] = useState(today());
   const [reportsExpanded, setReportsExpanded] = useState(true);
-  const [reportType, setReportType] = useState<"room-status" | "restaurant-sales">("room-status");
+  const [reportType, setReportType] = useState<"room-status" | "restaurant-sales" | "bar-sales">(
+    "room-status",
+  );
+  const restaurantScope: RestaurantSalesScope = reportType === "bar-sales" ? "bar" : "restaurant";
+  const restaurantTitle = reportType === "bar-sales" ? "Bar Sales" : "Restaurant Sales";
   const restaurantReport = useMemo(() => {
     try {
-      return { rows: buildRestaurantSalesRows(d.sales, sFrom, sTo), error: "" };
+      return {
+        rows: buildRestaurantSalesRows(d.sales, sFrom, sTo, restaurantScope),
+        error: "",
+      };
     } catch (error) {
       return {
         rows: [],
@@ -90,40 +124,33 @@ export function ReportsPanel() {
           error instanceof Error ? error.message : "Could not prepare the restaurant sales report.",
       };
     }
-  }, [d.sales, sFrom, sTo]);
+  }, [d.sales, restaurantScope, sFrom, sTo]);
+  const salesReport = useMemo(() => {
+    try {
+      return { rows: buildSalesRows(d.rooms, d.reservations, d.sales, sFrom, sTo), error: "" };
+    } catch (error) {
+      return {
+        rows: [],
+        error: error instanceof Error ? error.message : "Could not prepare the sales report.",
+      };
+    }
+  }, [d.rooms, d.reservations, d.sales, sFrom, sTo]);
   if (!can(d.session?.role, "reports"))
     return (
       <p className="text-sm text-muted-foreground">
         Reports are available to front desk, supervisors and managers.
       </p>
     );
-  const checkInReport = buildCheckInRows(d.rooms, d.reservations, from, to, d.sales);
-  const preview = {
-    ...checkInReport,
-    rows: checkInReport.rows.filter((row) => row.guest.trim().length > 0),
-  };
-  const pdf = () =>
-    generateCheckInStatusPdf({
-      propertyName: name,
-      rooms: d.rooms,
-      reservations: d.reservations,
-      sales: d.sales,
-      dateFrom: from,
-      dateTo: to,
-      frontDeskUserName: d.session?.user_name ?? "",
-      frontDeskRole: d.session?.role ?? "Front Desk",
-    });
   const getSalesRows = () => {
     if (!sFrom || !sTo || sFrom > sTo) {
       toast.error("Choose a valid report start date and end date.");
       return null;
     }
-    try {
-      return buildSalesRows(d.rooms, d.reservations, d.sales, sFrom, sTo);
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Could not prepare the sales report.");
+    if (salesReport.error) {
+      toast.error(salesReport.error);
       return null;
     }
+    return salesReport.rows;
   };
   const exportSalesExcel = async () => {
     const rows = getSalesRows();
@@ -151,7 +178,14 @@ export function ReportsPanel() {
       return;
     }
     try {
-      await downloadRestaurantSalesExcel(name, restaurantReport.rows, sFrom, sTo, printedBy);
+      await downloadRestaurantSalesExcel(
+        name,
+        restaurantReport.rows,
+        sFrom,
+        sTo,
+        printedBy,
+        restaurantTitle,
+      );
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Could not export the Excel report.");
     }
@@ -167,6 +201,7 @@ export function ReportsPanel() {
       sFrom,
       sTo,
       printedBy,
+      restaurantTitle,
     );
     if (print) {
       report.doc.autoPrint();
@@ -208,6 +243,14 @@ export function ReportsPanel() {
         >
           Restaurant Sales
         </Button>
+        <Button
+          type="button"
+          variant={reportType === "bar-sales" ? "default" : "outline"}
+          aria-pressed={reportType === "bar-sales"}
+          onClick={() => setReportType("bar-sales")}
+        >
+          Bar Sales
+        </Button>
       </div>
       {reportType === "room-status" ? (
         <>
@@ -217,174 +260,120 @@ export function ReportsPanel() {
             </h2>
             <div className="mt-4 flex flex-wrap items-end gap-3">
               <div>
-                <Label htmlFor="sales-month">Full month</Label>
+                <Label htmlFor="sales-from">Date from</Label>
                 <Input
-                  id="sales-month"
-                  type="month"
-                  value={month}
-                  onChange={(e) => {
-                    setMonth(e.target.value);
-                    const range = getMonthDateRange(e.target.value);
-                    if (range) {
-                      setSFrom(range.from);
-                      setSTo(range.to);
-                    }
-                  }}
-                />
-              </div>
-              <div>
-                <Label htmlFor="sf">Date from</Label>
-                <Input
-                  id="sf"
+                  id="sales-from"
+                  required
                   type="date"
                   value={sFrom}
                   onChange={(e) => setSFrom(e.target.value)}
                 />
               </div>
               <div>
-                <Label htmlFor="st">Date to</Label>
-                <Input id="st" type="date" value={sTo} onChange={(e) => setSTo(e.target.value)} />
+                <Label htmlFor="sales-to">Date to</Label>
+                <Input
+                  id="sales-to"
+                  required
+                  type="date"
+                  value={sTo}
+                  onChange={(e) => setSTo(e.target.value)}
+                />
               </div>
-              <Button onClick={() => void exportSalesExcel()}>
+              <Button
+                disabled={!sFrom || !sTo || sFrom > sTo}
+                onClick={() => void exportSalesExcel()}
+              >
                 <Download /> Export Excel
               </Button>
-              <Button variant="outline" onClick={() => exportSalesPdf()}>
+              <Button
+                disabled={!sFrom || !sTo || sFrom > sTo}
+                variant="outline"
+                onClick={() => exportSalesPdf()}
+              >
                 <FileText /> Export PDF
               </Button>
-              <Button variant="outline" onClick={() => exportSalesPdf(true)}>
+              <Button
+                disabled={!sFrom || !sTo || sFrom > sTo}
+                variant="outline"
+                onClick={() => exportSalesPdf(true)}
+              >
                 <Printer /> Print PDF
               </Button>
             </div>
           </section>
           <section className="rounded-2xl border bg-card p-5 shadow-sm">
-            <h2 className="flex items-center gap-2 text-lg font-bold">
-              <FileText className="h-5 w-5 text-primary" /> Room Check-In Status Report (PDF)
-            </h2>
-            <div className="mt-4 flex flex-wrap items-end gap-3">
-              <div>
-                <Label htmlFor="pf">Date from</Label>
-                <Input id="pf" type="date" value={from} onChange={(e) => setFrom(e.target.value)} />
-              </div>
-              <div>
-                <Label htmlFor="pt">Date to</Label>
-                <Input id="pt" type="date" value={to} onChange={(e) => setTo(e.target.value)} />
-              </div>
-              <Button variant="outline" onClick={() => setShown(true)}>
-                Preview
-              </Button>
-              <Button
-                onClick={() => {
-                  const r = pdf();
-                  r.doc.save(r.filename);
-                }}
-              >
-                <Download /> Export PDF
-              </Button>
-              <Button
-                variant="outline"
-                onClick={() => {
-                  const r = pdf();
-                  r.doc.autoPrint();
-                  window.open(r.doc.output("bloburl"), "_blank");
-                }}
-              >
-                <Printer /> Print
-              </Button>
-            </div>
-            {shown && (
-              <div className="mt-4 overflow-x-auto">
-                <table className="w-full min-w-[1500px] text-left text-sm">
-                  <thead className="bg-report-blue text-primary-foreground">
-                    <tr>
-                      {[
-                        "Room",
-                        "Guest",
-                        "Check-In",
-                        "Actual Check-In",
-                        "Checked In By / Role",
-                        "Scheduled Check-Out",
-                        "Actual Check-Out",
-                        "Checked Out By / Role",
-                        "Plan",
-                        "Amount Paid",
-                        "Balance",
-                        "Due Date",
-                        "Balance Reason",
-                        "Extensions",
-                        "Status",
-                        "Receipt",
-                      ].map((h) => (
-                        <th key={h} className="p-2">
-                          {h}
-                        </th>
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[2500px] text-left text-xs">
+                <thead className="bg-report-blue text-primary-foreground">
+                  <tr>
+                    {SALES_HEADERS.map((header) => (
+                      <th key={header} className="whitespace-nowrap p-2">
+                        {header}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {salesReport.rows.map((row, index) => (
+                    <tr
+                      key={`${row.room}-${row.guest}-${row.checkIn}-${index}`}
+                      className={index % 2 ? "bg-muted" : "bg-card"}
+                    >
+                      {salesPreviewValues(row).map((value, cellIndex) => (
+                        <td
+                          key={`${SALES_HEADERS[cellIndex]}-${cellIndex}`}
+                          className={`p-2 ${cellIndex === 26 ? "whitespace-pre-wrap" : "whitespace-nowrap"}`}
+                        >
+                          {value}
+                        </td>
                       ))}
                     </tr>
-                  </thead>
-                  <tbody>
-                    {preview.rows.map((r, i) => (
-                      <tr key={`${r.room}-${i}`} className={i % 2 ? "bg-muted" : "bg-card"}>
-                        <td className="p-2">{r.room}</td>
-                        <td className="p-2">{r.guest}</td>
-                        <td className="p-2">{r.checkIn}</td>
-                        <td className="p-2">{r.checkInAt}</td>
-                        <td className="p-2">
-                          {[r.user, r.checkInRole].filter(Boolean).join(" / ")}
-                        </td>
-                        <td className="p-2">{r.checkOut}</td>
-                        <td className="p-2">{r.checkOutAt}</td>
-                        <td className="p-2">
-                          {[r.checkOutBy, r.checkOutRole].filter(Boolean).join(" / ")}
-                        </td>
-                        <td className="p-2">{r.paymentPlan}</td>
-                        <td className="p-2">
-                          {r.amount == null ? "" : money(r.amount - r.balance)}
-                        </td>
-                        <td className="p-2">{money(r.balance)}</td>
-                        <td className="p-2">{r.dueDate}</td>
-                        <td className="p-2">{r.balanceReason}</td>
-                        <td className="whitespace-pre-wrap p-2">{r.extensions}</td>
-                        <td className="p-2">{r.status}</td>
-                        <td className="p-2">{r.receipt}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-                <p className="mt-3 text-sm font-bold">
-                  {totalsLine(preview.totals)} · Printed by {printedBy}
-                </p>
-              </div>
+                  ))}
+                  {!salesReport.rows.length && !salesReport.error && (
+                    <tr>
+                      <td
+                        colSpan={SALES_HEADERS.length}
+                        className="p-6 text-center text-muted-foreground"
+                      >
+                        No room stays recorded for this period.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+            {salesReport.error ? (
+              <p role="alert" className="mt-4 text-sm text-destructive">
+                {salesReport.error}
+              </p>
+            ) : (
+              <p className="mt-3 text-sm font-bold">
+                Stays: {salesReport.rows.length} · Nights:{" "}
+                {salesReport.rows.reduce((sum, row) => sum + row.nights, 0)} · Revenue:{" "}
+                {money(salesReport.rows.reduce((sum, row) => sum + row.revenue, 0))} · Payments:{" "}
+                {money(salesReport.rows.reduce((sum, row) => sum + row.amountPaid, 0))} ·
+                Outstanding: {money(salesReport.rows.reduce((sum, row) => sum + row.balance, 0))} ·
+                Printed by {printedBy}
+              </p>
             )}
           </section>
         </>
       ) : (
         <section className="rounded-2xl border bg-card p-5 shadow-sm">
           <h2 className="flex items-center gap-2 text-lg font-bold">
-            <FileSpreadsheet className="h-5 w-5 text-primary" /> Restaurant Sales Report
+            <FileSpreadsheet className="h-5 w-5 text-primary" /> {restaurantTitle} Report
           </h2>
           <p className="mt-1 text-sm text-muted-foreground">
-            Includes restaurant, bar, and room-service sales. Laundry is excluded.
+            {reportType === "bar-sales"
+              ? "Bar sales only. Laundry is excluded."
+              : "Includes restaurant and room-service sales. Bar transactions are in Bar Sales."}
           </p>
           <div className="mt-4 flex flex-wrap items-end gap-3">
-            <div>
-              <Label htmlFor="restaurant-sales-month">Full month</Label>
-              <Input
-                id="restaurant-sales-month"
-                type="month"
-                value={month}
-                onChange={(e) => {
-                  setMonth(e.target.value);
-                  const range = getMonthDateRange(e.target.value);
-                  if (range) {
-                    setSFrom(range.from);
-                    setSTo(range.to);
-                  }
-                }}
-              />
-            </div>
             <div>
               <Label htmlFor="restaurant-sales-from">Date from</Label>
               <Input
                 id="restaurant-sales-from"
+                required
                 type="date"
                 value={sFrom}
                 onChange={(e) => setSFrom(e.target.value)}
@@ -394,18 +383,30 @@ export function ReportsPanel() {
               <Label htmlFor="restaurant-sales-to">Date to</Label>
               <Input
                 id="restaurant-sales-to"
+                required
                 type="date"
                 value={sTo}
                 onChange={(e) => setSTo(e.target.value)}
               />
             </div>
-            <Button onClick={() => void exportRestaurantExcel()}>
+            <Button
+              disabled={!sFrom || !sTo || sFrom > sTo}
+              onClick={() => void exportRestaurantExcel()}
+            >
               <Download /> Export Excel
             </Button>
-            <Button variant="outline" onClick={() => exportRestaurantPdf()}>
+            <Button
+              disabled={!sFrom || !sTo || sFrom > sTo}
+              variant="outline"
+              onClick={() => exportRestaurantPdf()}
+            >
               <FileText /> Export PDF
             </Button>
-            <Button variant="outline" onClick={() => exportRestaurantPdf(true)}>
+            <Button
+              disabled={!sFrom || !sTo || sFrom > sTo}
+              variant="outline"
+              onClick={() => exportRestaurantPdf(true)}
+            >
               <Printer /> Print PDF
             </Button>
           </div>
@@ -418,24 +419,38 @@ export function ReportsPanel() {
               <table className="w-full min-w-[1500px] text-left text-xs">
                 <thead className="bg-report-blue text-primary-foreground">
                   <tr>
-                    {[
-                      "Date",
-                      "Room Number",
-                      "Item Name",
-                      "Qty",
-                      "Price",
-                      "Beverages and Other",
-                      "Bev. and Other Price",
-                      "Qty",
-                      "Room Service",
-                      "Room Service Qty",
-                      "Total Sales Qty",
-                      "Total Sales",
-                      "Payment Method",
-                      "Status",
-                      "Comments",
-                      "Receipt Number",
-                    ].map((header, index) => (
+                    {(reportType === "bar-sales"
+                      ? [
+                          "Date",
+                          "Room Number",
+                          "Item Name",
+                          "Qty",
+                          "Price",
+                          "Total Sales",
+                          "Payment Method",
+                          "Status",
+                          "Comments",
+                          "Receipt Number",
+                        ]
+                      : [
+                          "Date",
+                          "Room Number",
+                          "Item Name",
+                          "Qty",
+                          "Price",
+                          "Beverages and Other",
+                          "Bev. and Other Price",
+                          "Qty",
+                          "Room Service",
+                          "Room Service Qty",
+                          "Total Sales Qty",
+                          "Total Sales",
+                          "Payment Method",
+                          "Status",
+                          "Comments",
+                          "Receipt Number",
+                        ]
+                    ).map((header, index) => (
                       <th key={`${header}-${index}`} className="p-2">
                         {header}
                       </th>
@@ -443,32 +458,57 @@ export function ReportsPanel() {
                   </tr>
                 </thead>
                 <tbody>
-                  {restaurantReport.rows.map((row, index) => (
-                    <tr key={row.receiptNumber} className={index % 2 ? "bg-muted" : "bg-card"}>
-                      <td className="p-2">{row.date}</td>
-                      <td className="p-2">{row.roomNumber}</td>
-                      <td className="p-2">{row.itemName}</td>
-                      <td className="p-2">{row.quantity || ""}</td>
-                      <td className="p-2">{row.quantity ? money(row.price) : ""}</td>
-                      <td className="p-2">{row.beveragesAndOther}</td>
-                      <td className="p-2">
-                        {row.beveragesQuantity ? money(row.beveragesPrice) : ""}
-                      </td>
-                      <td className="p-2">{row.beveragesQuantity || ""}</td>
-                      <td className="p-2">{row.roomService}</td>
-                      <td className="p-2">{row.roomServiceQuantity || ""}</td>
-                      <td className="p-2">{row.totalQuantity}</td>
-                      <td className="p-2">{money(row.totalSales)}</td>
-                      <td className="p-2">{row.paymentMethod}</td>
-                      <td className="p-2">{row.status}</td>
-                      <td className="p-2">{row.comments}</td>
-                      <td className="p-2">{row.receiptNumber}</td>
-                    </tr>
-                  ))}
+                  {restaurantReport.rows.map((row, index) => {
+                    const values =
+                      reportType === "bar-sales"
+                        ? [
+                            row.date,
+                            row.roomNumber,
+                            row.itemName,
+                            row.quantity || "",
+                            row.quantity ? money(row.price) : "",
+                            money(row.totalSales),
+                            row.paymentMethod,
+                            row.status,
+                            row.comments,
+                            row.receiptNumber,
+                          ]
+                        : [
+                            row.date,
+                            row.roomNumber,
+                            row.itemName,
+                            row.quantity || "",
+                            row.quantity ? money(row.price) : "",
+                            row.beveragesAndOther,
+                            row.beveragesQuantity ? money(row.beveragesPrice) : "",
+                            row.beveragesQuantity || "",
+                            row.roomService,
+                            row.roomServiceQuantity || "",
+                            row.totalQuantity,
+                            money(row.totalSales),
+                            row.paymentMethod,
+                            row.status,
+                            row.comments,
+                            row.receiptNumber,
+                          ];
+                    return (
+                      <tr key={row.receiptNumber} className={index % 2 ? "bg-muted" : "bg-card"}>
+                        {values.map((value, valueIndex) => (
+                          <td key={`${row.receiptNumber}-${valueIndex}`} className="p-2">
+                            {value}
+                          </td>
+                        ))}
+                      </tr>
+                    );
+                  })}
                   {!restaurantReport.rows.length && (
                     <tr>
-                      <td colSpan={16} className="p-6 text-center text-muted-foreground">
-                        No restaurant sales recorded for this period.
+                      <td
+                        colSpan={reportType === "bar-sales" ? 10 : 16}
+                        className="p-6 text-center text-muted-foreground"
+                      >
+                        No {reportType === "bar-sales" ? "bar" : "restaurant"} sales recorded for
+                        this period.
                       </td>
                     </tr>
                   )}
