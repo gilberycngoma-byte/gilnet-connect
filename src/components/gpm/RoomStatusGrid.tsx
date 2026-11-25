@@ -23,6 +23,8 @@ import { keys, useStored } from "@/lib/db";
 import {
   formatLocalDateTime,
   money,
+  daysRemaining,
+  paidNights,
   paymentPlanFor,
   reservationPaid,
   reservationTotal,
@@ -208,8 +210,24 @@ export function RoomStatusGrid({
             </span>
             {stay && (
               <>
+                {stay.team_members?.map((member) => (
+                  <span key={member.id} className="text-xs opacity-90">
+                    {member.name} · {member.title}
+                    {member.isLeader ? " · Team leader" : ""}
+                  </span>
+                ))}
                 <span className="text-xs opacity-90">
                   Checked in {formatLocalDateTime(stay.confirmed_at) || "time not recorded"}
+                </span>
+                <span className="text-xs font-semibold opacity-95">
+                  {daysRemaining(stay.check_out_date, today) === 0
+                    ? stay.check_out_date < today
+                      ? `Checkout overdue · ${Math.ceil((Date.parse(`${today}T00:00:00Z`) - Date.parse(`${stay.check_out_date}T00:00:00Z`)) / 86400000)} days`
+                      : "Checkout today"
+                    : `${daysRemaining(stay.check_out_date, today)} days remaining`}
+                  {" · "}
+                  {paidNights(stay)}/{nightsBetween(stay.check_in_date, stay.check_out_date)} nights
+                  paid
                 </span>
                 <span className="text-xs opacity-90">
                   {stay.payment_plan ??

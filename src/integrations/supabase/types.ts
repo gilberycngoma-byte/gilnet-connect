@@ -264,6 +264,7 @@ export type Database = {
       staff_attendance: {
         Row: {
           check_in: string;
+          check_in_method: string;
           check_out: string | null;
           created_at: string;
           department: string;
@@ -278,10 +279,11 @@ export type Database = {
           shift_pattern: string;
           shift_start: string | null;
           staff_name: string;
-          user_id: string;
+          user_id: string | null;
         };
         Insert: {
           check_in?: string;
+          check_in_method?: string;
           check_out?: string | null;
           created_at?: string;
           department: string;
@@ -296,10 +298,11 @@ export type Database = {
           shift_pattern?: string;
           shift_start?: string | null;
           staff_name: string;
-          user_id?: string;
+          user_id?: string | null;
         };
         Update: {
           check_in?: string;
+          check_in_method?: string;
           check_out?: string | null;
           created_at?: string;
           department?: string;
@@ -314,7 +317,7 @@ export type Database = {
           shift_pattern?: string;
           shift_start?: string | null;
           staff_name?: string;
-          user_id?: string;
+          user_id?: string | null;
         };
         Relationships: [];
       };

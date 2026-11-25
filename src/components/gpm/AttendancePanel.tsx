@@ -15,6 +15,7 @@ import { useSession } from "@/lib/auth";
 import { addNotice } from "@/lib/actions";
 import {
   attendanceBoard,
+  attendanceNetworkStatus,
   checkIn,
   checkOut,
   currentAttendanceDate,
@@ -24,6 +25,7 @@ import {
   type AttendanceRow,
 } from "@/lib/attendance.functions";
 import {
+  attendanceForDateOrOpenShift,
   attendanceState,
   DEFAULT_GRACE_MINUTES,
   DEFAULT_REPORTING_TIME,
@@ -67,7 +69,11 @@ export function AttendancePanel() {
         },
       }),
   });
-  const ownAttendance = data?.rows.find((row) => row.user_id === staffId);
+  const networkStatus = useQuery({
+    queryKey: ["attendance-network-status"],
+    queryFn: attendanceNetworkStatus,
+  });
+  const ownAttendance = data ? attendanceForDateOrOpenShift(data.rows, staffId, date) : undefined;
   const isToday = date === currentAttendanceDate();
   const ownDepartment =
     data?.roster.find((member) => member.id === staffId)?.department ??
@@ -93,6 +99,22 @@ export function AttendancePanel() {
     attendance: data?.rows.find((row) => row.user_id === member.id) ?? null,
     shift: data?.shifts.find((shift) => shift.department === member.department),
   }));
+  const visibleStaffIds = new Set(roster.map((member) => member.id));
+  const archivedRows = data?.canManage
+    ? data.rows
+        .filter((row) => !row.user_id || !visibleStaffIds.has(row.user_id))
+        .map((row) => ({
+          member: {
+            id: `history-${row.id}`,
+            name: row.staff_name,
+            department: row.department,
+            role: "Former staff",
+          },
+          attendance: row,
+          shift: undefined,
+        }))
+    : [];
+  visibleRows.push(...archivedRows);
   const reportedCount = data?.canManage
     ? visibleRows.filter(({ attendance }) => attendance?.check_in).length
     : null;
@@ -130,9 +152,14 @@ export function AttendancePanel() {
             is_check_in_notice: true,
           });
         }
+        toast.success(
+          attendance.check_in_method === "Wi-Fi"
+            ? "Attendance recorded on registered office Wi-Fi."
+            : "Attendance recorded manually.",
+        );
       } else await checkOut();
       await refetch();
-      toast.success(action === "checkIn" ? "Attendance recorded." : "Check-out recorded.");
+      if (action === "checkOut") toast.success("Check-out recorded.");
     } catch (cause) {
       toast.error(cause instanceof Error ? cause.message : "Could not update attendance.");
     } finally {
@@ -213,7 +240,13 @@ export function AttendancePanel() {
             onClick={() => void run("checkIn")}
           >
             <LogIn className="mr-1 h-4 w-4" />
-            {ownAttendance ? "Reported today" : "Check In"}
+            {ownAttendance
+              ? ownAttendance.shift_date === date
+                ? "Reported today"
+                : ownAttendance.shift_pattern === "Night"
+                  ? "Night shift in progress"
+                  : "Shift in progress"
+              : "Check In"}
           </Button>
           <Button
             variant="outline"
@@ -225,6 +258,21 @@ export function AttendancePanel() {
             Check Out
           </Button>
         </div>
+        {ownAttendance && !ownAttendance.check_out && ownAttendance.shift_date !== date && (
+          <p role="status" className="w-full text-sm text-muted-foreground">
+            Your open shift started on {ownAttendance.shift_date}. Checking out will finish this
+            same record.
+          </p>
+        )}
+        {!data?.canManage && (
+          <p className="w-full text-xs text-muted-foreground">
+            {networkStatus.data?.allowed
+              ? "Registered office Wi-Fi detected; this check-in will be marked Wi-Fi."
+              : networkStatus.error
+                ? "Wi-Fi status is unavailable; manual check-in is still available."
+                : "Manual check-in is available when you are away from registered office Wi-Fi."}
+          </p>
+        )}
       </section>
 
       {error && (
@@ -327,8 +375,10 @@ export function AttendancePanel() {
               {[
                 "Staff",
                 "Department",
+                "Shift Date",
                 "Check In",
                 "Check Out",
+                "Recorded Via",
                 "Hours",
                 "Late",
                 "Status",
@@ -343,7 +393,7 @@ export function AttendancePanel() {
           <tbody>
             {isPending && (
               <tr>
-                <td colSpan={8} className="px-3 py-6 text-center text-muted-foreground">
+                <td colSpan={10} className="px-3 py-6 text-center text-muted-foreground">
                   Loading attendance…
                 </td>
               </tr>
@@ -363,8 +413,12 @@ export function AttendancePanel() {
                 >
                   <td className="px-3 py-2 font-semibold">{member.name}</td>
                   <td className="px-3 py-2">{member.department}</td>
+                  <td className="whitespace-nowrap px-3 py-2">{attendance?.shift_date ?? date}</td>
                   <td className="px-3 py-2">{clock(attendance?.check_in)}</td>
                   <td className="px-3 py-2">{clock(attendance?.check_out)}</td>
+                  <td className="whitespace-nowrap px-3 py-2">
+                    {attendance?.check_in_method ?? "—"}
+                  </td>
                   <td className="px-3 py-2">
                     {attendance
                       ? workedHours(attendance.check_in, attendance.check_out) || "—"

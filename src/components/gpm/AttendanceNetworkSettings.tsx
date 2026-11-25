@@ -60,8 +60,8 @@ export function AttendanceNetworkSettings() {
           <h2 className="font-bold">Company Wi-Fi for attendance</h2>
         </div>
         <p className="mt-1 text-xs text-muted-foreground">
-          Add a network from the property office. Staff can check in and out only while connected to
-          an allowed office network.
+          Check-ins from an allowed office network are marked Wi-Fi. Staff can check in manually
+          when the registered network is unavailable; both methods keep the same attendance record.
         </p>
       </div>
       <ol className="list-decimal space-y-1 pl-5 text-sm text-muted-foreground">

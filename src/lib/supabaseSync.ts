@@ -12,7 +12,7 @@ import { listPrivateMessages } from "./messages.functions";
 import { isMessageSentByStaff, isPrivateMessageForStaff } from "./privateMessages";
 import { flushPendingPropertyActivities } from "./activity";
 
-type Kind = "rooms" | "reservations" | "notices" | "messages" | "menu" | "sales";
+type Kind = "rooms" | "reservations" | "notices" | "messages" | "menu" | "sales" | "payments";
 type Row = {
   id?: string;
   number?: string;
@@ -216,7 +216,15 @@ export function startSyncLoop() {
     const session = getCurrentUser();
     if (!session || !detail?.sync || !Array.isArray(detail.value)) return;
     const code = session.property_code;
-    const kinds: Kind[] = ["rooms", "reservations", "notices", "messages", "menu", "sales"];
+    const kinds: Kind[] = [
+      "rooms",
+      "reservations",
+      "notices",
+      "messages",
+      "menu",
+      "sales",
+      "payments",
+    ];
     const kind = kinds.find((candidate) =>
       candidate === "messages"
         ? detail.key.startsWith(`gilnet_cloud250_messages_${code}_`) ||
@@ -228,6 +236,15 @@ export function startSyncLoop() {
     const before = (Array.isArray(detail.previous) ? detail.previous : []) as Row[];
     const after = detail.value as Row[];
     const id = (row: Row) => String(kind === "rooms" ? row.number : row.id);
+    const removedHistory = before.filter(
+      (row) =>
+        (kind === "payments" || kind === "reservations") &&
+        !after.some((item) => id(item) === id(row)),
+    );
+    if (removedHistory.length) {
+      write(detail.key, [...after, ...removedHistory], false);
+      return;
+    }
     const queue = read<Outbox>(keys.outbox(code), {});
     for (const row of after) {
       if (JSON.stringify(before.find((prior) => id(prior) === id(row))) !== JSON.stringify(row)) {
@@ -657,7 +674,27 @@ export async function synchronize() {
       if (page.data.length < 1000) break;
     }
 
-    const pending = read<Outbox>(keys.outbox(code), {});
+    const existingCloudPaymentIds = new Set(
+      all.filter((row) => row.kind === "payments").map((row) => row.id),
+    );
+    const paymentKey = keys.payments(code);
+    const queuedPayments = read<Outbox>(keys.outbox(code), {});
+    for (const payment of read<Row[]>(paymentKey, [])) {
+      const paymentId = String(payment.id);
+      const key = `payments:${paymentId}`;
+      if (payment.id && !existingCloudPaymentIds.has(paymentId) && !queuedPayments[key]) {
+        queuedPayments[key] = {
+          kind: "payments",
+          id: paymentId,
+          payload: payment,
+          deleted: false,
+          localKey: paymentKey,
+          basePayload: null,
+        };
+      }
+    }
+    write(keys.outbox(code), queuedPayments, false);
+    const pending = queuedPayments;
     for (const kind of [
       "rooms",
       "reservations",
@@ -665,6 +702,7 @@ export async function synchronize() {
       "messages",
       "menu",
       "sales",
+      "payments",
     ] as Kind[]) {
       const groups = kind === "messages" ? [...DEPARTMENTS] : [undefined];
       for (const department of groups) {

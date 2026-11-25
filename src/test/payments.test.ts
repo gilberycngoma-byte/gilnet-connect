@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { paymentPlanFor, reservationPaymentPlan } from "@/lib/payments";
+import { daysRemaining, paidNights, paymentPlanFor, reservationPaymentPlan } from "@/lib/payments";
+import { generateGuestPaymentInvoicePdf } from "@/lib/guestPaymentInvoice";
 import type { Reservation } from "@/lib/types";
 
 describe("guest payment plans", () => {
@@ -7,6 +8,36 @@ describe("guest payment plans", () => {
     expect(paymentPlanFor(100, 100)).toBe("Full");
     expect(paymentPlanFor(25, 100)).toBe("Partial");
     expect(paymentPlanFor(0, 100)).toBe("Pay Later");
+  });
+
+  it("calculates days remaining and fully paid nights for a long stay", () => {
+    expect(daysRemaining("2026-10-04", "2026-10-01")).toBe(3);
+    expect(daysRemaining("2026-10-01", "2026-10-01")).toBe(0);
+    const stay: Reservation = {
+      id: "long-stay",
+      property_code: "TEST",
+      guest_name: "Guest",
+      room_number: "01",
+      preferred_room: "01",
+      check_in_date: "2026-10-01",
+      check_out_date: "2026-10-04",
+      num_guests: 1,
+      status: "Confirmed Check-In",
+      payment_status: "Unpaid",
+      total_amount: 300,
+      rate: 100,
+      amount_paid: 200,
+      confirmed_by: "Front Desk",
+      confirmed_at: null,
+      cancellation_reason: null,
+      noShowReason: null,
+      noShowFee: null,
+      noShowAt: null,
+      created_at: "2026-10-01T10:00:00.000Z",
+    };
+
+    expect(paidNights(stay)).toBe(2);
+    expect(paidNights({ ...stay, amount_paid: 300 })).toBe(3);
   });
 
   it("uses a saved plan when present and derives one for older reservations", () => {
@@ -34,5 +65,49 @@ describe("guest payment plans", () => {
 
     expect(reservationPaymentPlan(reservation)).toBe("Partial");
     expect(reservationPaymentPlan({ ...reservation, payment_plan: "Pay Later" })).toBe("Pay Later");
+  });
+
+  it("generates a downloadable invoice for a guest payment", () => {
+    const reservation: Reservation = {
+      id: "stay-invoice",
+      property_code: "TEST",
+      guest_name: "Guest One",
+      room_number: "04",
+      preferred_room: "04",
+      check_in_date: "2026-10-01",
+      check_out_date: "2026-10-02",
+      num_guests: 1,
+      status: "Confirmed Check-In",
+      payment_status: "Unpaid",
+      total_amount: 250,
+      amount_paid: 100,
+      confirmed_by: "Front Desk",
+      confirmed_at: null,
+      cancellation_reason: null,
+      noShowReason: null,
+      noShowFee: null,
+      noShowAt: null,
+      created_at: "2026-10-01T10:00:00.000Z",
+    };
+    const invoice = generateGuestPaymentInvoicePdf("Test Lodge", reservation, {
+      id: "payment-1",
+      property_code: "TEST",
+      guest_id: reservation.id,
+      reservation_id: reservation.id,
+      guest_name: reservation.guest_name,
+      room_number: "04",
+      amount: 100,
+      method: "Cash",
+      invoice_no: "TEST-0001",
+      date: "2026-10-01T11:00:00.000Z",
+      received_by: "Front Desk",
+      folio_total: 250,
+      balance_before: 250,
+      balance_after: 150,
+    });
+
+    expect(invoice.invoiceNumber).toBe("TEST-0001");
+    expect(invoice.filename).toBe("TEST-0001_Guest_Payment_Invoice.pdf");
+    expect(invoice.doc.getNumberOfPages()).toBeGreaterThan(0);
   });
 });

@@ -1,7 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useMemo, useState, type ComponentProps } from "react";
 import { toast } from "sonner";
-import { BedDouble, LogIn, LogOut, Phone, Users } from "lucide-react";
+import { BedDouble, Download, LogIn, LogOut, Phone, Users } from "lucide-react";
 import { AppShell, ViaFooter } from "@/components/gpm/AppShell";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -18,17 +18,22 @@ import {
   checkOut,
   getRooms,
   recordPayment,
+  recordGroupPayment,
   updateReservationGuestDetails,
   walkInCheckIn,
+  walkInTeamCheckIn,
 } from "@/lib/actions";
 import { useSession } from "@/lib/auth";
 import { keys, read, uid, useStored, write } from "@/lib/db";
+import { generateGuestPaymentInvoicePdf } from "@/lib/guestPaymentInvoice";
 import {
   PAYMENT_METHODS,
+  daysRemaining,
   money,
   nextReceiptNo,
   nightsBetween,
   paymentPlanFor,
+  paidNights,
   reservationPaid,
   reservationTotal,
   roomLabel,
@@ -44,7 +49,15 @@ import {
   type SaleMethod,
 } from "@/lib/restaurant";
 import { APP_NAME } from "@/lib/version";
-import type { GuestProfile, Property, Reservation, Room } from "@/lib/types";
+import type {
+  GuestProfile,
+  PaymentRecord,
+  Property,
+  Reservation,
+  Room,
+  SavedTeamRoster,
+  TeamMember,
+} from "@/lib/types";
 
 export const Route = createFileRoute("/frontdesk")({
   validateSearch: (s: Record<string, unknown>): { room?: string } =>
@@ -98,6 +111,8 @@ function FrontDesk() {
   const reservations = useStored<Reservation[]>(keys.reservations(code), []);
   const profiles = useStored<GuestProfile[]>(keys.guestProfiles(code), []);
   const sales = useStored<Sale[]>(keys.sales(code), []);
+  const payments = useStored<PaymentRecord[]>(keys.payments(code), []);
+  const teamRosters = useStored<SavedTeamRoster[]>(keys.teamRosters(code), []);
   const menu = useStored<MenuItem[]>(keys.menu(code), []);
   const vacant = rooms.filter((r) => r.status === "Available");
   const occupied = rooms.filter((r) => r.status === "Occupied");
@@ -118,8 +133,11 @@ function FrontDesk() {
   const [paymentDueDate, setPaymentDueDate] = useState("");
   const [paymentReason, setPaymentReason] = useState("");
   const [payFor, setPayFor] = useState<Reservation | null>(null);
+  const [paymentGroup, setPaymentGroup] = useState<Reservation[]>([]);
   const [editFor, setEditFor] = useState<Reservation | null>(null);
   const [outFor, setOutFor] = useState<Reservation | null>(null);
+  const [checkoutGroup, setCheckoutGroup] = useState<Reservation[]>([]);
+  const [teamCheckInOpen, setTeamCheckInOpen] = useState(false);
   const [contactName, setContactName] = useState("");
   const [contactPhone, setContactPhone] = useState("");
   const [contactSearch, setContactSearch] = useState("");
@@ -146,12 +164,27 @@ function FrontDesk() {
   const paidNow = method === "Complimentary" || method === "Pending" ? 0 : Number(paid) || 0;
   const balance = Math.max(0, total - paidNow);
   const suggest = () =>
-    nextReceiptNo(
-      property?.name ?? code,
-      reservations.map((r) => r.receipt_no),
-    );
+    nextReceiptNo(property?.name ?? code, [
+      ...reservations.map((r) => r.receipt_no),
+      ...payments.map((payment) => payment.invoice_no),
+      ...sales.map((sale) => sale.receipt_no),
+    ]);
 
   const inHouse = reservations.filter((r) => r.status === "Confirmed Check-In");
+  const checkoutReservations = checkoutGroup.length ? checkoutGroup : outFor ? [outFor] : [];
+  const checkoutTotal = checkoutReservations.reduce(
+    (sum, reservation) => sum + roomFolio(reservation, sales),
+    0,
+  );
+  const checkoutPaid = checkoutReservations.reduce(
+    (sum, reservation) => sum + reservationPaid(reservation),
+    0,
+  );
+  const checkoutBalance = Math.max(0, checkoutTotal - checkoutPaid);
+  const groupFor = (reservation: Reservation) =>
+    reservation.group_id
+      ? reservations.filter((item) => item.group_id === reservation.group_id)
+      : [reservation];
   const shownGuestContacts = useMemo(() => {
     const query = contactSearch.trim().toLowerCase();
     return [...profiles]
@@ -405,6 +438,11 @@ function FrontDesk() {
             <p className="text-xs text-muted-foreground">{s.label}</p>
           </div>
         ))}
+      </div>
+      <div className="mb-4 flex justify-end">
+        <Button type="button" variant="outline" onClick={() => setTeamCheckInOpen(true)}>
+          Team check-in · select multiple rooms
+        </Button>
       </div>
 
       <section className="rounded-3xl border bg-card p-5 shadow-sm md:p-6">
@@ -699,22 +737,32 @@ function FrontDesk() {
       <section className="mt-8 rounded-3xl border bg-card p-5 shadow-sm">
         <h2 className="mb-4 text-xl font-bold">Current guests</h2>
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[760px] text-left text-sm">
+          <table className="w-full min-w-[1000px] text-left text-sm">
             <thead className="border-b text-xs uppercase tracking-wider text-muted-foreground">
               <tr>
-                {["Guest", "Room", "Dates", "Nights", "PAX", "Total", "Paid", "Balance", ""].map(
-                  (h) => (
-                    <th key={h} className="p-3">
-                      {h}
-                    </th>
-                  ),
-                )}
+                {[
+                  "Guest / team",
+                  "Room",
+                  "Dates",
+                  "Nights",
+                  "Days left",
+                  "Nights paid",
+                  "PAX",
+                  "Total",
+                  "Paid",
+                  "Balance",
+                  "",
+                ].map((h) => (
+                  <th key={h} className="p-3">
+                    {h}
+                  </th>
+                ))}
               </tr>
             </thead>
             <tbody>
               {!inHouse.length && (
                 <tr>
-                  <td colSpan={9} className="p-6 text-center text-muted-foreground">
+                  <td colSpan={11} className="p-6 text-center text-muted-foreground">
                     No guests checked in.
                   </td>
                 </tr>
@@ -725,7 +773,16 @@ function FrontDesk() {
                 return (
                   <tr key={r.id} className="border-b">
                     <td className="p-3">
-                      <p className="font-semibold">{r.guest_name}</p>
+                      <p className="font-semibold">{r.group_name ?? r.guest_name}</p>
+                      {r.group_id && (
+                        <p className="text-xs text-primary">Team · {groupFor(r).length} rooms</p>
+                      )}
+                      {r.team_members?.map((member) => (
+                        <p key={member.id} className="text-xs text-muted-foreground">
+                          {member.name} · {member.title}
+                          {member.isLeader ? " · Team leader" : ""}
+                        </p>
+                      ))}
                       <p className="text-xs text-muted-foreground">{r.phone ?? ""}</p>
                     </td>
                     <td className="p-3">{roomLabel(r.room_number ?? "-")}</td>
@@ -733,6 +790,16 @@ function FrontDesk() {
                       {r.check_in_date} → {scheduledCheckout(r.check_out_date, r.check_out_time)}
                     </td>
                     <td className="p-3">{nightsBetween(r.check_in_date, r.check_out_date)}</td>
+                    <td className="p-3">
+                      {daysRemaining(r.check_out_date, today) === 0
+                        ? r.check_out_date < today
+                          ? "Overdue"
+                          : "Today"
+                        : daysRemaining(r.check_out_date, today)}
+                    </td>
+                    <td className="p-3">
+                      {paidNights(r)}/{nightsBetween(r.check_in_date, r.check_out_date)}
+                    </td>
                     <td className="p-3">{r.num_guests}</td>
                     <td className="p-3">{money(folio)}</td>
                     <td className="p-3">{money(p)}</td>
@@ -742,15 +809,25 @@ function FrontDesk() {
                         <Button size="sm" variant="outline" onClick={() => setEditFor(r)}>
                           Edit guest
                         </Button>
-                        <Button size="sm" variant="outline" onClick={() => setPayFor(r)}>
-                          Payment
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => {
+                            setPaymentGroup(groupFor(r));
+                            setPayFor(r);
+                          }}
+                        >
+                          {r.group_id ? "Team payment" : "Payment"}
                         </Button>
                         <Button
                           size="sm"
                           className="bg-brand-navy text-primary-foreground hover:bg-brand-navy/90"
-                          onClick={() => setOutFor(r)}
+                          onClick={() => {
+                            setCheckoutGroup(groupFor(r));
+                            setOutFor(r);
+                          }}
                         >
-                          Check-Out
+                          {r.group_id ? "Check out team" : "Check-Out"}
                         </Button>
                       </div>
                     </td>
@@ -848,7 +925,26 @@ function FrontDesk() {
         </div>
       </section>
 
-      <PaymentDialog res={payFor} sales={sales} suggest={suggest} onClose={() => setPayFor(null)} />
+      <PaymentDialog
+        res={payFor}
+        groupReservations={paymentGroup}
+        sales={sales}
+        payments={payments}
+        propertyName={property?.name ?? code}
+        suggest={suggest}
+        onClose={() => {
+          setPayFor(null);
+          setPaymentGroup([]);
+        }}
+      />
+      <TeamCheckInDialog
+        open={teamCheckInOpen}
+        propertyCode={code}
+        propertyName={property?.name ?? code}
+        rooms={vacant}
+        savedRosters={teamRosters}
+        onClose={() => setTeamCheckInOpen(false)}
+      />
       {editFor && (
         <GuestDetailsDialog
           key={editFor.id}
@@ -858,32 +954,56 @@ function FrontDesk() {
           onSave={saveGuestDetails}
         />
       )}
-      <Dialog open={!!outFor} onOpenChange={(o) => !o && setOutFor(null)}>
+      <Dialog
+        open={!!outFor}
+        onOpenChange={(o) => {
+          if (!o) {
+            setOutFor(null);
+            setCheckoutGroup([]);
+          }
+        }}
+      >
         <DialogContent className="rounded-3xl">
           <DialogHeader>
-            <DialogTitle>Check out {outFor?.guest_name}?</DialogTitle>
+            <DialogTitle>
+              Check out {outFor?.group_name ?? outFor?.guest_name}
+              {checkoutReservations.length > 1 ? ` · ${checkoutReservations.length} rooms` : ""}?
+            </DialogTitle>
           </DialogHeader>
           {outFor && (
             <p className="text-sm">
-              Room {roomLabel(outFor.room_number ?? "-")} · Balance{" "}
-              <b>{money(Math.max(0, roomFolio(outFor, sales) - reservationPaid(outFor)))}</b>. The
-              room will be marked Needs Cleaning.
+              Rooms{" "}
+              <b>
+                {checkoutReservations
+                  .map((reservation) =>
+                    roomLabel(reservation.room_number ?? reservation.preferred_room ?? "-"),
+                  )
+                  .join(", ")}
+              </b>{" "}
+              · Balance <b>{money(checkoutBalance)}</b>. All selected rooms will be marked Needs
+              Cleaning.
             </p>
           )}
           {outFor && (
             <div className="rounded-xl border bg-brand-soft p-4 text-sm">
               <p className="mb-2 font-semibold">Folio breakdown</p>
               {[
-                ["Room", reservationTotal(outFor)],
+                [
+                  "Room",
+                  checkoutReservations.reduce(
+                    (sum, reservation) => sum + reservationTotal(reservation),
+                    0,
+                  ),
+                ],
                 [
                   "Bar / Restaurant / Extras",
-                  sales
-                    .filter(
-                      (sale) => sale.reservation_id === outFor.id && sale.method === "Room Charge",
-                    )
-                    .reduce((sum, sale) => sum + sale.total, 0),
+                  checkoutTotal -
+                    checkoutReservations.reduce(
+                      (sum, reservation) => sum + reservationTotal(reservation),
+                      0,
+                    ),
                 ],
-                ["Paid", reservationPaid(outFor)],
+                ["Paid", checkoutPaid],
               ].map(([label, value]) => (
                 <div
                   key={String(label)}
@@ -895,7 +1015,7 @@ function FrontDesk() {
               ))}
             </div>
           )}
-          {outFor && roomFolio(outFor, sales) > reservationPaid(outFor) && (
+          {outFor && checkoutBalance > 0 && (
             <>
               <Label htmlFor="checkout-due-date">Balance due date</Label>
               <Input
@@ -916,23 +1036,36 @@ function FrontDesk() {
           <Button
             className="rounded-full"
             disabled={
-              !!outFor &&
-              roomFolio(outFor, sales) > reservationPaid(outFor) &&
-              (!checkoutDueDate || !checkoutReason.trim())
+              !!outFor && checkoutBalance > 0 && (!checkoutDueDate || !checkoutReason.trim())
             }
             onClick={() => {
               try {
-                const rm = outFor && getRooms().find((x) => x.number === outFor.room_number);
-                if (rm && outFor) {
-                  const total = roomFolio(outFor, sales);
-                  checkOut(rm, total > reservationPaid(outFor) ? "Unpaid" : "Paid", {
-                    total,
-                    payment_due_date: checkoutDueDate,
-                    payment_reason: checkoutReason,
+                if (outFor) {
+                  const currentRooms = getRooms();
+                  const roomsToCheckOut = checkoutReservations.map((reservation) => {
+                    const room = currentRooms.find((item) => item.reservationId === reservation.id);
+                    if (!room)
+                      throw new Error(
+                        `Room for ${reservation.group_name ?? reservation.guest_name} was not found.`,
+                      );
+                    return { reservation, room };
                   });
-                  toast.success(`${outFor.guest_name} checked out.`);
+                  for (const { reservation, room } of roomsToCheckOut) {
+                    const total = roomFolio(reservation, sales);
+                    checkOut(room, total > reservationPaid(reservation) ? "Unpaid" : "Paid", {
+                      total,
+                      payment_due_date: checkoutDueDate,
+                      payment_reason: checkoutReason,
+                    });
+                  }
+                  toast.success(
+                    checkoutReservations.length > 1
+                      ? `${outFor.group_name ?? outFor.guest_name} checked out of all rooms.`
+                      : `${outFor.guest_name} checked out.`,
+                  );
                 }
                 setOutFor(null);
+                setCheckoutGroup([]);
                 setCheckoutDueDate("");
                 setCheckoutReason("");
               } catch (error) {
@@ -1083,14 +1216,456 @@ function GuestDetailsDialog({
   );
 }
 
+function TeamCheckInDialog({
+  open,
+  propertyCode,
+  propertyName,
+  rooms,
+  savedRosters,
+  onClose,
+}: {
+  open: boolean;
+  propertyCode: string;
+  propertyName: string;
+  rooms: Room[];
+  savedRosters: SavedTeamRoster[];
+  onClose: () => void;
+}) {
+  const [teamName, setTeamName] = useState("");
+  const [phone, setPhone] = useState("");
+  const [selectedRooms, setSelectedRooms] = useState<string[]>([]);
+  const [rates, setRates] = useState<Record<string, string>>({});
+  const [members, setMembers] = useState<TeamMember[]>([]);
+  const [inDate, setInDate] = useState(iso(new Date()));
+  const [outDate, setOutDate] = useState(iso(new Date(Date.now() + 86400000)));
+  const [outTime, setOutTime] = useState("11:00");
+  const [method, setMethod] = useState<string>("Cash");
+  const [amountPaid, setAmountPaid] = useState("0");
+  const [receiptNo, setReceiptNo] = useState("");
+  const [dueDate, setDueDate] = useState("");
+  const [reason, setReason] = useState("");
+  const nights = nightsBetween(inDate, outDate);
+  const total = selectedRooms.reduce(
+    (sum, roomNumber) =>
+      sum +
+      (method === "Complimentary"
+        ? 0
+        : (Number(rates[roomNumber] ?? rooms.find((room) => room.number === roomNumber)?.price) ||
+            0) * nights),
+    0,
+  );
+  const paid = method === "Pending" || method === "Complimentary" ? 0 : Number(amountPaid) || 0;
+  const balance = Math.max(0, total - paid);
+  const rosterValid =
+    members.length >= selectedRooms.length &&
+    members.every(
+      (member) =>
+        member.name.trim() && member.title.trim() && selectedRooms.includes(member.room_number),
+    ) &&
+    members.some((member) => member.isLeader);
+
+  useEffect(() => {
+    if (!open) return;
+    setTeamName("");
+    setPhone("");
+    setSelectedRooms([]);
+    setRates({});
+    setMembers([]);
+    setInDate(iso(new Date()));
+    setOutDate(iso(new Date(Date.now() + 86400000)));
+    setOutTime("11:00");
+    setMethod("Cash");
+    setAmountPaid("0");
+    setReceiptNo("");
+    setDueDate("");
+    setReason("");
+  }, [open]);
+
+  const loadRoster = (name: string) => {
+    setTeamName(name);
+    const saved = savedRosters.find(
+      (roster) => roster.group_name.trim().toLowerCase() === name.trim().toLowerCase(),
+    );
+    if (saved) {
+      setMembers(
+        saved.members.map((member) => ({
+          ...member,
+          id: uid(),
+          room_number: "",
+        })),
+      );
+    }
+  };
+
+  const submit = () => {
+    try {
+      if (!teamName.trim() || !phone.trim())
+        throw new Error("Enter the team name and phone number.");
+      if (selectedRooms.length < 2) throw new Error("Select at least two vacant rooms.");
+      if (outDate <= inDate) throw new Error("Check-out must be after check-in.");
+      if (!rosterValid)
+        throw new Error("Assign every team member to a room and mark a team leader.");
+      if (paid > total) throw new Error("Payment cannot exceed the combined room total.");
+      if (balance > 0 && (!dueDate || !reason.trim()))
+        throw new Error("Enter a due date and reason for the remaining group balance.");
+      const created = walkInTeamCheckIn({
+        group_name: teamName.trim(),
+        phone: phone.trim(),
+        check_in_date: inDate,
+        check_out_date: outDate,
+        check_out_time: outTime,
+        num_guests: members.length,
+        rooms: selectedRooms.map((room_number) => ({
+          room_number,
+          rate:
+            Number(
+              rates[room_number] ?? rooms.find((room) => room.number === room_number)?.price,
+            ) || 0,
+        })),
+        amount_paid: paid,
+        payment_method: method,
+        receipt_no: receiptNo.trim(),
+        payment_due_date: dueDate,
+        payment_reason: reason,
+        team_members: members,
+      });
+      const firstReservation = created[0];
+      const payment = read<PaymentRecord[]>(keys.payments(propertyCode), []).find(
+        (entry) => entry.group_id === firstReservation?.group_id,
+      );
+      if (payment && firstReservation) {
+        const invoice = generateGuestPaymentInvoicePdf(propertyName, firstReservation, payment);
+        invoice.doc.save(invoice.filename);
+      }
+      const savedRoster: SavedTeamRoster = {
+        group_name: teamName.trim(),
+        members: members.map(({ name, title, isLeader }) => ({
+          name: name.trim(),
+          title: title.trim(),
+          isLeader,
+        })),
+        updated_at: new Date().toISOString(),
+      };
+      const rosters = read<SavedTeamRoster[]>(keys.teamRosters(propertyCode), []);
+      write(keys.teamRosters(propertyCode), [
+        savedRoster,
+        ...rosters.filter(
+          (roster) => roster.group_name.trim().toLowerCase() !== teamName.trim().toLowerCase(),
+        ),
+      ]);
+      toast.success(`${teamName.trim()} checked in to ${selectedRooms.length} rooms.`);
+      onClose();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not check in the team.");
+    }
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={(nextOpen) => !nextOpen && onClose()}>
+      <DialogContent className="max-h-[90dvh] overflow-y-auto rounded-3xl">
+        <DialogHeader>
+          <DialogTitle>Team check-in · multiple rooms</DialogTitle>
+        </DialogHeader>
+        <div className="space-y-4">
+          <div>
+            <FieldLabel htmlFor="team-name">Team name</FieldLabel>
+            <Input
+              id="team-name"
+              className="mt-1"
+              list="saved-team-rosters"
+              value={teamName}
+              onChange={(event) => loadRoster(event.target.value)}
+            />
+            <datalist id="saved-team-rosters">
+              {savedRosters.map((roster) => (
+                <option key={roster.group_name} value={roster.group_name} />
+              ))}
+            </datalist>
+          </div>
+          <div>
+            <FieldLabel htmlFor="team-phone">Team contact phone</FieldLabel>
+            <Input
+              id="team-phone"
+              className="mt-1"
+              type="tel"
+              value={phone}
+              onChange={(event) => setPhone(event.target.value)}
+            />
+          </div>
+          <div>
+            <FieldLabel>Vacant rooms and rate per night</FieldLabel>
+            <div className="mt-1 max-h-36 space-y-2 overflow-y-auto rounded-lg border p-3">
+              {rooms.map((room) => (
+                <label key={room.number} className="flex items-center gap-2 text-sm">
+                  <input
+                    type="checkbox"
+                    checked={selectedRooms.includes(room.number)}
+                    onChange={(event) => {
+                      const next = event.target.checked
+                        ? [...selectedRooms, room.number]
+                        : selectedRooms.filter((number) => number !== room.number);
+                      setSelectedRooms(next);
+                      if (event.target.checked)
+                        setRates((current) => ({
+                          ...current,
+                          [room.number]: String(room.price ?? 0),
+                        }));
+                      else
+                        setMembers((current) =>
+                          current.map((member) =>
+                            member.room_number === room.number
+                              ? { ...member, room_number: next[0] ?? "" }
+                              : member,
+                          ),
+                        );
+                    }}
+                  />
+                  <span className="min-w-24">Room {roomLabel(room.number)}</span>
+                  <Input
+                    aria-label={`Rate per night for room ${room.number}`}
+                    className="h-8 max-w-32"
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    disabled={!selectedRooms.includes(room.number)}
+                    value={rates[room.number] ?? String(room.price ?? 0)}
+                    onChange={(event) =>
+                      setRates((current) => ({ ...current, [room.number]: event.target.value }))
+                    }
+                  />
+                </label>
+              ))}
+            </div>
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <FieldLabel htmlFor="team-checkin-date">Check-in</FieldLabel>
+              <Input
+                id="team-checkin-date"
+                className="mt-1"
+                type="date"
+                value={inDate}
+                onChange={(event) => setInDate(event.target.value)}
+              />
+            </div>
+            <div>
+              <FieldLabel htmlFor="team-checkout-date">Check-out</FieldLabel>
+              <Input
+                id="team-checkout-date"
+                className="mt-1"
+                type="date"
+                min={inDate}
+                value={outDate}
+                onChange={(event) => setOutDate(event.target.value)}
+              />
+            </div>
+          </div>
+          <div>
+            <FieldLabel htmlFor="team-out-time">Check-out time</FieldLabel>
+            <Input
+              id="team-out-time"
+              className="mt-1"
+              type="time"
+              value={outTime}
+              onChange={(event) => setOutTime(event.target.value)}
+            />
+          </div>
+          <section className="space-y-3 rounded-xl border p-3">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h3 className="font-semibold">Team members and room assignment</h3>
+                <p className="text-xs text-muted-foreground">
+                  Multiple people can share one room. Mark the team leader.
+                </p>
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() =>
+                  setMembers((current) => [
+                    ...current,
+                    {
+                      id: uid(),
+                      name: "",
+                      title: "Team member",
+                      isLeader: false,
+                      room_number: selectedRooms[0] ?? "",
+                    },
+                  ])
+                }
+              >
+                Add member
+              </Button>
+            </div>
+            {members.map((member, index) => (
+              <div key={member.id} className="grid gap-2 rounded-lg bg-muted/40 p-3 sm:grid-cols-2">
+                <Input
+                  aria-label={`Team member ${index + 1} name`}
+                  placeholder="Member name"
+                  value={member.name}
+                  onChange={(event) =>
+                    setMembers((current) =>
+                      current.map((item) =>
+                        item.id === member.id ? { ...item, name: event.target.value } : item,
+                      ),
+                    )
+                  }
+                />
+                <Input
+                  aria-label={`Team member ${index + 1} role`}
+                  placeholder="Role (Coach, Captain, Doctor, Manager, Physio...)"
+                  value={member.title}
+                  onChange={(event) =>
+                    setMembers((current) =>
+                      current.map((item) =>
+                        item.id === member.id ? { ...item, title: event.target.value } : item,
+                      ),
+                    )
+                  }
+                />
+                <select
+                  aria-label={`Room for team member ${index + 1}`}
+                  className={field}
+                  value={member.room_number}
+                  onChange={(event) =>
+                    setMembers((current) =>
+                      current.map((item) =>
+                        item.id === member.id ? { ...item, room_number: event.target.value } : item,
+                      ),
+                    )
+                  }
+                >
+                  <option value="">Select room</option>
+                  {selectedRooms.map((roomNumber) => (
+                    <option key={roomNumber} value={roomNumber}>
+                      Room {roomLabel(roomNumber)}
+                    </option>
+                  ))}
+                </select>
+                <label className="flex items-center gap-2 text-sm">
+                  <input
+                    type="checkbox"
+                    checked={member.isLeader}
+                    onChange={(event) =>
+                      setMembers((current) =>
+                        current.map((item) =>
+                          item.id === member.id
+                            ? { ...item, isLeader: event.target.checked }
+                            : item,
+                        ),
+                      )
+                    }
+                  />
+                  Team leader
+                </label>
+              </div>
+            ))}
+          </section>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <FieldLabel htmlFor="team-payment-method">Payment method</FieldLabel>
+              <select
+                id="team-payment-method"
+                className={field}
+                value={method}
+                onChange={(event) => setMethod(event.target.value)}
+              >
+                {FD_METHODS.map((paymentMethod) => (
+                  <option key={paymentMethod}>{paymentMethod}</option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <FieldLabel htmlFor="team-amount-paid">Amount paid</FieldLabel>
+              <Input
+                id="team-amount-paid"
+                className="mt-1"
+                type="number"
+                min="0"
+                max={total}
+                step="0.01"
+                disabled={method === "Pending" || method === "Complimentary"}
+                value={paid}
+                onChange={(event) => setAmountPaid(event.target.value)}
+              />
+            </div>
+          </div>
+          <p className="text-sm font-semibold">
+            {selectedRooms.length} rooms · {nights} nights · Total {money(total)} · Balance{" "}
+            {money(balance)}
+          </p>
+          {paid > 0 && (
+            <div>
+              <FieldLabel htmlFor="team-receipt">Receipt / invoice number</FieldLabel>
+              <Input
+                id="team-receipt"
+                className="mt-1"
+                value={receiptNo}
+                onChange={(event) => setReceiptNo(event.target.value)}
+                placeholder="Leave blank to generate"
+              />
+            </div>
+          )}
+          {balance > 0 && (
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div>
+                <FieldLabel htmlFor="team-due-date">Balance due date</FieldLabel>
+                <Input
+                  id="team-due-date"
+                  className="mt-1"
+                  type="date"
+                  value={dueDate}
+                  onChange={(event) => setDueDate(event.target.value)}
+                />
+              </div>
+              <div>
+                <FieldLabel htmlFor="team-due-reason">Reason for balance</FieldLabel>
+                <Input
+                  id="team-due-reason"
+                  className="mt-1"
+                  value={reason}
+                  onChange={(event) => setReason(event.target.value)}
+                />
+              </div>
+            </div>
+          )}
+          <Button
+            type="button"
+            className="w-full"
+            disabled={
+              !teamName.trim() ||
+              !phone.trim() ||
+              selectedRooms.length < 2 ||
+              !rosterValid ||
+              outDate <= inDate ||
+              paid > total ||
+              (balance > 0 && (!dueDate || !reason.trim()))
+            }
+            onClick={submit}
+          >
+            Check in team
+          </Button>
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 function PaymentDialog({
   res,
+  groupReservations,
   sales,
+  payments,
+  propertyName,
   suggest,
   onClose,
 }: {
   res: Reservation | null;
+  groupReservations: Reservation[];
   sales: Sale[];
+  payments: PaymentRecord[];
+  propertyName: string;
   suggest: () => string;
   onClose: () => void;
 }) {
@@ -1099,9 +1674,26 @@ function PaymentDialog({
   const [receipt, setReceipt] = useState("");
   const [dueDate, setDueDate] = useState("");
   const [reason, setReason] = useState("");
-  const due = res ? Math.max(0, roomFolio(res, sales) - reservationPaid(res)) : 0;
-  const alreadyPaid = res ? reservationPaid(res) : 0;
+  const stayGroup = res ? (groupReservations.length ? groupReservations : [res]) : [];
+  const folioTotal = stayGroup.reduce((sum, reservation) => sum + roomFolio(reservation, sales), 0);
+  const due = Math.max(
+    0,
+    stayGroup.reduce(
+      (sum, reservation) => sum + roomFolio(reservation, sales) - reservationPaid(reservation),
+      0,
+    ),
+  );
+  const alreadyPaid = stayGroup.reduce((sum, reservation) => sum + reservationPaid(reservation), 0);
   const remaining = Math.max(0, due - (Number(amount) || 0));
+  const groupId = stayGroup[0]?.group_id;
+  const paymentHistory = payments
+    .filter((payment) =>
+      groupId
+        ? payment.group_id === groupId ||
+          stayGroup.some((reservation) => payment.reservation_id === reservation.id)
+        : payment.reservation_id === res?.id || payment.guest_id === res?.id,
+    )
+    .sort((left, right) => right.date.localeCompare(left.date));
   return (
     <Dialog
       open={!!res}
@@ -1117,14 +1709,24 @@ function PaymentDialog({
     >
       <DialogContent className="rounded-3xl">
         <DialogHeader>
-          <DialogTitle>Record payment · {res?.guest_name}</DialogTitle>
+          <DialogTitle>
+            Record {groupId ? "team payment" : "payment"} ·{" "}
+            {groupId ? (stayGroup[0]?.group_name ?? res?.guest_name) : res?.guest_name}
+          </DialogTitle>
         </DialogHeader>
         {res && (
           <div className="rounded-xl border bg-brand-soft p-3 text-sm">
             <p className="mb-2 font-semibold">Payment balance</p>
             {[
-              ["Accommodation total", reservationTotal(res)],
-              ["Additional room charges", roomFolio(res, sales) - reservationTotal(res)],
+              [
+                "Accommodation total",
+                stayGroup.reduce((sum, reservation) => sum + reservationTotal(reservation), 0),
+              ],
+              [
+                "Additional room charges",
+                folioTotal -
+                  stayGroup.reduce((sum, reservation) => sum + reservationTotal(reservation), 0),
+              ],
               ["Already paid", alreadyPaid],
               ["Balance before this payment", due],
               ["Balance after this payment", remaining],
@@ -1138,6 +1740,48 @@ function PaymentDialog({
               </div>
             ))}
           </div>
+        )}
+        {res && (
+          <section className="space-y-2">
+            <h3 className="font-semibold">Payment history and invoices</h3>
+            {!paymentHistory.length ? (
+              <p className="rounded-lg border p-3 text-sm text-muted-foreground">
+                No payment history recorded for this stay yet.
+              </p>
+            ) : (
+              <ul className="max-h-48 space-y-2 overflow-y-auto">
+                {paymentHistory.map((payment) => (
+                  <li
+                    key={payment.id}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-3 text-sm"
+                  >
+                    <div>
+                      <p className="font-semibold">
+                        {money(payment.amount)} · {payment.method}
+                      </p>
+                      <p className="text-muted-foreground">
+                        {new Date(payment.date).toLocaleString()} · Invoice{" "}
+                        {payment.invoice_no ?? payment.reference ?? payment.id} · Balance{" "}
+                        {money(payment.balance_after ?? 0)}
+                      </p>
+                    </div>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => {
+                        if (!res) return;
+                        const invoice = generateGuestPaymentInvoicePdf(propertyName, res, payment);
+                        invoice.doc.save(invoice.filename);
+                      }}
+                    >
+                      <Download className="h-4 w-4" /> Invoice
+                    </Button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
         )}
         <Label htmlFor="pay-amt">Payment amount (K)</Label>
         <Input
@@ -1192,13 +1836,25 @@ function PaymentDialog({
           }
           onClick={() => {
             try {
-              if (res)
-                recordPayment(res, Number(amount), method, receipt.trim(), {
-                  total: roomFolio(res, sales),
-                  payment_due_date: dueDate,
-                  payment_reason: reason,
-                });
-              toast.success("Payment recorded.");
+              if (!res) return;
+              const payment =
+                stayGroup.length > 1
+                  ? recordGroupPayment(stayGroup, Number(amount), method, receipt.trim(), {
+                      totals: stayGroup.map((reservation) => ({
+                        reservation_id: reservation.id,
+                        total: roomFolio(reservation, sales),
+                      })),
+                      payment_due_date: dueDate,
+                      payment_reason: reason,
+                    })
+                  : recordPayment(res, Number(amount), method, receipt.trim(), {
+                      total: folioTotal,
+                      payment_due_date: dueDate,
+                      payment_reason: reason,
+                    });
+              const invoice = generateGuestPaymentInvoicePdf(propertyName, res, payment);
+              invoice.doc.save(invoice.filename);
+              toast.success(`Payment recorded · Invoice ${invoice.invoiceNumber}`);
               onClose();
               setAmount("");
               setReceipt("");

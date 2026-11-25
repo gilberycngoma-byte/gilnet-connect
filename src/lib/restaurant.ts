@@ -4,12 +4,20 @@ import { nextReceiptNo } from "./payments";
 import { recordActivity } from "./actions";
 import type { Property, Reservation, Room } from "./types";
 import { reservationTotal } from "./payments";
+import type { PaymentRecord } from "./types";
 export type MenuItem = {
   id: string;
   name: string;
   category: string;
   price: number;
   stock?: number;
+};
+export type MenuStockMovement = {
+  id: string;
+  item_id: string;
+  quantity: number;
+  date: string;
+  staff: string;
 };
 export const SERVICES = ["Restaurant", "Bar", "Room Service"] as const;
 export type Service = (typeof SERVICES)[number] | "Laundry";
@@ -33,6 +41,9 @@ export type Sale = {
   comments?: string | null;
   table_number?: string | null;
   order_status?: OrderStatus | null;
+  settled_amount?: number;
+  settled_at?: string | null;
+  settlement_receipt_no?: string | null;
 };
 export function orderTotal(items: Sale["items"]) {
   return Math.round(items.reduce((sum, i) => sum + i.price * i.quantity, 0) * 100) / 100;
@@ -117,6 +128,19 @@ export function createMenuItem(input: {
     stock: input.stock,
   };
   write(keys.menu(session.property_code), [...menu, item]);
+  if (item.stock > 0) {
+    const movements = read<MenuStockMovement[]>(keys.menuStockMovements(session.property_code), []);
+    write(keys.menuStockMovements(session.property_code), [
+      {
+        id: uid(),
+        item_id: item.id,
+        quantity: item.stock,
+        date: new Date().toISOString().slice(0, 10),
+        staff: session.user_name,
+      },
+      ...movements,
+    ]);
+  }
   recordActivity(`Menu item added: ${name}`);
   return item;
 }
@@ -155,6 +179,17 @@ export function addMenuStock(id: string, quantity: number) {
     keys.menu(session.property_code),
     menu.map((item) => (item.id === id ? updated : item)),
   );
+  const movements = read<MenuStockMovement[]>(keys.menuStockMovements(session.property_code), []);
+  write(keys.menuStockMovements(session.property_code), [
+    {
+      id: uid(),
+      item_id: id,
+      quantity,
+      date: new Date().toISOString().slice(0, 10),
+      staff: session.user_name,
+    },
+    ...movements,
+  ]);
   recordActivity(`Stock added: ${quantity} x ${existing.name}`);
   return updated;
 }

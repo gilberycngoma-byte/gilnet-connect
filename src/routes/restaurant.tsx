@@ -1,6 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
-import { Download, Printer } from "lucide-react";
+import { Download, Pencil, Printer } from "lucide-react";
 import { toast } from "sonner";
 import { AppShell } from "@/components/gpm/AppShell";
 import { MenuInventoryDialog } from "@/components/gpm/MenuInventoryDialog";
@@ -20,6 +20,7 @@ import {
   settleOrder,
   updateSale,
   type MenuItem,
+  type MenuStockMovement,
   type OrderStatus,
   type Sale,
   type SaleMethod,
@@ -64,6 +65,7 @@ function Restaurant() {
   const property = useStored<Property | null>(keys.property(code), null);
   const menu = useStored<MenuItem[]>(keys.menu(code), []);
   const sales = useStored<Sale[]>(keys.sales(code), []);
+  const stockMovements = useStored<MenuStockMovement[]>(keys.menuStockMovements(code), []);
   const rooms = sortRooms(useStored<Room[]>(keys.rooms(code), []));
   const today = new Date().toISOString().slice(0, 10);
   const month = today.slice(0, 7);
@@ -80,6 +82,8 @@ function Restaurant() {
   const [tableNumber, setTableNumber] = useState("");
   const [editing, setEditing] = useState<Sale | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [stockSection, setStockSection] = useState<"Beverage" | "Food">("Food");
+  const [stockMonth, setStockMonth] = useState(month);
   const occupied = rooms.filter((r) => r.status === "Occupied");
   const total =
     method === "Complimentary"
@@ -91,6 +95,58 @@ function Restaurant() {
     .sort(
       (a, b) => saleDate(b).localeCompare(saleDate(a)) || b.created_at.localeCompare(a.created_at),
     );
+  const monthStart = `${stockMonth}-01`;
+  const monthEnd = `${stockMonth}-${String(new Date(Number(stockMonth.slice(0, 4)), Number(stockMonth.slice(5, 7)), 0).getDate()).padStart(2, "0")}`;
+  const stockMonthSales = sales.filter((sale) => saleDate(sale).startsWith(stockMonth));
+  const trackedItems = menu.filter((item) =>
+    stockSection === "Beverage"
+      ? /beverage|drink|bar|soft|juice|water/i.test(item.category)
+      : !/beverage|drink|bar|soft|juice|water/i.test(item.category),
+  );
+  const stockRows = trackedItems.map((item) => {
+    const matchesItem = (saleItem: Sale["items"][number]) =>
+      saleItem.menu_item_id === item.id ||
+      (!saleItem.menu_item_id &&
+        saleItem.name.trim().toLowerCase() === item.name.trim().toLowerCase());
+    const quantityIn = (sale: Sale) =>
+      sale.items.filter(matchesItem).reduce((sum, saleItem) => sum + saleItem.quantity, 0);
+    const soldThisMonth = stockMonthSales.reduce((sum, sale) => sum + quantityIn(sale), 0);
+    const revenueThisMonth = stockMonthSales.reduce(
+      (sum, sale) =>
+        sum +
+        (sale.method === "Complimentary"
+          ? 0
+          : sale.items
+              .filter(matchesItem)
+              .reduce((itemSum, saleItem) => itemSum + saleItem.price * saleItem.quantity, 0)),
+      0,
+    );
+    const receivedThisMonth = stockMovements
+      .filter(
+        (movement) =>
+          movement.item_id === item.id && movement.date >= monthStart && movement.date <= monthEnd,
+      )
+      .reduce((sum, movement) => sum + movement.quantity, 0);
+    const soldSinceMonthStart = sales
+      .filter((sale) => saleDate(sale) >= monthStart)
+      .reduce((sum, sale) => sum + quantityIn(sale), 0);
+    const receivedSinceMonthStart = stockMovements
+      .filter((movement) => movement.item_id === item.id && movement.date >= monthStart)
+      .reduce((sum, movement) => sum + movement.quantity, 0);
+    const openingStock = Math.max(
+      0,
+      (item.stock ?? 0) + soldSinceMonthStart - receivedSinceMonthStart,
+    );
+    return {
+      item,
+      openingStock,
+      receivedThisMonth,
+      totalStock: openingStock + receivedThisMonth,
+      soldThisMonth,
+      revenueThisMonth,
+      closingStock: openingStock + receivedThisMonth - soldThisMonth,
+    };
+  });
   const pickItem = (id: string) => {
     setItemId(id);
     const m = menu.find((i) => i.id === id);
@@ -166,6 +222,92 @@ function Restaurant() {
           </div>
         ))}
       </div>
+      <section className="mb-6 rounded-2xl border bg-card p-5 shadow-sm">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="font-bold">Restaurant stock tracking</h2>
+            <p className="text-sm text-muted-foreground">
+              Stock decreases automatically as menu items are sold.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Input
+              aria-label="Stock report month"
+              type="month"
+              value={stockMonth}
+              onChange={(event) => event.target.value && setStockMonth(event.target.value)}
+            />
+            {can(role, "menu_manage") && (
+              <Button size="sm" variant="outline" onClick={() => setMenuOpen(true)}>
+                <Pencil className="h-4 w-4" /> Edit / Add stock
+              </Button>
+            )}
+          </div>
+        </div>
+        <div className="mb-4 flex gap-2" role="tablist" aria-label="Stock section">
+          {(["Food", "Beverage"] as const).map((section) => (
+            <Button
+              key={section}
+              type="button"
+              role="tab"
+              aria-selected={stockSection === section}
+              variant={stockSection === section ? "default" : "outline"}
+              onClick={() => setStockSection(section)}
+            >
+              {section === "Food" ? "Food stock" : "Beverage stock"}
+            </Button>
+          ))}
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[1050px] border-collapse text-left text-sm">
+            <thead className="bg-brand-navy text-primary-foreground">
+              <tr>
+                {[
+                  "Date",
+                  "Item name",
+                  "Opening stock",
+                  "Qty received",
+                  "Units",
+                  "Total stock",
+                  "Total sold",
+                  "Price per unit",
+                  "Total revenue",
+                  "Closing stock",
+                  "Comment",
+                ].map((heading) => (
+                  <th key={heading} className="border p-2 font-semibold">
+                    {heading}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {stockRows.map((row) => (
+                <tr key={row.item.id} className="border-b bg-muted/40">
+                  <td className="border p-2">{stockMonth}</td>
+                  <td className="border p-2 font-medium">{row.item.name}</td>
+                  <td className="border p-2">{row.openingStock}</td>
+                  <td className="border p-2">{row.receivedThisMonth}</td>
+                  <td className="border p-2">units</td>
+                  <td className="border p-2">{row.totalStock}</td>
+                  <td className="border p-2">{row.soldThisMonth}</td>
+                  <td className="border p-2">{money(row.item.price)}</td>
+                  <td className="border p-2">{money(row.revenueThisMonth)}</td>
+                  <td className="border p-2 font-semibold">{row.closingStock}</td>
+                  <td className="border p-2">—</td>
+                </tr>
+              ))}
+              {!stockRows.length && (
+                <tr>
+                  <td colSpan={11} className="p-6 text-center text-muted-foreground">
+                    No {stockSection.toLowerCase()} items yet. Add one using Edit / Add stock.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </section>
       <section className="rounded-2xl border bg-card p-5 shadow-sm">
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-6">
           <div>
@@ -398,6 +540,7 @@ function Restaurant() {
                   "Payment",
                   "Total",
                   "Receipt No",
+                  "Room bill",
                   "Actions",
                 ].map((h) => (
                   <th key={h} className="p-3 font-semibold">
@@ -409,7 +552,7 @@ function Restaurant() {
             <tbody>
               {!monthSales.length && (
                 <tr>
-                  <td colSpan={9} className="p-6 text-center text-muted-foreground">
+                  <td colSpan={10} className="p-6 text-center text-muted-foreground">
                     No sales this month yet.
                   </td>
                 </tr>
@@ -424,6 +567,15 @@ function Restaurant() {
                   <td className="p-3">{s.method === "Card" ? "Visa/Card" : s.method}</td>
                   <td className="p-3 font-semibold">{money(s.total)}</td>
                   <td className="p-3">{s.receipt_no?.trim() || s.id}</td>
+                  <td className="p-3">
+                    {s.method !== "Room Charge"
+                      ? "Paid"
+                      : s.settled_at && (s.settled_amount ?? 0) >= s.total
+                        ? `Cleared ${s.settled_at.slice(0, 10)}`
+                        : (s.settled_amount ?? 0) > 0
+                          ? `Part paid · ${money(s.settled_amount ?? 0)}`
+                          : "Outstanding"}
+                  </td>
                   <td className="p-3">
                     <div className="flex flex-wrap justify-end gap-2">
                       <Button size="sm" variant="outline" onClick={() => downloadReceipt(s)}>

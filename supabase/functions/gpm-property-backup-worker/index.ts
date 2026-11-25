@@ -4,7 +4,15 @@ const bucket = "gilnet-backups";
 const maxBackupBytes = 25 * 1024 * 1024;
 const retentionDays = 30;
 const retentionCount = 30;
-const recordKinds = ["rooms", "reservations", "notices", "messages", "menu", "sales"] as const;
+const recordKinds = [
+  "rooms",
+  "reservations",
+  "notices",
+  "messages",
+  "menu",
+  "sales",
+  "payments",
+] as const;
 
 type BackupSchedule = "hourly" | "daily" | "weekly" | "monthly" | "after_each_entry";
 type BackupJob = {

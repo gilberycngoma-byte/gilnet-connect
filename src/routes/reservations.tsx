@@ -1,5 +1,6 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
+import { toast } from "sonner";
 import {
   AlertTriangle,
   CalendarDays,
@@ -26,14 +27,22 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { addReservation, getRooms, undoNoShow } from "@/lib/actions";
+import {
+  addReservation,
+  addReservationGroup,
+  confirmCheckInGroup,
+  getRooms,
+  undoNoShow,
+} from "@/lib/actions";
 import { can, useSession } from "@/lib/auth";
-import { keys, useStored } from "@/lib/db";
+import { keys, read, useStored } from "@/lib/db";
+import { generateGuestPaymentInvoicePdf } from "@/lib/guestPaymentInvoice";
 import { APP_NAME } from "@/lib/version";
-import { paymentPlanFor } from "@/lib/payments";
+import { PAYMENT_METHODS, money, paymentPlanFor } from "@/lib/payments";
 import {
   BOOKING_SOURCES,
   type BookingSource,
+  type PaymentRecord,
   type Property,
   type Reservation,
   type ReservationStatus,
@@ -320,6 +329,13 @@ function ReservationsPage() {
         </p>
       ) : (
         shown.map((r) => {
+          const groupReservations = r.group_id
+            ? list.filter((reservation) => reservation.group_id === r.group_id)
+            : [r];
+          const isGroupLead =
+            !r.group_id ||
+            list.findIndex((reservation) => reservation.group_id === r.group_id) ===
+              list.findIndex((reservation) => reservation.id === r.id);
           const late = potential.includes(r);
           const activeStatus =
             r.status === "Confirmed Check-In"
@@ -350,7 +366,14 @@ function ReservationsPage() {
                     {guestInitials}
                   </span>
                   <span className="min-w-0">
-                    <span className="block truncate font-semibold">{r.guest_name}</span>
+                    <span className="block truncate font-semibold">
+                      {r.group_name ?? r.guest_name}
+                      {r.group_id && (
+                        <span className="ml-2 text-xs font-normal text-primary">
+                          Team · {groupReservations.length} rooms
+                        </span>
+                      )}
+                    </span>
                     <span className="mt-1 block truncate text-xs text-muted-foreground">
                       {r.phone || `${r.num_guests} guest(s)`}
                     </span>
@@ -362,12 +385,19 @@ function ReservationsPage() {
                 <span className="text-sm font-medium">
                   {r.room_number ?? r.preferred_room ?? "—"}
                   <span className="mt-1 block text-xs text-muted-foreground">
-                    {r.room_number
-                      ? (rooms.find((room) => room.number === r.room_number)?.type ??
-                        "Assigned room")
-                      : r.preferred_room
-                        ? "Preferred room"
-                        : "Unassigned"}
+                    {r.group_id
+                      ? groupReservations
+                          .map(
+                            (reservation) => reservation.room_number ?? reservation.preferred_room,
+                          )
+                          .filter(Boolean)
+                          .join(", ")
+                      : r.room_number
+                        ? (rooms.find((room) => room.number === r.room_number)?.type ??
+                          "Assigned room")
+                        : r.preferred_room
+                          ? "Preferred room"
+                          : "Unassigned"}
                   </span>
                 </span>
                 <span className="text-sm">
@@ -410,12 +440,54 @@ function ReservationsPage() {
                       Reason: {r.cancellation_reason}
                     </p>
                   )}
+                  {r.team_members?.length ? (
+                    <div className="mb-3 rounded-lg border p-3 text-sm">
+                      <p className="mb-2 font-semibold">Room occupants</p>
+                      {r.team_members.map((member) => (
+                        <p key={member.id} className="text-muted-foreground">
+                          {member.name} · {member.title}
+                          {member.isLeader ? " · Team leader" : ""}
+                        </p>
+                      ))}
+                    </div>
+                  ) : null}
+                  {r.group_id && (
+                    <p className="mb-3 text-sm text-muted-foreground">
+                      Group rooms:{" "}
+                      {groupReservations
+                        .map((reservation) => reservation.room_number ?? reservation.preferred_room)
+                        .filter(Boolean)
+                        .join(", ")}
+                    </p>
+                  )}
                   <div className="flex flex-wrap gap-2">
                     {r.status === "Reserved" && can(role, "checkin") && (
                       <>
-                        <Button size="sm" onClick={() => setCheckIn(r)}>
-                          {late ? "Confirm Late Check-In" : "Confirm Check-In"}
-                        </Button>
+                        {r.group_id ? (
+                          isGroupLead && (
+                            <Button
+                              size="sm"
+                              onClick={() => {
+                                try {
+                                  confirmCheckInGroup(r.group_id!);
+                                  toast.success(`${r.group_name ?? r.guest_name} checked in.`);
+                                } catch (error) {
+                                  toast.error(
+                                    error instanceof Error
+                                      ? error.message
+                                      : "Could not check in the group.",
+                                  );
+                                }
+                              }}
+                            >
+                              Check in all {groupReservations.length} rooms
+                            </Button>
+                          )
+                        ) : (
+                          <Button size="sm" onClick={() => setCheckIn(r)}>
+                            {late ? "Confirm Late Check-In" : "Confirm Check-In"}
+                          </Button>
+                        )}
                         <Button size="sm" variant="destructive" onClick={() => setCancel(r)}>
                           Cancel
                         </Button>
@@ -477,6 +549,8 @@ function ReservationsPage() {
 
       <AddReservationDialog
         open={addOpen}
+        propertyCode={code}
+        propertyName={property?.name ?? code}
         onOpenChange={(open) => {
           setAddOpen(open);
           if (!open && addFromPageLink)
@@ -493,25 +567,32 @@ function ReservationsPage() {
 function AddReservationDialog({
   open,
   onOpenChange,
+  propertyCode,
+  propertyName,
 }: {
   open: boolean;
   onOpenChange: (o: boolean) => void;
+  propertyCode: string;
+  propertyName: string;
 }) {
   const [guest, setGuest] = useState("");
+  const [phone, setPhone] = useState("");
   const [inD, setIn] = useState(today());
   const [outD, setOut] = useState(new Date(Date.now() + 86400000).toISOString().slice(0, 10));
   const [outTime, setOutTime] = useState("11:00");
   const [n, setN] = useState("1");
   const [amount, setAmount] = useState("");
   const [amountPaid, setAmountPaid] = useState("0");
+  const [paymentMethod, setPaymentMethod] = useState<string>("Cash");
   const [bookingSource, setBookingSource] = useState<BookingSource>("Phone");
   const [dueDate, setDueDate] = useState("");
   const [reason, setReason] = useState("");
-  const [pref, setPref] = useState("none");
+  const [selectedRooms, setSelectedRooms] = useState<string[]>([]);
   const rooms: Room[] = open ? getRooms() : [];
   const total = Number(amount) || 0;
   const paid = Number(amountPaid) || 0;
-  const balance = Math.max(0, total - paid);
+  const groupTotal = total * Math.max(1, selectedRooms.length);
+  const balance = Math.max(0, groupTotal - paid);
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="rounded-3xl">
@@ -522,6 +603,15 @@ function AddReservationDialog({
           <div>
             <Label htmlFor="g">Guest name</Label>
             <Input id="g" value={guest} onChange={(e) => setGuest(e.target.value)} />
+          </div>
+          <div>
+            <Label htmlFor="booking-phone">Phone number</Label>
+            <Input
+              id="booking-phone"
+              type="tel"
+              value={phone}
+              onChange={(event) => setPhone(event.target.value)}
+            />
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div>
@@ -552,10 +642,11 @@ function AddReservationDialog({
               />
             </div>
             <div>
-              <Label htmlFor="amt">Total amount</Label>
+              <Label htmlFor="amt">Total amount per room</Label>
               <Input
                 id="amt"
                 type="number"
+                min={0}
                 value={amount}
                 onChange={(e) => setAmount(e.target.value)}
               />
@@ -566,7 +657,7 @@ function AddReservationDialog({
                 id="amount-paid"
                 type="number"
                 min={0}
-                max={total}
+                max={groupTotal}
                 step="0.01"
                 value={amountPaid}
                 onChange={(e) => setAmountPaid(e.target.value)}
@@ -576,6 +667,21 @@ function AddReservationDialog({
               <Label htmlFor="payment-plan">Payment plan</Label>
               <Input id="payment-plan" value={paymentPlanFor(paid, total)} readOnly />
             </div>
+            {paid > 0 && (
+              <div>
+                <Label htmlFor="initial-payment-method">Initial payment method</Label>
+                <select
+                  id="initial-payment-method"
+                  className="mt-1 w-full rounded-md border bg-card px-3 py-2 text-sm"
+                  value={paymentMethod}
+                  onChange={(event) => setPaymentMethod(event.target.value)}
+                >
+                  {PAYMENT_METHODS.filter((method) => method !== "Complimentary").map((method) => (
+                    <option key={method}>{method}</option>
+                  ))}
+                </select>
+              </div>
+            )}
             <div>
               <Label htmlFor="booking-source">Booking source</Label>
               <Select
@@ -621,20 +727,30 @@ function AddReservationDialog({
             )}
           </div>
           <div>
-            <Label>Preferred room (optional)</Label>
-            <Select value={pref} onValueChange={setPref}>
-              <SelectTrigger>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="none">No preference</SelectItem>
-                {rooms.map((r) => (
-                  <SelectItem key={r.number} value={r.number}>
-                    Room {r.number} · {r.type}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+            <Label>Requested rooms (select multiple for a group booking)</Label>
+            <div className="mt-2 grid max-h-40 grid-cols-2 gap-2 overflow-y-auto rounded-md border p-3">
+              {rooms.map((room) => (
+                <label key={room.number} className="flex items-center gap-2 text-sm">
+                  <input
+                    type="checkbox"
+                    checked={selectedRooms.includes(room.number)}
+                    onChange={(event) =>
+                      setSelectedRooms((current) =>
+                        event.target.checked
+                          ? [...current, room.number]
+                          : current.filter((number) => number !== room.number),
+                      )
+                    }
+                  />
+                  Room {room.number} · {room.type}
+                </label>
+              ))}
+            </div>
+            {selectedRooms.length > 1 && (
+              <p className="mt-1 text-xs text-muted-foreground">
+                Combined stay total: {money(groupTotal)}. A single invoice will cover all rooms.
+              </p>
+            )}
           </div>
           <p className="text-xs text-muted-foreground">
             The room stays Available until you confirm check-in.
@@ -643,31 +759,82 @@ function AddReservationDialog({
             className="w-full rounded-full"
             disabled={
               !guest.trim() ||
+              (selectedRooms.length > 1 && (!phone.trim() || Number(n) < selectedRooms.length)) ||
               outD <= inD ||
-              paid > total ||
+              paid > groupTotal ||
               (balance > 0 && (!dueDate || !reason.trim()))
             }
             onClick={() => {
-              addReservation({
-                guest_name: guest.trim(),
-                check_in_date: inD,
-                check_out_date: outD,
-                check_out_time: outTime,
-                num_guests: Number(n) || 1,
-                total_amount: total,
-                amount_paid: paid,
-                payment_plan: paymentPlanFor(paid, total),
-                payment_due_date: dueDate,
-                payment_reason: reason,
-                booking_source: bookingSource,
-                preferred_room: pref === "none" ? null : pref,
-              });
+              try {
+                const created =
+                  selectedRooms.length > 1
+                    ? addReservationGroup({
+                        group_name: guest.trim(),
+                        phone,
+                        check_in_date: inD,
+                        check_out_date: outD,
+                        check_out_time: outTime,
+                        num_guests: Number(n) || 1,
+                        rooms: selectedRooms.map((room_number) => ({
+                          room_number,
+                          total_amount: total,
+                        })),
+                        amount_paid: paid,
+                        payment_method: paymentMethod,
+                        payment_due_date: dueDate,
+                        payment_reason: reason,
+                        booking_source: bookingSource,
+                      })
+                    : [
+                        addReservation({
+                          guest_name: guest.trim(),
+                          phone,
+                          check_in_date: inD,
+                          check_out_date: outD,
+                          check_out_time: outTime,
+                          num_guests: Number(n) || 1,
+                          total_amount: total,
+                          amount_paid: paid,
+                          payment_plan: paymentPlanFor(paid, total),
+                          payment_method: paymentMethod,
+                          payment_due_date: dueDate,
+                          payment_reason: reason,
+                          booking_source: bookingSource,
+                          preferred_room: selectedRooms[0] ?? null,
+                        }),
+                      ];
+                const payment = read<PaymentRecord[]>(keys.payments(propertyCode), []).find(
+                  (entry) =>
+                    entry.reservation_ids?.some((id) =>
+                      created.some((reservation) => reservation.id === id),
+                    ) || created.some((reservation) => reservation.id === entry.reservation_id),
+                );
+                const firstReservation = created[0];
+                if (payment && firstReservation) {
+                  const invoice = generateGuestPaymentInvoicePdf(
+                    propertyName,
+                    firstReservation,
+                    payment,
+                  );
+                  invoice.doc.save(invoice.filename);
+                }
+                toast.success(
+                  selectedRooms.length > 1
+                    ? `${guest.trim()} booked into ${selectedRooms.length} rooms.`
+                    : "Reservation saved.",
+                );
+              } catch (error) {
+                toast.error(error instanceof Error ? error.message : "Could not save booking.");
+                return;
+              }
               setGuest("");
+              setPhone("");
               setAmount("");
               setAmountPaid("0");
+              setPaymentMethod("Cash");
               setDueDate("");
               setReason("");
-              setPref("none");
+              setSelectedRooms([]);
               setBookingSource("Phone");
               onOpenChange(false);
             }}

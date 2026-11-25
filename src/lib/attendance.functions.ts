@@ -14,6 +14,10 @@ function isAttendanceShiftPattern(value: string): value is AttendanceShiftPatter
   return ATTENDANCE_SHIFT_PATTERNS.includes(value as AttendanceShiftPattern);
 }
 
+function isAttendanceCheckInMethod(value: string): value is AttendanceRow["check_in_method"] {
+  return value === "Wi-Fi" || value === "Manual";
+}
+
 const DATE = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Choose a valid date.");
 const TIME = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Choose a valid reporting time.");
 const MANAGERS = ["property_admin", "property_manager", "Admin", "Manager", "Supervisor"];
@@ -33,12 +37,13 @@ async function getCaller(
 
 export type AttendanceRow = {
   id: string;
-  user_id: string;
+  user_id: string | null;
   staff_name: string;
   department: string;
   shift_date: string;
   check_in: string;
   check_out: string | null;
+  check_in_method: "Wi-Fi" | "Manual";
   reporting_time: string;
   grace_minutes: number;
   shift_pattern: AttendanceShiftPattern;
@@ -82,7 +87,7 @@ export type WeeklyShiftAssignment = {
 };
 
 const attendanceSelect =
-  "id, user_id, staff_name, department, shift_pattern, shift_date, check_in, check_out, reporting_time, grace_minutes, is_late, late_minutes";
+  "id, user_id, staff_name, department, shift_pattern, shift_date, check_in, check_out, check_in_method, reporting_time, grace_minutes, is_late, late_minutes";
 const shiftSelect =
   "id, shift_date, department, shift_pattern, reporting_time, shift_start, shift_end, grace_minutes";
 
@@ -96,10 +101,18 @@ const attendanceBoardServer = createServerFn({ method: "GET" })
       .from("staff_attendance")
       .select(attendanceSelect)
       .eq("property_code", caller.property_code)
-      .eq("shift_date", data.date)
       .order("check_in");
-    if (!canManage) rowsQuery = rowsQuery.eq("user_id", context.userId);
-    if (canManage && data.department) rowsQuery = rowsQuery.eq("department", data.department);
+    if (!canManage) {
+      rowsQuery = rowsQuery.eq("user_id", context.userId);
+      if (data.date === currentAttendanceDate()) {
+        rowsQuery = rowsQuery.or(`shift_date.eq.${data.date},check_out.is.null`);
+      } else {
+        rowsQuery = rowsQuery.eq("shift_date", data.date);
+      }
+    } else {
+      rowsQuery = rowsQuery.eq("shift_date", data.date);
+      if (data.department) rowsQuery = rowsQuery.eq("department", data.department);
+    }
 
     const shiftsQuery = context.supabase
       .from("work_shifts")
@@ -293,7 +306,14 @@ async function recordAttendance(
     if (!isAttendanceShiftPattern(data.shift_pattern)) {
       throw new Error("The attendance record contains an unsupported shift pattern.");
     }
-    return { ...data, shift_pattern: data.shift_pattern };
+    if (!isAttendanceCheckInMethod(data.check_in_method)) {
+      throw new Error("The attendance record contains an unsupported check-in method.");
+    }
+    return {
+      ...data,
+      shift_pattern: data.shift_pattern,
+      check_in_method: data.check_in_method,
+    };
   }
 }
 

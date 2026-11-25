@@ -27,8 +27,29 @@ import { useSession } from "@/lib/auth";
 import { keys, uid, useStored, write } from "@/lib/db";
 import { usePropertyActivity } from "@/lib/activity";
 import { money } from "@/lib/payments";
-import type { Property, Reservation, Room } from "@/lib/types";
+import type { PaymentRecord, Property, Reservation, Room } from "@/lib/types";
 import { saleDate, saleRevenue, type Sale } from "@/lib/restaurant";
+
+type PaymentLedgerEntry = {
+  id: string;
+  date: string;
+  source: string;
+  purpose: string;
+  method: string;
+  amount: number;
+  receipt: string;
+};
+
+function propertyDate(date: Date) {
+  const parts = new Intl.DateTimeFormat("en", {
+    timeZone: "Africa/Lusaka",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(date);
+  const part = (type: string) => parts.find((item) => item.type === type)?.value ?? "";
+  return `${part("year")}-${part("month")}-${part("day")}`;
+}
 
 export function PropertyAdminDashboard() {
   const session = useSession();
@@ -37,22 +58,47 @@ export function PropertyAdminDashboard() {
   const rooms = useStored<Room[]>(keys.rooms(code), []);
   const reservations = useStored<Reservation[]>(keys.reservations(code), []);
   const sales = useStored<Sale[]>(keys.sales(code), []);
+  const payments = useStored<PaymentRecord[]>(keys.payments(code), []);
   const { activities, connection, error: activityError } = usePropertyActivity(code);
 
-  const today = new Date().toISOString().slice(0, 10);
+  const today = propertyDate(new Date());
   const inHouse = reservations.filter((item) => item.status === "Confirmed Check-In");
   const occupied = rooms.filter((room) => room.status === "Occupied").length;
   const vacant = rooms.filter((room) => room.status === "Available").length;
-  const salesToday = sales.filter((sale) => saleDate(sale) === today);
-  const roomPaymentsToday = reservations
-    .filter((reservation) => reservation.check_in_date === today)
-    .reduce(
-      (total, reservation) =>
-        total +
-        (reservation.amount_paid ??
-          (reservation.payment_status === "Paid" ? reservation.total_amount : 0)),
-      0,
-    );
+  const salesToday = sales.filter(
+    (sale) =>
+      saleDate(sale) === today && sale.method !== "Room Charge" && sale.method !== "Complimentary",
+  );
+  const roomPaymentsToday = payments
+    .filter((payment) => payment.date.slice(0, 10) === today)
+    .reduce((total, payment) => total + payment.amount, 0);
+  const paymentLedger: PaymentLedgerEntry[] = [
+    ...payments.map((payment) => ({
+      id: `payment-${payment.id}`,
+      date: payment.date,
+      source: `Front Desk · ${payment.received_by || "Staff"}`,
+      purpose: payment.group_name
+        ? `${payment.group_name} · Rooms ${(payment.room_numbers ?? []).join(", ")}`
+        : `${payment.guest_name || "Guest"}${payment.room_number ? ` · Room ${payment.room_number}` : ""}`,
+      method: payment.method,
+      amount: payment.amount,
+      receipt: payment.invoice_no || payment.reference || "—",
+    })),
+    ...sales
+      .filter((sale) => sale.method !== "Room Charge" && sale.method !== "Complimentary")
+      .map((sale) => ({
+        id: `sale-${sale.id}`,
+        date: sale.created_at,
+        source: `${sale.service ?? "Restaurant"} · ${sale.staff || "Staff"}`,
+        purpose:
+          sale.items.map((item) => `${item.quantity}× ${item.name}`).join(", ") ||
+          sale.service ||
+          "Sale",
+        method: sale.method,
+        amount: saleRevenue(sale),
+        receipt: sale.receipt_no || "—",
+      })),
+  ].sort((left, right) => right.date.localeCompare(left.date));
   const departments = ["rooms", "restaurant", "bar", "laundry", "other"];
   const departmentSales = departments.map((department) => ({
     department,
@@ -206,6 +252,60 @@ export function PropertyAdminDashboard() {
                   </div>
                 );
               })}
+            </div>
+          </section>
+          <section className="overflow-hidden rounded-2xl border border-brand-border bg-card shadow-sm">
+            <div className="flex flex-wrap items-end justify-between gap-2 border-b p-5">
+              <div>
+                <p className="text-xs font-bold uppercase tracking-wider text-primary">
+                  Payment records
+                </p>
+                <h2 className="mt-1 text-xl font-bold">All payments</h2>
+                <p className="mt-1 text-xs text-muted-foreground">
+                  Room payments and settled Restaurant, Bar, and Laundry sales.
+                </p>
+              </div>
+              <span className="text-sm font-semibold text-muted-foreground">
+                {paymentLedger.length} records
+              </span>
+            </div>
+            <div className="max-h-[32rem] overflow-auto">
+              <table className="w-full min-w-[880px] text-left text-sm">
+                <thead className="sticky top-0 border-b bg-brand-soft text-xs uppercase tracking-wider text-muted-foreground">
+                  <tr>
+                    {["Date", "From", "For", "Method", "Amount", "Receipt No."].map((heading) => (
+                      <th key={heading} className="whitespace-nowrap px-3 py-2 font-semibold">
+                        {heading}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {paymentLedger.map((payment) => (
+                    <tr key={payment.id} className="border-b last:border-0">
+                      <td className="whitespace-nowrap px-3 py-2">
+                        {new Date(payment.date).toLocaleString(undefined, {
+                          timeZone: "Africa/Lusaka",
+                        })}
+                      </td>
+                      <td className="px-3 py-2">{payment.source}</td>
+                      <td className="max-w-sm px-3 py-2">{payment.purpose}</td>
+                      <td className="whitespace-nowrap px-3 py-2">{payment.method}</td>
+                      <td className="whitespace-nowrap px-3 py-2 font-semibold">
+                        {money(payment.amount)}
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-2 font-mono">{payment.receipt}</td>
+                    </tr>
+                  ))}
+                  {paymentLedger.length === 0 && (
+                    <tr>
+                      <td colSpan={6} className="px-3 py-8 text-center text-muted-foreground">
+                        No payments have been recorded yet.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
             </div>
           </section>
           <section className="rounded-2xl border border-brand-border bg-card p-5 shadow-sm">

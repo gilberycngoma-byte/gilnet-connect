@@ -4,7 +4,10 @@ import { can } from "@/lib/auth";
 import {
   addRoom,
   addReservation,
+  addReservationGroup,
+  confirmCheckInGroup,
   nextRoomNumber,
+  recordGroupPayment,
   recordPayment,
   reservationDateRangesOverlap,
   updateReservationGuestDetails,
@@ -39,8 +42,11 @@ describe("GPM operational rules", () => {
     });
     write(keys.rooms("TEST"), []);
     write(keys.menu("TEST"), []);
+    write(keys.menuStockMovements("TEST"), []);
     write(keys.sales("TEST"), []);
     write(keys.reservations("TEST"), []);
+    write(keys.payments("TEST"), []);
+    write(keys.teamRosters("TEST"), []);
     write(keys.property("TEST"), {
       name: "Test Lodge",
       address: "",
@@ -218,6 +224,212 @@ describe("GPM operational rules", () => {
     )[0] as Reservation;
     expect(afterSecond.amount_paid).toBe(125);
     expect(reservationBalance(afterSecond)).toBe(75);
+    expect(JSON.parse(localStorage.getItem(keys.payments("TEST")) ?? "[]")).toMatchObject([
+      { amount: 75, invoice_no: "TEST-002", balance_after: 75 },
+      { amount: 50, invoice_no: "TEST-001", balance_after: 150 },
+    ]);
+  });
+  it("records the initial partial reservation payment with its invoice number", () => {
+    const reservation = addReservation({
+      guest_name: "Partial guest",
+      check_in_date: "2026-11-25",
+      check_out_date: "2026-11-26",
+      num_guests: 1,
+      total_amount: 100,
+      amount_paid: 25,
+      payment_plan: "Partial",
+      payment_method: "Bank",
+      receipt_no: "INIT-001",
+      payment_due_date: "2026-11-30",
+      payment_reason: "Balance due after arrival",
+      preferred_room: null,
+    });
+    expect(reservation.receipt_no).toBe("INIT-001");
+    expect(JSON.parse(localStorage.getItem(keys.payments("TEST")) ?? "[]")).toMatchObject([
+      {
+        guest_name: "Partial guest",
+        amount: 25,
+        method: "Bank",
+        invoice_no: "INIT-001",
+        balance_after: 75,
+      },
+    ]);
+  });
+
+  it("checks a room group in together and keeps multiple occupants with leader roles", () => {
+    write(
+      keys.rooms("TEST"),
+      ["1", "2"].map((number) => ({
+        number,
+        type: "Standard",
+        status: "Available" as const,
+        price: 100,
+      })),
+    );
+    const group = addReservationGroup({
+      group_name: "Falcons Team",
+      phone: "0977000000",
+      check_in_date: "2026-11-25",
+      check_out_date: "2026-11-27",
+      num_guests: 3,
+      rooms: [
+        { room_number: "1", total_amount: 200 },
+        { room_number: "2", total_amount: 200 },
+      ],
+      amount_paid: 0,
+      payment_due_date: "2026-11-30",
+      payment_reason: "Team payment due at check-out",
+      team_members: [
+        {
+          id: "coach-1",
+          name: "Alex Coach",
+          title: "Coach",
+          isLeader: true,
+          room_number: "1",
+        },
+        {
+          id: "captain-1",
+          name: "Sam Captain",
+          title: "Captain",
+          isLeader: false,
+          room_number: "1",
+        },
+        {
+          id: "physio-1",
+          name: "Lee Physio",
+          title: "Physio",
+          isLeader: false,
+          room_number: "2",
+        },
+      ],
+    });
+
+    confirmCheckInGroup(group[0]!.group_id!);
+
+    const saved = JSON.parse(localStorage.getItem(keys.reservations("TEST")) ?? "[]");
+    expect(saved).toHaveLength(2);
+    expect(
+      saved.find((reservation: Reservation) => reservation.preferred_room === "1"),
+    ).toMatchObject({
+      status: "Confirmed Check-In",
+      team_members: [
+        { name: "Alex Coach", title: "Coach", isLeader: true },
+        { name: "Sam Captain", title: "Captain", isLeader: false },
+      ],
+    });
+    expect(JSON.parse(localStorage.getItem(keys.rooms("TEST")) ?? "[]")).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ number: "1", status: "Occupied" }),
+        expect.objectContaining({ number: "2", status: "Occupied" }),
+      ]),
+    );
+  });
+
+  it("records group installments as one invoice per payment", () => {
+    write(
+      keys.rooms("TEST"),
+      ["1", "2"].map((number) => ({
+        number,
+        type: "Standard",
+        status: "Available" as const,
+        price: 100,
+      })),
+    );
+    const group = addReservationGroup({
+      group_name: "Visitors",
+      phone: "0977000000",
+      check_in_date: "2026-11-25",
+      check_out_date: "2026-11-26",
+      num_guests: 2,
+      rooms: [
+        { room_number: "1", total_amount: 100 },
+        { room_number: "2", total_amount: 100 },
+      ],
+      amount_paid: 0,
+      payment_due_date: "2026-11-30",
+      payment_reason: "Pay by departure",
+    });
+
+    recordGroupPayment(group, 150, "Cash", "GROUP-001", {
+      totals: group.map((reservation) => ({
+        reservation_id: reservation.id,
+        total: reservation.total_amount,
+      })),
+      payment_due_date: "2026-11-30",
+      payment_reason: "Final balance",
+    });
+    const firstRecords = JSON.parse(localStorage.getItem(keys.payments("TEST")) ?? "[]");
+    expect(firstRecords).toHaveLength(1);
+    expect(firstRecords[0]).toMatchObject({
+      amount: 150,
+      group_name: "Visitors",
+      room_numbers: ["1", "2"],
+      reservation_ids: group.map((reservation) => reservation.id),
+      invoice_no: "GROUP-001",
+      balance_after: 50,
+    });
+
+    const updatedGroup = JSON.parse(
+      localStorage.getItem(keys.reservations("TEST")) ?? "[]",
+    ) as Reservation[];
+    recordGroupPayment(updatedGroup, 50, "Cash", "GROUP-002", {
+      totals: updatedGroup.map((reservation) => ({
+        reservation_id: reservation.id,
+        total: reservation.total_amount,
+      })),
+    });
+    expect(JSON.parse(localStorage.getItem(keys.payments("TEST")) ?? "[]")).toHaveLength(2);
+    expect(
+      JSON.parse(localStorage.getItem(keys.reservations("TEST")) ?? "[]").reduce(
+        (sum: number, reservation: Reservation) => sum + (reservation.amount_paid ?? 0),
+        0,
+      ),
+    ).toBe(200);
+  });
+
+  it("allocates room payments to restaurant charges and records the clearing date", () => {
+    const reservation = addReservation({
+      guest_name: "Room charge guest",
+      check_in_date: "2026-11-25",
+      check_out_date: "2026-11-26",
+      num_guests: 1,
+      total_amount: 200,
+      payment_plan: "Pay Later",
+      payment_due_date: "2026-11-30",
+      payment_reason: "Pay at check-out",
+      preferred_room: "1",
+    });
+    write(keys.rooms("TEST"), [
+      {
+        number: "1",
+        type: "Standard",
+        status: "Occupied",
+        reservationId: reservation.id,
+      },
+    ]);
+    const roomReservation = { ...reservation, room_number: "1" };
+    write(keys.reservations("TEST"), [roomReservation]);
+    const charge = settleOrder([{ name: "Meal", price: 50, quantity: 1 }], "Room Charge", "1");
+
+    recordPayment(roomReservation, 225, "Cash", "ROOM-PAY-1", {
+      total: 250,
+      payment_due_date: "2026-11-30",
+      payment_reason: "Final balance due",
+    });
+    const partiallySettled = JSON.parse(localStorage.getItem(keys.sales("TEST")) ?? "[]")[0];
+    expect(partiallySettled).toMatchObject({ settled_amount: 25, settled_at: null });
+
+    const afterFirst = JSON.parse(
+      localStorage.getItem(keys.reservations("TEST")) ?? "[]",
+    )[0] as Reservation;
+    recordPayment(afterFirst, 25, "Cash", "ROOM-PAY-2", { total: 250 });
+    const clearedCharge = JSON.parse(localStorage.getItem(keys.sales("TEST")) ?? "[]")[0];
+    expect(clearedCharge).toMatchObject({
+      id: charge.id,
+      settled_amount: 50,
+      settlement_receipt_no: "ROOM-PAY-2",
+    });
+    expect(clearedCharge.settled_at).toBeTruthy();
   });
   it("rejects duplicate room numbers and unauthorized room creation", () => {
     write(keys.rooms("TEST"), [

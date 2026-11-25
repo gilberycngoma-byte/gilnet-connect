@@ -36,6 +36,12 @@ export function nightsBetween(checkIn: string, checkOut: string) {
   return Number.isFinite(d) ? Math.max(1, Math.round(d)) : 1;
 }
 
+export function daysRemaining(checkOut: string, asOf = new Date().toISOString().slice(0, 10)) {
+  const difference =
+    (Date.parse(`${checkOut}T00:00:00Z`) - Date.parse(`${asOf}T00:00:00Z`)) / 86400000;
+  return Number.isFinite(difference) ? Math.max(0, Math.ceil(difference)) : 0;
+}
+
 /** Room charge for a stay; complimentary stays are free. */
 export function stayTotal(rate: number, nights: number, method?: string | null, discount = 0) {
   if (method === "Complimentary") return 0;
@@ -56,6 +62,15 @@ export const reservationPaid = (r: Reservation) =>
   r.amount_paid ?? (r.payment_status === "Paid" ? reservationTotal(r) : 0);
 export const reservationBalance = (r: Reservation) =>
   Math.max(0, Math.round((reservationTotal(r) - reservationPaid(r)) * 100) / 100);
+export function paidNights(r: Reservation) {
+  const nights = nightsBetween(r.check_in_date, r.check_out_date);
+  if (r.payment_method === "Complimentary") return nights;
+  const roomTotal = reservationTotal(r);
+  const paid = Math.min(roomTotal, reservationPaid(r));
+  if (paid >= roomTotal) return nights;
+  const nightlyRate = r.rate ?? roomTotal / nights;
+  return nightlyRate > 0 ? Math.min(nights, Math.floor(paid / nightlyRate)) : 0;
+}
 export const isPaid = (r: Reservation) =>
   r.payment_method === "Complimentary" || reservationBalance(r) <= 0;
 export function paymentPlanFor(paid: number, total: number): "Full" | "Partial" | "Pay Later" {

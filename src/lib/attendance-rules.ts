@@ -47,6 +47,13 @@ export function attendanceState(row: {
   return "Not Checked In";
 }
 
+export function attendanceForDateOrOpenShift<
+  T extends { user_id: string | null; shift_date: string; check_out: string | null },
+>(rows: T[], userId: string, date: string): T | undefined {
+  const ownRows = rows.filter((row) => row.user_id === userId);
+  return ownRows.find((row) => !row.check_out) ?? ownRows.find((row) => row.shift_date === date);
+}
+
 export function defaultDepartmentForRole(role?: string | null): string {
   switch (role) {
     case "Admin":

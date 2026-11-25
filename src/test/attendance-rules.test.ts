@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  attendanceForDateOrOpenShift,
   attendanceState,
   defaultDepartmentForRole,
   ipMatches,
@@ -46,6 +47,17 @@ describe("attendance rules", () => {
         check_out: "2026-11-14T12:00:00Z",
       }),
     ).toBe("Checked Out");
+  });
+
+  it("keeps an open night shift as the current attendance on the next day", () => {
+    const previousNight = {
+      user_id: "staff-1",
+      shift_date: "2026-11-24",
+      check_out: null,
+    };
+    expect(attendanceForDateOrOpenShift([previousNight], "staff-1", "2026-11-25")).toBe(
+      previousNight,
+    );
   });
 
   it("maps roles to a reporting department when no department is assigned", () => {

@@ -350,30 +350,6 @@ function AppShellContent({
   }, [hydrated, session, property?.name, navigate]);
 
   useEffect(() => {
-    if (!session) return;
-    const inactivityLimitMs = 30 * 60 * 1000;
-    let timeoutId: number;
-    const expire = () => {
-      void logout()
-        .catch((error) => console.error("Could not expire the inactive session.", error))
-        .finally(() => void navigate({ to: "/login", replace: true }));
-    };
-    const resetTimer = () => {
-      window.clearTimeout(timeoutId);
-      timeoutId = window.setTimeout(expire, inactivityLimitMs);
-    };
-    const events: Array<keyof WindowEventMap> = ["pointerdown", "keydown", "touchstart"];
-    events.forEach((eventName) =>
-      window.addEventListener(eventName, resetTimer, { passive: true }),
-    );
-    resetTimer();
-    return () => {
-      window.clearTimeout(timeoutId);
-      events.forEach((eventName) => window.removeEventListener(eventName, resetTimer));
-    };
-  }, [session, navigate]);
-
-  useEffect(() => {
     let active = true;
     const checkSuperAdmin = async () => {
       if (!session?.token) {

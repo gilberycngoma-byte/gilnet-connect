@@ -41,13 +41,14 @@ type Caller = {
 };
 type AttendanceRow = {
   id: string;
-  user_id: string;
+  user_id: string | null;
   staff_name: string;
   department: string;
   shift_pattern: "Morning" | "Afternoon" | "Night";
   shift_date: string;
   check_in: string;
   check_out: string | null;
+  check_in_method: "Wi-Fi" | "Manual";
   reporting_time: string;
   grace_minutes: number;
   is_late: boolean;
@@ -102,7 +103,7 @@ function isAttendanceShiftPattern(value: string): value is SaveWorkShiftInput["s
   return attendanceShiftPatterns.some((pattern) => pattern === value);
 }
 const attendanceSelect =
-  "id, user_id, staff_name, department, shift_pattern, shift_date, check_in, check_out, reporting_time, grace_minutes, is_late, late_minutes";
+  "id, user_id, staff_name, department, shift_pattern, shift_date, check_in, check_out, check_in_method, reporting_time, grace_minutes, is_late, late_minutes";
 const shiftSelect =
   "id, shift_date, department, shift_pattern, reporting_time, shift_start, shift_end, grace_minutes";
 
@@ -413,6 +414,17 @@ function requestClientIp(request: Request) {
   return ip.toLowerCase().startsWith("::ffff:") && ip.includes(".") ? ip.slice(7) : ip;
 }
 
+function currentLusakaDate(date = new Date()) {
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Africa/Lusaka",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(date);
+  const local = Object.fromEntries(parts.map(({ type, value }) => [type, value]));
+  return `${local["year"]}-${local["month"]}-${local["day"]}`;
+}
+
 function requiredRequestClientIp(request: Request) {
   const ip = requestClientIp(request);
   if (!ip)
@@ -512,9 +524,17 @@ async function loadAttendanceBoard(
     .from("staff_attendance")
     .select(attendanceSelect)
     .eq("property_code", caller.propertyCode)
-    .eq("shift_date", input.date)
     .order("check_in");
-  if (!canManage) attendanceQuery = attendanceQuery.eq("user_id", caller.id);
+  if (!canManage) {
+    attendanceQuery = attendanceQuery.eq("user_id", caller.id);
+    if (input.date === currentLusakaDate()) {
+      attendanceQuery = attendanceQuery.or(`shift_date.eq.${input.date},check_out.is.null`);
+    } else {
+      attendanceQuery = attendanceQuery.eq("shift_date", input.date);
+    }
+  } else {
+    attendanceQuery = attendanceQuery.eq("shift_date", input.date);
+  }
   if (canManage && input.department) {
     attendanceQuery = attendanceQuery.eq("department", input.department);
   }
@@ -579,7 +599,11 @@ async function loadAttendanceBoard(
   };
 }
 
-async function checkAttendanceIn(admin: ReturnType<typeof createClient>, caller: Caller) {
+async function checkAttendanceIn(
+  admin: ReturnType<typeof createClient>,
+  caller: Caller,
+  request: Request,
+) {
   const now = new Date();
   const parts = new Intl.DateTimeFormat("en-GB", {
     timeZone: "Africa/Lusaka",
@@ -601,6 +625,19 @@ async function checkAttendanceIn(admin: ReturnType<typeof createClient>, caller:
       .eq("property_code", caller.propertyCode)
       .eq("user_id", caller.id)
       .eq("shift_date", shiftDate);
+  const { data: active, error: activeError } = await admin
+    .from("staff_attendance")
+    .select(attendanceSelect)
+    .eq("property_code", caller.propertyCode)
+    .eq("user_id", caller.id)
+    .is("check_out", null)
+    .order("shift_date", { ascending: false })
+    .order("check_in", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  if (activeError) throw activeError;
+  if (active) return active as AttendanceRow;
+
   const { data: existing, error: existingError } = await attendanceQuery().maybeSingle();
   if (existingError) throw existingError;
   if (existing) return existing as AttendanceRow;
@@ -662,6 +699,16 @@ async function checkAttendanceIn(admin: ReturnType<typeof createClient>, caller:
   const reportingMinutes =
     Number(reportingTime.slice(0, 2)) * 60 + Number(reportingTime.slice(3, 5));
   const graceMinutes = shift?.grace_minutes ?? 10;
+  let checkInMethod: AttendanceRow["check_in_method"] = "Manual";
+  const clientIp = requestClientIp(request);
+  if (clientIp) {
+    const { data: allowed, error: networkError } = await admin.rpc(
+      "gpm_is_attendance_network_allowed",
+      { p_property_code: caller.propertyCode, p_client_ip: clientIp },
+    );
+    if (networkError) throw networkError;
+    if (allowed === true) checkInMethod = "Wi-Fi";
+  }
 
   const { error: insertError } = await admin.from("staff_attendance").upsert(
     {
@@ -672,6 +719,7 @@ async function checkAttendanceIn(admin: ReturnType<typeof createClient>, caller:
       shift_pattern: shiftPattern,
       shift_date: shiftDate,
       check_in: now.toISOString(),
+      check_in_method: checkInMethod,
       reporting_time: reportingTime,
       grace_minutes: graceMinutes,
       is_late: localMinutes > reportingMinutes + graceMinutes,
@@ -1422,7 +1470,7 @@ Deno.serve(async (request) => {
     } else if (body["action"] === "attendance_board") {
       result = await loadAttendanceBoard(admin, caller, parseAttendanceBoardInput(body["data"]));
     } else if (body["action"] === "attendance_check_in") {
-      result = await checkAttendanceIn(admin, caller);
+      result = await checkAttendanceIn(admin, caller, request);
     } else if (body["action"] === "attendance_check_out") {
       result = await checkAttendanceOut(admin, caller);
     } else if (body["action"] === "attendance_network_status") {

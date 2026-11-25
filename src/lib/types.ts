@@ -138,10 +138,35 @@ export type PaymentRecord = {
   guest_id: string;
   room_number: string;
   amount: number;
-  method: "Cash" | "MTN MoMo" | "Airtel Money" | "Card" | "Bank Transfer";
+  method: string;
   reference?: string | null;
   date: string;
   received_by: string;
+  reservation_id?: string;
+  guest_name?: string;
+  invoice_no?: string;
+  folio_total?: number;
+  balance_before?: number;
+  balance_after?: number;
+  group_id?: string;
+  group_name?: string;
+  reservation_ids?: string[];
+  room_numbers?: string[];
+  accommodation_total?: number;
+};
+
+export type TeamMember = {
+  id: string;
+  name: string;
+  title: string;
+  isLeader: boolean;
+  room_number: string;
+};
+
+export type SavedTeamRoster = {
+  group_name: string;
+  members: Array<Pick<TeamMember, "name" | "title" | "isLeader">>;
+  updated_at: string;
 };
 
 export type ActivityLog = {
@@ -312,6 +337,9 @@ export type Reservation = {
   notes?: string | null;
   discount?: number | null;
   confirmed_role?: string | null;
+  group_id?: string | null;
+  group_name?: string | null;
+  team_members?: TeamMember[];
 };
 
 export type NoticeType = "Urgent" | "Maintenance" | "Instruction" | "Info" | "Task";
