@@ -28,6 +28,7 @@ import {
   canViewStockCheck,
   completeSetup,
   createAdmin,
+  getPendingPropertySetup,
   getRemembered,
   getQuickSwitchUsers,
   getCurrentUser,
@@ -190,6 +191,19 @@ describe("createAdmin", () => {
     await expect(createAdmin(input)).resolves.toEqual({ signedIn: false, confirmation: "email" });
     expect(sessionStorage.getItem("gilnet_pending_setup")).toBe(JSON.stringify(property));
     expect(sessionStorage.getItem("gilnet_pending_code")).toBe("TEST001");
+  });
+
+  it("restores pending property setup after confirmation", async () => {
+    signUp.mockResolvedValue({
+      data: { session: null },
+      error: null,
+    });
+    await createAdmin(input);
+
+    expect(getPendingPropertySetup()).toEqual({
+      code: "TEST001",
+      property,
+    });
   });
 
   it("rejects phone-only administrator sign-up", async () => {

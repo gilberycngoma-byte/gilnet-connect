@@ -231,6 +231,23 @@ export function isConfirmationEmailDeliveryError(error: unknown) {
   );
 }
 
+export function getPendingPropertySetup(): { code: string; property: Property } | null {
+  const storage = getSessionStorage();
+  if (!storage) return null;
+  const code = storage.getItem("gilnet_pending_code")?.trim().toUpperCase();
+  const rawProperty = storage.getItem("gilnet_pending_setup");
+  if (!code || !rawProperty) return null;
+  try {
+    const property = JSON.parse(rawProperty) as Property;
+    if (!property || typeof property.name !== "string" || typeof property.address !== "string") {
+      return null;
+    }
+    return { code, property };
+  } catch {
+    return null;
+  }
+}
+
 export async function createAdmin(input: {
   code: string;
   name: string;

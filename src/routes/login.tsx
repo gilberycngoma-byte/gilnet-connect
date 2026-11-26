@@ -12,6 +12,7 @@ import {
   completeAdminOAuthLogin,
   createAdmin,
   completeSetup,
+  getPendingPropertySetup,
   getPendingAdminOAuth,
   getCurrentUser,
   getRemembered,
@@ -395,8 +396,11 @@ function LoginPageContent() {
         type: "signup",
       });
       if (verifyError) throw verifyError;
+      let setupCode = code;
       if (mode === "create") {
-        await completeSetup(code, {
+        const pendingSetup = getPendingPropertySetup();
+        setupCode = pendingSetup?.code ?? code;
+        await completeSetup(setupCode, pendingSetup?.property ?? {
           name: propName,
           address,
           phone,
@@ -405,7 +409,7 @@ function LoginPageContent() {
         });
       }
       const session = await login(
-        code,
+        setupCode,
         identifier,
         password,
         remember,
