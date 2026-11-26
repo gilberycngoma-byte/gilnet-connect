@@ -15,6 +15,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import {
+  cancelReservation,
   checkOut,
   getRooms,
   recordPayment,
@@ -916,7 +917,7 @@ function FrontDesk() {
           </label>
         </div>
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[1150px] text-left text-sm">
+          <table className="w-full min-w-[1400px] text-left text-sm">
             <thead className="border-b text-xs uppercase tracking-wider text-muted-foreground">
               <tr>
                 {[
@@ -928,6 +929,7 @@ function FrontDesk() {
                   "Check-out date / time",
                   "Checked out by",
                   "Status",
+                  "Corrections",
                 ].map((heading) => (
                   <th key={heading} className="p-3">
                     {heading}
@@ -938,7 +940,7 @@ function FrontDesk() {
             <tbody>
               {!guestStayHistory.length ? (
                 <tr>
-                  <td colSpan={8} className="p-6 text-center text-muted-foreground">
+                  <td colSpan={9} className="p-6 text-center text-muted-foreground">
                     {reservations.some(
                       (reservation) =>
                         reservation.confirmed_at ||
@@ -993,6 +995,43 @@ function FrontDesk() {
                       {reservation.checked_out_role ? ` · ${reservation.checked_out_role}` : ""}
                     </td>
                     <td className="p-3">{reservation.status}</td>
+                    <td className="p-3">
+                      <div className="flex flex-wrap gap-2">
+                        <Button size="sm" variant="outline" onClick={() => setEditFor(reservation)}>
+                          Edit guest
+                        </Button>
+                        {reservation.status === "Checked-Out" && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => {
+                              if (
+                                !window.confirm(
+                                  "Mark this stay as a duplicate or incorrect entry? It will remain in history as Cancelled; no payments or records will be deleted.",
+                                )
+                              ) {
+                                return;
+                              }
+                              try {
+                                cancelReservation(
+                                  reservation,
+                                  "Duplicate or incorrect check-in/out history entry",
+                                );
+                                toast.success("Entry marked as cancelled and retained in history.");
+                              } catch (error) {
+                                toast.error(
+                                  error instanceof Error
+                                    ? error.message
+                                    : "Could not update the history entry.",
+                                );
+                              }
+                            }}
+                          >
+                            Mark duplicate
+                          </Button>
+                        )}
+                      </div>
+                    </td>
                   </tr>
                 ))
               )}

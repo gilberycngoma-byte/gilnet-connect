@@ -16,6 +16,7 @@ import {
   getCurrentUser,
   getRemembered,
   homeFor,
+  isConfirmationEmailDeliveryError,
   login,
   loginWithPasskey,
   type LoginMode,
@@ -597,7 +598,18 @@ function LoginPageContent() {
       await finishSignIn(s);
     } catch (err) {
       const message = err instanceof Error ? err.message : "Could not sign in.";
-      if (mode === "login" && loginMode === "management" && /email not confirmed/i.test(message)) {
+      if (mode === "create" && isConfirmationEmailDeliveryError(err)) {
+        setConfirmation("email");
+        setEmailOtp("");
+        setStatus(
+          "The account may have been created, but the confirmation email could not be sent. Enter a code if one arrived, or try Resend. If delivery still fails, the email provider needs attention.",
+        );
+        setError("");
+      } else if (
+        mode === "login" &&
+        loginMode === "management" &&
+        /email not confirmed/i.test(message)
+      ) {
         setConfirmation("email");
         setRecoveryOptionsOpen(false);
         setEmailOtp("");

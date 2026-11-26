@@ -59,4 +59,14 @@ describe("guest stay history", () => {
       searchGuestStayHistory([stayed, cancelled], { from: "2023-01-01", to: "2023-12-31" }),
     ).toEqual([stayed]);
   });
+
+  it("retains a cancelled duplicate in history when it has a recorded check-in", () => {
+    const duplicate = stay({
+      id: "duplicate",
+      status: "Cancelled",
+      cancellation_reason: "Duplicate check-in",
+    });
+
+    expect(searchGuestStayHistory([duplicate], {})).toEqual([duplicate]);
+  });
 });

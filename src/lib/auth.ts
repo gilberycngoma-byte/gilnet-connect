@@ -223,6 +223,14 @@ function getSessionStorage(): Storage | null {
   }
 }
 
+export function isConfirmationEmailDeliveryError(error: unknown) {
+  const message = error instanceof Error ? error.message : typeof error === "string" ? error : "";
+  return (
+    /confirmation email/i.test(message) &&
+    /\b(?:send|sending|sent|deliver|delivery)\b/i.test(message)
+  );
+}
+
 export async function createAdmin(input: {
   code: string;
   name: string;
@@ -253,8 +261,10 @@ export async function createAdmin(input: {
       confirmation: data.session ? null : ("email" as const),
     };
   } catch (error) {
-    storage?.removeItem("gilnet_pending_setup");
-    storage?.removeItem("gilnet_pending_code");
+    if (!isConfirmationEmailDeliveryError(error)) {
+      storage?.removeItem("gilnet_pending_setup");
+      storage?.removeItem("gilnet_pending_code");
+    }
     throw error;
   }
 }

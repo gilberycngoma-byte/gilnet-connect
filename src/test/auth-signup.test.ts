@@ -170,6 +170,17 @@ describe("createAdmin", () => {
     expect(sessionStorage.getItem("gilnet_pending_code")).toBeNull();
   });
 
+  it("preserves pending setup when the confirmation email cannot be sent", async () => {
+    signUp.mockResolvedValue({
+      data: { session: null },
+      error: new Error("Error sending confirmation email"),
+    });
+
+    await expect(createAdmin(input)).rejects.toThrow("Error sending confirmation email");
+    expect(sessionStorage.getItem("gilnet_pending_setup")).toBe(JSON.stringify(property));
+    expect(sessionStorage.getItem("gilnet_pending_code")).toBe("TEST001");
+  });
+
   it("preserves setup data while email confirmation is pending", async () => {
     signUp.mockResolvedValue({
       data: { session: null },
