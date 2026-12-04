@@ -347,6 +347,11 @@ function ReservationsPage() {
             list.findIndex((reservation) => reservation.group_id === r.group_id) ===
               list.findIndex((reservation) => reservation.id === r.id);
           const late = potential.includes(r);
+          const assignedRoom = r.room_number ?? r.preferred_room;
+          const roomConflict =
+            assignedRoom && r.status !== "Cancelled" && r.status !== "No-Show"
+              ? reservationOverlaps(assignedRoom, r.check_in_date, r.check_out_date, r.id)
+              : undefined;
           const activeStatus =
             r.status === "Confirmed Check-In"
               ? r.check_out_date === selectedDate
@@ -390,6 +395,14 @@ function ReservationsPage() {
                     <span className="mt-1 block truncate text-xs text-muted-foreground">
                       Booked via {r.booking_source ?? "Not specified"}
                     </span>
+                    {roomConflict && (
+                      <span
+                        title={`Also booked for ${roomConflict.guest_name}: ${roomConflict.check_in_date} to ${roomConflict.check_out_date}`}
+                        className="mt-1 inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-900"
+                      >
+                        <AlertTriangle className="h-3 w-3" /> Room conflict
+                      </span>
+                    )}
                   </span>
                 </span>
                 <span className="text-sm font-medium">
@@ -609,15 +622,18 @@ function MoveReservationDialog({
         (room) =>
           room.number !== currentRoom &&
           room.status !== "Out of Order" &&
-          (reservation.check_in_date !== businessDate() || room.status === "Available") &&
-          !reservationOverlaps(
-            room.number,
-            reservation.check_in_date,
-            reservation.check_out_date,
-            reservation.id,
-          ),
+          (reservation.check_in_date !== businessDate() || room.status === "Available"),
       )
     : [];
+  const conflict =
+    reservation && destinationRoom
+      ? reservationOverlaps(
+          destinationRoom,
+          reservation.check_in_date,
+          reservation.check_out_date,
+          reservation.id,
+        )
+      : undefined;
 
   return (
     <Dialog
@@ -646,6 +662,14 @@ function MoveReservationDialog({
                   {availableRooms.map((room) => (
                     <SelectItem key={room.number} value={room.number}>
                       Room {room.number} · {room.type}
+                      {reservationOverlaps(
+                        room.number,
+                        reservation.check_in_date,
+                        reservation.check_out_date,
+                        reservation.id,
+                      )
+                        ? " · Booking conflict"
+                        : ""}
                     </SelectItem>
                   ))}
                 </SelectContent>
@@ -656,13 +680,32 @@ function MoveReservationDialog({
                 No rooms are available for this booking&apos;s dates.
               </p>
             )}
+            {conflict && (
+              <p
+                role="alert"
+                className="rounded-xl border border-amber-500/50 bg-amber-50 p-3 text-sm text-amber-950 dark:bg-amber-950 dark:text-amber-50"
+              >
+                Room {destinationRoom} is also booked for {conflict.guest_name} from{" "}
+                {conflict.check_in_date} to {conflict.check_out_date}. This move will be saved, but
+                Front Desk must review and reassign one booking before arrival.
+              </p>
+            )}
             <Button
               className="w-full rounded-full"
               disabled={!destinationRoom}
               onClick={() => {
                 try {
-                  moveReservation(reservation, destinationRoom, reservation.check_in_date);
-                  toast.success(`${reservation.guest_name} moved to Room ${destinationRoom}.`);
+                  moveReservation(
+                    reservation,
+                    destinationRoom,
+                    reservation.check_in_date,
+                    !!conflict,
+                  );
+                  toast.success(
+                    conflict
+                      ? `Booking moved with a room conflict. Front Desk must review the overlapping stay.`
+                      : `${reservation.guest_name} moved to Room ${destinationRoom}.`,
+                  );
                   onClose();
                 } catch (error) {
                   toast.error(
@@ -671,7 +714,7 @@ function MoveReservationDialog({
                 }
               }}
             >
-              Save New Room
+              {conflict ? "Confirm Move Despite Conflict" : "Save New Room"}
             </Button>
           </div>
         )}

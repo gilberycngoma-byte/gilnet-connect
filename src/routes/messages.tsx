@@ -19,7 +19,7 @@ import { Input } from "@/components/ui/input";
 import { markDeptRead, postMessage, postPrivateMessage } from "@/lib/actions";
 import { useSession } from "@/lib/auth";
 import { keys, useStored, write, read } from "@/lib/db";
-import { deptForRole, DEPARTMENTS, type Department, type Message } from "@/lib/types";
+import { deptForRole, DEPARTMENTS, type Department, type Message, type Notice } from "@/lib/types";
 import { fmtDur, useVoiceRecorder } from "@/lib/useVoiceRecorder";
 import { APP_NAME } from "@/lib/version";
 import { cn } from "@/lib/utils";
@@ -28,6 +28,8 @@ import { isPrivateMessageForStaff, markIncomingPrivateMessagesRead } from "@/lib
 import { resolveMessageDestination, type MessageRecipient } from "@/lib/message-routing";
 import { toast } from "sonner";
 import { countUnreadMessagesForStaff } from "@/lib/message-unread";
+import { visibleMessagesFor } from "@/lib/message-visibility";
+import { useExpiryClock } from "@/lib/useExpiryClock";
 
 export const Route = createFileRoute("/messages")({
   head: () => ({
@@ -60,7 +62,15 @@ function MessagesPage() {
   const department = deptForRole(session?.role);
   const departmentMessages = useStored<Message[]>(keys.messages(code, department), []);
   const broadcastMessages = useStored<Message[]>(keys.messages(code, "All Staff"), []);
-  const unreadTotal = countUnreadMessagesForStaff(departmentMessages, broadcastMessages, staffId);
+  const notices = useStored<Notice[]>(keys.notices(code), []);
+  const now = useExpiryClock();
+  const unreadTotal = countUnreadMessagesForStaff(
+    departmentMessages,
+    broadcastMessages,
+    staffId,
+    notices,
+    now,
+  );
   useEffect(() => {
     if (!staffId) return;
     let active = true;
@@ -151,6 +161,8 @@ function MessagesPage() {
                   key={person.id}
                   code={code}
                   currentStaffId={session?.staff_id ?? ""}
+                  notices={notices}
+                  now={now}
                   person={person}
                   active={recipient?.id === person.id}
                   onClick={() => {
@@ -167,6 +179,8 @@ function MessagesPage() {
             dept={dept}
             recipient={recipient}
             recipients={recipients}
+            notices={notices}
+            now={now}
             onBack={() => {
               setDept(null);
               setRecipient(null);
@@ -224,18 +238,26 @@ function messageDestinationLabel(
 function DirectRow({
   code,
   currentStaffId,
+  notices,
+  now,
   person,
   active,
   onClick,
 }: {
   code: string;
   currentStaffId: string;
+  notices: Notice[];
+  now: number;
   person: StaffRecipient;
   active: boolean;
   onClick: () => void;
 }) {
   const list = useStored<Message[]>(keys.directMessages(code, currentStaffId, person.id), []);
-  const visibleList = list.filter((message) => isPrivateMessageForStaff(message, currentStaffId));
+  const visibleList = visibleMessagesFor(
+    list.filter((message) => isPrivateMessageForStaff(message, currentStaffId)),
+    notices,
+    now,
+  );
   const unread = visibleList.filter(
     (message) => message.receiver_staff_id === currentStaffId && !message.is_read,
   ).length;
@@ -275,6 +297,8 @@ function DepartmentChat({
   dept,
   recipient,
   recipients,
+  notices,
+  now,
   onBack,
   onDepartmentChange,
   onBroadcast,
@@ -284,6 +308,8 @@ function DepartmentChat({
   dept: Department | null;
   recipient: StaffRecipient | null;
   recipients: StaffRecipient[];
+  notices: Notice[];
+  now: number;
   onBack: () => void;
   onDepartmentChange: (department: Department) => void;
   onBroadcast: () => void;
@@ -296,9 +322,11 @@ function DepartmentChat({
     ? keys.directMessages(code, currentStaffId, recipient.id)
     : keys.messages(code, dept ?? "All Staff");
   const list = useStored<Message[]>(k, []);
-  const visibleList = recipient
-    ? list.filter((message) => isPrivateMessageForStaff(message, currentStaffId))
-    : list;
+  const visibleList = visibleMessagesFor(
+    recipient ? list.filter((message) => isPrivateMessageForStaff(message, currentStaffId)) : list,
+    notices,
+    now,
+  );
   const [text, setText] = useState("");
   const [image, setImage] = useState<string | null>(null);
   const [receiverId, setReceiverId] = useState(recipient?.id ?? "");

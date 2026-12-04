@@ -20,6 +20,7 @@ import { deptForRole, type Notice } from "@/lib/types";
 import type { VoiceClip } from "@/lib/useVoiceRecorder";
 import { cn } from "@/lib/utils";
 import { getDefaultAppPreferences, type AppPreferences } from "@/lib/app-preferences";
+import { useExpiryClock } from "@/lib/useExpiryClock";
 
 export const Route = createFileRoute("/notices")({
   head: () => ({
@@ -46,6 +47,7 @@ const FILTERS = [
   "Maintenance",
   "Instructions",
   "Info",
+  "Event",
   "Pinned",
   "Completed",
   "My Dept",
@@ -55,6 +57,7 @@ function NoticeBoardPage() {
   const session = useSession();
   const code = session?.property_code ?? "";
   const all = useStored<Notice[]>(keys.notices(code), []);
+  const now = useExpiryClock();
   const staffId = session?.staff_id ?? session?.token ?? "";
   const savedPreferences = useStored<Partial<AppPreferences>>(
     keys.appPreferences(code, staffId),
@@ -73,7 +76,7 @@ function NoticeBoardPage() {
   const myDept = deptForRole(role);
   const manage = can(role, "notice_manage");
 
-  const list = visibleNoticesFor(all, role, preferences.checkInNotices)
+  const list = visibleNoticesFor(all, role, preferences.checkInNotices, now)
     .filter((n) => {
       switch (filter) {
         case "Maintenance":
@@ -82,6 +85,8 @@ function NoticeBoardPage() {
           return n.type === "Instruction";
         case "Info":
           return n.type === "Info";
+        case "Event":
+          return n.type === "Event";
         case "Pinned":
           return n.is_pinned;
         case "Completed":

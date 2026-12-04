@@ -12,6 +12,9 @@ export type Session = {
   remember: boolean;
   token: string;
   staff_id?: string;
+  shared_account_name?: string;
+  frontdesk_operator_id?: string;
+  frontdesk_operator_name?: string;
   department?: string;
   owner_id?: string | null;
   managed_property_id?: string | null;
@@ -179,18 +182,33 @@ export async function loadIdentity(remember = true, expectedCode?: string) {
   if (property.data) write(keys.property(role.data.property_code), property.data, false);
   const previous = getCurrentUser();
   const metadata = user.user_metadata ?? {};
+  const accountName = profile.data?.name ?? user.email ?? user.phone ?? "Staff";
+  const keepFrontDeskOperator = previous?.token === user.id && previous.role === "Front Desk";
   const s: Session = {
     property_code: roleRow.property_code,
     user_email:
       typeof metadata["company_email"] === "string"
         ? metadata["company_email"]
         : (user.email ?? user.phone ?? ""),
-    user_name: profile.data?.name ?? user.email ?? user.phone ?? "Staff",
+    user_name: keepFrontDeskOperator
+      ? (previous.frontdesk_operator_name ?? accountName)
+      : accountName,
     role: roleRow.role,
     login_time: previous?.token === user.id ? previous.login_time : new Date().toISOString(),
     remember,
     token: user.id,
     staff_id: user.id,
+    ...(roleRow.role === "Front Desk"
+      ? {
+          shared_account_name: accountName,
+          ...(keepFrontDeskOperator && previous.frontdesk_operator_id
+            ? {
+                frontdesk_operator_id: previous.frontdesk_operator_id,
+                frontdesk_operator_name: previous.frontdesk_operator_name,
+              }
+            : {}),
+        }
+      : {}),
     department:
       typeof metadata["department"] === "string"
         ? metadata["department"]
@@ -663,7 +681,14 @@ const RULES: Record<Action, Role[]> = {
   cancel: DESK,
   noshow: DESK,
   checkout: DESK,
-  checkout_override: ["Admin", "Manager", "super_admin", "property_admin", "property_manager"],
+  checkout_override: [
+    "Admin",
+    "Manager",
+    "Front Desk",
+    "super_admin",
+    "property_admin",
+    "property_manager",
+  ],
   service: DESK,
   notice_manage: DESK,
   reservation_add: DESK,

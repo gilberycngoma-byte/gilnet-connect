@@ -24,6 +24,7 @@ import {
   type AttendanceShiftPattern,
   type AttendanceRow,
 } from "@/lib/attendance.functions";
+import { markCurrentFrontDeskOperatorOnDuty } from "@/lib/frontdesk-operators";
 import {
   attendanceForDateOrOpenShift,
   attendanceState,
@@ -139,11 +140,24 @@ export function AttendancePanel() {
     try {
       if (action === "checkIn") {
         const attendance = await checkIn();
+        let onDutyWarning = "";
+        if (session?.role === "Front Desk" && session.frontdesk_operator_id) {
+          try {
+            const updated = await markCurrentFrontDeskOperatorOnDuty();
+            if (!updated) onDutyWarning = " No Front Desk operator is currently on duty.";
+          } catch (cause) {
+            onDutyWarning = ` The on-duty name could not be synced: ${
+              cause instanceof Error ? cause.message : "unknown error"
+            }`;
+          }
+        }
+        const staffName =
+          session?.role === "Front Desk" ? session.user_name : attendance.staff_name;
         if (!ownAttendance) {
           addNotice({
             id: `staff-check-in-${attendance.id}`,
-            title: `Staff Check-In: ${attendance.staff_name}`,
-            message: `${attendance.staff_name} checked in to ${attendance.department} on ${attendance.shift_date} at ${clock(attendance.check_in)}.`,
+            title: `Staff Check-In: ${staffName}`,
+            message: `${staffName} checked in to ${attendance.department} on ${attendance.shift_date} at ${clock(attendance.check_in)}.`,
             type: "Info",
             to_department: "All Staff",
             priority: "Low",
@@ -157,6 +171,7 @@ export function AttendancePanel() {
             ? "Attendance recorded on registered office Wi-Fi."
             : "Attendance recorded manually.",
         );
+        if (onDutyWarning) toast.error(`Attendance was recorded.${onDutyWarning}`);
       } else await checkOut();
       await refetch();
       if (action === "checkOut") toast.success("Check-out recorded.");

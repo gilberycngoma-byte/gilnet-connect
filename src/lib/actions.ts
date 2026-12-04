@@ -581,6 +581,7 @@ export function reservationOverlaps(
       reservation.id !== excludedId &&
       reservation.status !== "Cancelled" &&
       reservation.status !== "No-Show" &&
+      reservation.status !== "Checked-Out" &&
       (reservation.room_number ?? reservation.preferred_room) === roomNumber &&
       reservationDateRangesOverlap(
         checkIn,
@@ -589,6 +590,20 @@ export function reservationOverlaps(
         reservation.check_out_date,
       ),
   );
+}
+
+export function reservationMoveCheckoutDate(reservation: Reservation, checkInDate: string) {
+  const stayDays = Math.max(
+    0,
+    Math.round(
+      (Date.parse(`${reservation.check_out_date}T12:00:00Z`) -
+        Date.parse(`${reservation.check_in_date}T12:00:00Z`)) /
+        86400000,
+    ),
+  );
+  const date = new Date(`${checkInDate}T12:00:00`);
+  date.setDate(date.getDate() + stayDays);
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
 }
 
 function updateRes(id: string, patch: Partial<Reservation>) {
@@ -624,7 +639,12 @@ export function updateReservationGuestDetails(
   return { ...reservation, ...patch };
 }
 
-export function moveReservation(reservation: Reservation, roomNumber: string, checkInDate: string) {
+export function moveReservation(
+  reservation: Reservation,
+  roomNumber: string,
+  checkInDate: string,
+  allowConflict = false,
+) {
   if (reservation.property_code !== code())
     throw new Error("This reservation belongs to another property.");
   if (reservation.status !== "Reserved")
@@ -637,35 +657,36 @@ export function moveReservation(reservation: Reservation, roomNumber: string, ch
   if (checkInDate === businessDate() && room.status !== "Available")
     throw new Error("Same-day arrivals can only be moved into a vacant clean room.");
 
-  const stayDays = Math.max(
-    0,
-    Math.round(
-      (Date.parse(`${reservation.check_out_date}T12:00:00Z`) -
-        Date.parse(`${reservation.check_in_date}T12:00:00Z`)) /
-        86400000,
-    ),
-  );
-  const date = new Date(`${checkInDate}T12:00:00`);
-  date.setDate(date.getDate() + stayDays);
-  const checkOutDate = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
-  if (reservationOverlaps(roomNumber, checkInDate, checkOutDate, reservation.id))
-    throw new Error(`Room ${roomNumber} already has a booking for those dates.`);
+  const checkOutDate = reservationMoveCheckoutDate(reservation, checkInDate);
+  const conflict = reservationOverlaps(roomNumber, checkInDate, checkOutDate, reservation.id);
+  if (conflict && !allowConflict)
+    throw new Error(
+      `Room ${roomNumber} has a booking for ${conflict.guest_name} from ${conflict.check_in_date} to ${conflict.check_out_date}. Confirm the conflict warning to continue.`,
+    );
 
   const updated = {
     preferred_room: roomNumber,
     room_number: null,
     check_in_date: checkInDate,
     check_out_date: checkOutDate,
+    room_conflict_override: !!conflict,
   };
   updateRes(reservation.id, updated);
-  recordActivity(`Reservation moved to Room ${roomNumber}`, {
-    roomNumber,
-    amount: reservation.total_amount,
-  });
+  recordActivity(
+    `Reservation moved to Room ${roomNumber}${conflict ? ` despite booking conflict with ${conflict.guest_name}` : ""}`,
+    {
+      roomNumber,
+      amount: reservation.total_amount,
+    },
+  );
   return { ...reservation, ...updated };
 }
 
-export function relocateCheckedInGuest(reservation: Reservation, destinationRoomNumber: string) {
+export function relocateCheckedInGuest(
+  reservation: Reservation,
+  destinationRoomNumber: string,
+  allowConflict = false,
+) {
   const propertyCode = code();
   if (reservation.property_code !== propertyCode)
     throw new Error("This reservation belongs to another property.");
@@ -695,21 +716,21 @@ export function relocateCheckedInGuest(reservation: Reservation, destinationRoom
   const today = businessDate();
   if (currentReservation.check_out_date < today)
     throw new Error("The scheduled check-out date has passed; update the stay before relocating.");
-  if (
-    reservationOverlaps(
-      destinationRoom.number,
-      today,
-      currentReservation.check_out_date,
-      currentReservation.id,
-    )
-  )
+  const conflict = reservationOverlaps(
+    destinationRoom.number,
+    today,
+    currentReservation.check_out_date,
+    currentReservation.id,
+  );
+  if (conflict && !allowConflict)
     throw new Error(
-      `Room ${destinationRoom.number} has another booking during the remaining stay.`,
+      `Room ${destinationRoom.number} has a booking for ${conflict.guest_name} from ${conflict.check_in_date} to ${conflict.check_out_date}. Confirm the conflict warning to continue.`,
     );
 
   updateRes(currentReservation.id, {
     room_number: destinationRoom.number,
     preferred_room: destinationRoom.number,
+    room_conflict_override: !!conflict,
   });
   setRoomStatus(sourceRoom.number, "Dirty");
   updateRoom(destinationRoom.number, {
@@ -732,14 +753,14 @@ export function relocateCheckedInGuest(reservation: Reservation, destinationRoom
   });
   postMessage(
     "Front Desk",
-    `${currentReservation.guest_name} was relocated from Room ${sourceRoom.number} to Room ${destinationRoom.number}.`,
+    `${currentReservation.guest_name} was relocated from Room ${sourceRoom.number} to Room ${destinationRoom.number}.${conflict ? ` Room conflict: ${conflict.guest_name} is booked ${conflict.check_in_date} to ${conflict.check_out_date}; Front Desk review is required.` : ""}`,
   );
   notify(
     "Guest relocated",
-    `${currentReservation.guest_name} moved to Room ${destinationRoom.number}; Room ${sourceRoom.number} needs cleaning.`,
+    `${currentReservation.guest_name} moved to Room ${destinationRoom.number}; Room ${sourceRoom.number} needs cleaning.${conflict ? ` Room conflict with ${conflict.guest_name}; Front Desk review is required.` : ""}`,
   );
   recordActivity(
-    `Guest relocated from Room ${sourceRoom.number} to Room ${destinationRoom.number}`,
+    `Guest relocated from Room ${sourceRoom.number} to Room ${destinationRoom.number}${conflict ? ` despite booking conflict with ${conflict.guest_name}` : ""}`,
     {
       roomNumber: destinationRoom.number,
     },
@@ -748,6 +769,7 @@ export function relocateCheckedInGuest(reservation: Reservation, destinationRoom
     ...currentReservation,
     room_number: destinationRoom.number,
     preferred_room: destinationRoom.number,
+    room_conflict_override: !!conflict,
   };
 }
 
@@ -1938,7 +1960,9 @@ export function checkOut(
     const paid = reservationPaid(reservation) + (reservation.company_amount_paid ?? 0);
     const balance = Math.max(0, total - paid);
     if (balance > 0 && !can(session?.role, "checkout_override")) {
-      throw new Error("A Manager or Admin must approve checkout with an unpaid balance.");
+      throw new Error(
+        "Front Desk, a Manager, or an Admin must approve checkout with an unpaid balance.",
+      );
     }
     if (balance > 0 && (!deferred?.payment_due_date || !deferred.payment_reason?.trim())) {
       throw new Error("Enter a payment due date and reason before checking out with a balance.");
@@ -1956,7 +1980,7 @@ export function checkOut(
     updateGuestStay(reservation, total);
     if (balance > 0) {
       recordActivity(
-        `Manager checkout override: balance due ${deferred?.payment_due_date}; ${deferred?.payment_reason?.trim()}`,
+        `Unpaid checkout approved by ${me()?.role ?? "Staff"}: balance due ${deferred?.payment_due_date}; ${deferred?.payment_reason?.trim()}`,
         { roomNumber: room.number, amount: balance },
       );
     }

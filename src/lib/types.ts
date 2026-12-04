@@ -385,6 +385,7 @@ export type Reservation = {
   noShowFee: number | null;
   noShowAt: string | null;
   created_at: string;
+  room_conflict_override?: boolean;
   // Front-desk walk-in details (optional for older records).
   booking_source?: BookingSource;
   rate_plan?: RatePlan;
@@ -438,7 +439,7 @@ export type ServiceBooking = {
   created_by: string;
 };
 
-export type NoticeType = "Urgent" | "Maintenance" | "Instruction" | "Info" | "Task";
+export type NoticeType = "Urgent" | "Maintenance" | "Instruction" | "Info" | "Task" | "Event";
 export type Priority = "Low" | "Medium" | "High" | "Urgent";
 export type Notice = {
   id: string;

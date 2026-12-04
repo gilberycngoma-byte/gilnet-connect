@@ -1,5 +1,7 @@
 import type { Department, Notice, Priority } from "@/lib/types";
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+
 export const NOTICE_DEPTS: Department[] = [
   "All Staff",
   "Housekeeping",
@@ -24,12 +26,27 @@ export function readFile(file: File): Promise<string> {
   });
 }
 
-export function visibleNoticesFor(list: Notice[], role?: string, receiveCheckInNotices = false) {
-  const now = Date.now();
+export function isNoticeVisible(notice: Notice, now = Date.now()) {
+  if (notice.is_pinned || notice.type === "Event") return true;
+  const createdAt = Date.parse(notice.created_at);
+  if (!Number.isFinite(createdAt)) return true;
+  let expiresAt = createdAt + DAY_MS;
+  if (notice.expiry_date) {
+    const explicitExpiry = Date.parse(notice.expiry_date) + DAY_MS;
+    if (Number.isFinite(explicitExpiry)) expiresAt = Math.min(expiresAt, explicitExpiry);
+  }
+  return expiresAt > now;
+}
+
+export function visibleNoticesFor(
+  list: Notice[],
+  role?: string,
+  receiveCheckInNotices = false,
+  now = Date.now(),
+) {
   const alive = list.filter(
     (notice) =>
-      (!notice.expiry_date || new Date(notice.expiry_date).getTime() + 86400000 > now) &&
-      (!notice.is_check_in_notice || receiveCheckInNotices),
+      isNoticeVisible(notice, now) && (!notice.is_check_in_notice || receiveCheckInNotices),
   );
   if (role === "Housekeeping" || role === "Maintenance") {
     return alive.filter(

@@ -4,6 +4,7 @@ import { AppShell } from "@/components/gpm/AppShell";
 import { AttendancePanel } from "@/components/gpm/AttendancePanel";
 import { AttendanceNetworkSettings } from "@/components/gpm/AttendanceNetworkSettings";
 import { AttendanceShiftSettings } from "@/components/gpm/AttendanceShiftSettings";
+import { FrontDeskOperatorManagement } from "@/components/gpm/FrontDeskOperatorManagement";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -136,6 +137,7 @@ export function StaffPage() {
   return (
     <AppShell title="Staff Management" allow="users">
       <div className="mx-auto max-w-3xl space-y-5">
+        <FrontDeskOperatorManagement propertyCode={propertyCode} />
         <section className="space-y-3 rounded-2xl border border-brand-border bg-card p-4">
           <div>
             <h2 className="font-bold">Add staff member</h2>

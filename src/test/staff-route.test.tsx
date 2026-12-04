@@ -11,6 +11,9 @@ vi.mock("@/components/gpm/AppShell", () => ({
   AppShell: ({ children }: { children: ReactNode }) => children,
 }));
 vi.mock("@/components/gpm/AttendancePanel", () => ({ AttendancePanel: () => null }));
+vi.mock("@/components/gpm/FrontDeskOperatorManagement", () => ({
+  FrontDeskOperatorManagement: () => null,
+}));
 vi.mock("@/components/gpm/AttendanceShiftSettings", () => ({
   AttendanceShiftSettings: () => null,
 }));

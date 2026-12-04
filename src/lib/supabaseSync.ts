@@ -146,6 +146,7 @@ export function syncInBackground(_table: string, _row: unknown) {
 
 let started = false;
 let busy = false;
+let syncRequested = false;
 let stopped = false;
 let activeChannel: ReturnType<typeof supabase.channel> | null = null;
 let activePropertyCode = "";
@@ -547,7 +548,11 @@ function setCloudIndexRow(index: Map<string, CloudIndexRow>, row: CloudIndexRow)
 }
 
 export async function synchronize() {
-  if (busy || stopped || document.visibilityState === "hidden") return;
+  if (stopped || document.visibilityState === "hidden") return;
+  if (busy) {
+    syncRequested = true;
+    return;
+  }
   let session = getCurrentUser();
   if (!session) return;
   if (
@@ -560,6 +565,7 @@ export async function synchronize() {
   }
 
   busy = true;
+  syncRequested = false;
   try {
     const {
       data: { session: authSession },
@@ -1098,6 +1104,10 @@ export async function synchronize() {
     status(message);
   } finally {
     busy = false;
+    if (syncRequested && !stopped && document.visibilityState !== "hidden") {
+      syncRequested = false;
+      void synchronize();
+    }
   }
 }
 

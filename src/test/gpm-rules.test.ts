@@ -5,6 +5,7 @@ import {
   addRoom,
   addReservation,
   addReservationGroup,
+  checkOut,
   confirmCheckIn,
   confirmCheckInGroup,
   correctMisappliedPayment,
@@ -206,7 +207,7 @@ describe("GPM operational rules", () => {
       pax: 2,
     });
   });
-  it("blocks guest relocation when the destination has an overlapping booking", () => {
+  it("requires confirmation before relocating into a room with an overlapping booking", () => {
     write(keys.rooms("TEST"), [
       { number: "1", status: "Available" },
       { number: "2", status: "Available" },
@@ -237,9 +238,48 @@ describe("GPM operational rules", () => {
       amount_paid: 100,
     });
 
-    expect(() => relocateCheckedInGuest(checkedIn, "2")).toThrow(
-      "has another booking during the remaining stay",
+    expect(() => relocateCheckedInGuest(checkedIn, "2")).toThrow("has a booking for Next guest");
+
+    const moved = relocateCheckedInGuest(checkedIn, "2", true);
+    expect(moved).toMatchObject({
+      room_number: "2",
+      preferred_room: "2",
+      room_conflict_override: true,
+    });
+  });
+  it("allows a reserved booking move through an overlap only after confirmation", () => {
+    write(keys.rooms("TEST"), [
+      { number: "1", status: "Available" },
+      { number: "2", status: "Available" },
+    ]);
+    const moving = addReservation({
+      guest_name: "Moving guest",
+      check_in_date: "2030-08-01",
+      check_out_date: "2030-08-03",
+      num_guests: 1,
+      total_amount: 100,
+      preferred_room: "1",
+      payment_plan: "Full",
+      amount_paid: 100,
+    });
+    addReservation({
+      guest_name: "Room 2 guest",
+      check_in_date: "2030-08-02",
+      check_out_date: "2030-08-04",
+      num_guests: 1,
+      total_amount: 100,
+      preferred_room: "2",
+      payment_plan: "Full",
+      amount_paid: 100,
+    });
+
+    expect(() => moveReservation(moving, "2", moving.check_in_date)).toThrow(
+      "has a booking for Room 2 guest",
     );
+    expect(moveReservation(moving, "2", moving.check_in_date, true)).toMatchObject({
+      preferred_room: "2",
+      room_conflict_override: true,
+    });
   });
   it("swaps a checked-in guest with a reserved booking", () => {
     write(keys.rooms("TEST"), [
@@ -951,11 +991,73 @@ describe("GPM operational rules", () => {
     expect(can("Front Desk", "users")).toBe(false));
   it("allows Admin to manage users", () => expect(can("Admin", "users")).toBe(true));
   it("limits unpaid checkout overrides to management roles", () => {
-    expect(can("Front Desk", "checkout_override")).toBe(false);
+    expect(can("Front Desk", "checkout_override")).toBe(true);
     expect(can("Housekeeping", "checkout_override")).toBe(false);
     expect(can("Supervisor", "checkout_override")).toBe(false);
     expect(can("Manager", "checkout_override")).toBe(true);
     expect(can("Admin", "checkout_override")).toBe(true);
+  });
+  it("allows Front Desk to check out an unpaid guest and saves the balance reason", () => {
+    const reservation: Reservation = {
+      id: "unpaid-checkout",
+      property_code: "TEST",
+      guest_name: "Guest",
+      room_number: "12",
+      preferred_room: null,
+      check_in_date: "2030-01-01",
+      check_out_date: "2030-01-03",
+      num_guests: 1,
+      status: "Confirmed Check-In",
+      payment_status: "Unpaid",
+      total_amount: 200,
+      amount_paid: 100,
+      payment_method: "Cash",
+      confirmed_by: "Tester",
+      confirmed_at: null,
+      cancellation_reason: null,
+      noShowReason: null,
+      noShowFee: null,
+      noShowAt: null,
+      created_at: "2030-01-01T00:00:00.000Z",
+    };
+    const room = {
+      number: "12",
+      type: "Standard",
+      status: "Occupied" as const,
+      guestName: "Guest",
+      reservationId: reservation.id,
+    };
+    write(keys.session, {
+      property_code: "TEST",
+      user_name: "Front Desk Agent",
+      user_email: "desk@example.com",
+      role: "Front Desk",
+      remember: true,
+      login_time: new Date().toISOString(),
+      token: "desk",
+    });
+    write(keys.rooms("TEST"), [room]);
+    write(keys.reservations("TEST"), [reservation]);
+
+    expect(() => checkOut(room, "Unpaid", { total: 200 })).toThrow(
+      "Enter a payment due date and reason",
+    );
+    checkOut(room, "Unpaid", {
+      total: 200,
+      payment_due_date: "2030-01-05",
+      payment_reason: "Company transfer pending",
+    });
+
+    const savedReservation = JSON.parse(
+      localStorage.getItem(keys.reservations("TEST")) ?? "[]",
+    )[0] as Reservation;
+    expect(savedReservation).toMatchObject({
+      status: "Checked-Out",
+      payment_status: "Unpaid",
+      payment_due_date: "2030-01-05",
+      payment_reason: "Company transfer pending",
+      checked_out_role: "Front Desk",
+    });
   });
   it("calculates restaurant quantities", () =>
     expect(orderTotal([{ name: "Meal", price: 25, quantity: 3 }])).toBe(75));

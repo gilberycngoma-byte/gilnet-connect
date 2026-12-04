@@ -46,7 +46,12 @@ import {
   type Room,
 } from "@/lib/types";
 import { saleRevenue, settleOrder, type MenuItem, type Sale } from "@/lib/restaurant";
-import { addReservation, moveReservation, reservationOverlaps } from "@/lib/actions";
+import {
+  addReservation,
+  moveReservation,
+  reservationMoveCheckoutDate,
+  reservationOverlaps,
+} from "@/lib/actions";
 import { usePropertyActivity } from "@/lib/activity";
 import { propertyLocalDate, propertySaleDate } from "@/lib/stockCheck";
 import { supabase } from "@/integrations/supabase/client";
@@ -80,16 +85,16 @@ export function CalendarModule() {
       }),
     [rangeStart],
   );
-  const booked = (room: string, date: string) =>
-    reservations.find(
+  const bookingsFor = (room: string, date: string) =>
+    reservations.filter(
       (reservation) =>
-        reservation.status !== "Cancelled" &&
-        reservation.status !== "No-Show" &&
+        (reservation.status === "Reserved" || reservation.status === "Confirmed Check-In") &&
         (reservation.room_number ?? reservation.preferred_room) === room &&
         reservation.check_in_date <= date &&
         (reservation.check_out_date > date ||
           (reservation.rate_plan === "Day Rest" && reservation.check_in_date === date)),
     );
+  const booked = (room: string, date: string) => bookingsFor(room, date)[0];
   const occupiedToday = days.filter((day) => rooms.some((room) => booked(room.number, day))).length;
   const occupancyByDay = (day: string) => {
     if (!rooms.length) return 0;
@@ -203,7 +208,9 @@ export function CalendarModule() {
               <tr key={room.number} className="border-t">
                 <th className="sticky left-0 z-10 bg-card p-3 text-left">Room {room.number}</th>
                 {days.map((day) => {
-                  const reservation = booked(room.number, day);
+                  const dayBookings = bookingsFor(room.number, day);
+                  const reservation = dayBookings[0];
+                  const hasConflict = dayBookings.length > 1;
                   return (
                     <td
                       key={day}
@@ -228,8 +235,26 @@ export function CalendarModule() {
                         setDraggedReservation(null);
                         if (!reservation) return;
                         try {
-                          moveReservation(reservation, room.number, day);
-                          toast.success(`${reservation.guest_name} moved to Room ${room.number}.`);
+                          const movedCheckoutDate = reservationMoveCheckoutDate(reservation, day);
+                          const conflict = reservationOverlaps(
+                            room.number,
+                            day,
+                            movedCheckoutDate,
+                            reservation.id,
+                          );
+                          if (
+                            conflict &&
+                            !window.confirm(
+                              `Room ${room.number} is also booked for ${conflict.guest_name} from ${conflict.check_in_date} to ${conflict.check_out_date}. Move this booking anyway? Front Desk must review and reassign one stay.`,
+                            )
+                          )
+                            return;
+                          moveReservation(reservation, room.number, day, !!conflict);
+                          toast.success(
+                            conflict
+                              ? "Booking moved with a room conflict. Front Desk must review the overlapping stay."
+                              : `${reservation.guest_name} moved to Room ${room.number}.`,
+                          );
                         } catch (error) {
                           toast.error(
                             error instanceof Error ? error.message : "Could not move reservation.",
@@ -253,20 +278,30 @@ export function CalendarModule() {
                                 : room.status === "Inspected" || room.status === "Available"
                                   ? "bg-background hover:bg-brand-soft"
                                   : "bg-violet-100 text-violet-900"
-                      }`}
+                      } ${hasConflict ? "outline outline-2 outline-amber-500" : ""}`}
                       title={
                         reservation
-                          ? `${reservation.guest_name} · ${reservation.status} · ${reservation.booking_source ?? "Not specified"}`
+                          ? `${reservation.guest_name} · ${reservation.status} · ${reservation.booking_source ?? "Not specified"}${hasConflict ? ` · CONFLICT: ${dayBookings.map((item) => item.guest_name).join(", ")}` : ""}`
                           : `Room ${room.number} · ${room.status} · Click to book`
                       }
                     >
-                      {reservation
-                        ? day === reservation.check_in_date
-                          ? reservation.guest_name.slice(0, 8)
-                          : ""
-                        : day === todayIso() && room.status !== "Available"
-                          ? room.status
-                          : ""}
+                      {reservation ? (
+                        <span className="inline-flex items-center gap-1">
+                          {day === reservation.check_in_date
+                            ? reservation.guest_name.slice(0, 8)
+                            : ""}
+                          {hasConflict && (
+                            <span className="inline-flex items-center text-amber-800">
+                              <AlertTriangle className="h-3 w-3" />
+                              {dayBookings.length}
+                            </span>
+                          )}
+                        </span>
+                      ) : day === todayIso() && room.status !== "Available" ? (
+                        room.status
+                      ) : (
+                        ""
+                      )}
                     </td>
                   );
                 })}

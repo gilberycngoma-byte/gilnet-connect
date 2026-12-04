@@ -112,6 +112,7 @@ function RootComponent() {
   const { queryClient } = Route.useRouteContext();
   const router = useRouter();
   useEffect(() => {
+    let splashTimeout: number | undefined;
     if (Capacitor.isNativePlatform()) {
       const hideNativeSplash = () => {
         void SplashScreen.hide().catch((error: unknown) => {
@@ -119,10 +120,11 @@ function RootComponent() {
         });
       };
       hideNativeSplash();
-      const splashTimeout = window.setTimeout(hideNativeSplash, 5000);
-      return () => window.clearTimeout(splashTimeout);
+      splashTimeout = window.setTimeout(hideNativeSplash, 5000);
+    } else {
+      void registerOfflineApp();
     }
-    void registerOfflineApp();
+
     void initializeAuth()
       .then(() => startSyncLoop())
       .catch((error: unknown) => {
@@ -149,7 +151,10 @@ function RootComponent() {
       void router.invalidate();
       if (event !== "SIGNED_OUT") void queryClient.invalidateQueries();
     });
-    return () => subscription.unsubscribe();
+    return () => {
+      if (splashTimeout !== undefined) window.clearTimeout(splashTimeout);
+      subscription.unsubscribe();
+    };
   }, [queryClient, router]);
 
   useEffect(() => {

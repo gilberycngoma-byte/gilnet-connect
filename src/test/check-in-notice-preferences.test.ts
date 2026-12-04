@@ -54,11 +54,19 @@ const notices: Notice[] = [
   },
 ];
 
+function noticeById(id: string) {
+  const notice = notices.find((item) => item.id === id);
+  if (!notice) throw new Error(`Missing fixture notice: ${id}`);
+  return notice;
+}
+
 afterEach(() => {
   localStorage.clear();
 });
 
 describe("check-in notice preferences", () => {
+  const now = Date.parse("2026-11-16T12:00:00.000Z") + 1000;
+
   it("defaults reception and management roles on, and other roles off", () => {
     for (const role of ["Front Desk", "Admin", "Manager", "Supervisor"] as const) {
       expect(getDefaultAppPreferences(role).checkInNotices).toBe(true);
@@ -79,21 +87,37 @@ describe("check-in notice preferences", () => {
   });
 
   it("hides check-in notices unless a staff member opts in", () => {
-    expect(visibleNoticesFor(notices, "Housekeeping", false).map((notice) => notice.id)).toEqual([
-      "general",
-    ]);
-    expect(visibleNoticesFor(notices, "Housekeeping", true).map((notice) => notice.id)).toEqual([
-      "check-in",
-      "general",
-    ]);
+    expect(
+      visibleNoticesFor(notices, "Housekeeping", false, now).map((notice) => notice.id),
+    ).toEqual(["general"]);
+    expect(
+      visibleNoticesFor(notices, "Housekeeping", true, now).map((notice) => notice.id),
+    ).toEqual(["check-in", "general"]);
   });
 
   it("counts only visible, incomplete notices the current staff member has not seen", () => {
-    const seenNotice = { ...notices[1], seen_by: ["staff@example.com"] };
+    const seenNotice = { ...noticeById("general"), seen_by: ["staff@example.com"] };
     expect(
-      countUnreadNotices([notices[0], seenNotice], "Housekeeping", false, "staff@example.com"),
+      countUnreadNotices(
+        [noticeById("check-in"), seenNotice],
+        "Housekeeping",
+        false,
+        "staff@example.com",
+        now,
+      ),
     ).toBe(0);
-    expect(countUnreadNotices(notices, "Housekeeping", true, "staff@example.com")).toBe(2);
+    expect(countUnreadNotices(notices, "Housekeeping", true, "staff@example.com", now)).toBe(2);
+  });
+
+  it("expires ordinary notices after 24 hours but keeps pinned and event notices", () => {
+    const expiredAt = Date.parse("2026-11-16T12:00:00.000Z") + 24 * 60 * 60 * 1000;
+    const old = noticeById("general");
+    const pinned = { ...old, id: "pinned", is_pinned: true };
+    const event = { ...old, id: "event", type: "Event" as const };
+
+    expect(
+      visibleNoticesFor([old, pinned, event], "Manager", true, expiredAt).map((n) => n.id),
+    ).toEqual(["pinned", "event"]);
   });
 
   it("stores app preferences per staff member", () => {

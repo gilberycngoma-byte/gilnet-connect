@@ -525,6 +525,47 @@ export type Database = {
           },
         ];
       };
+      frontdesk_operator_profiles: {
+        Row: {
+          created_at: string;
+          id: string;
+          is_on_duty: boolean;
+          last_shift_started_at: string | null;
+          operator_name: string;
+          pin_hash: string;
+          property_code: string;
+          updated_at: string;
+        };
+        Insert: {
+          created_at?: string;
+          id?: string;
+          is_on_duty?: boolean;
+          last_shift_started_at?: string | null;
+          operator_name: string;
+          pin_hash: string;
+          property_code: string;
+          updated_at?: string;
+        };
+        Update: {
+          created_at?: string;
+          id?: string;
+          is_on_duty?: boolean;
+          last_shift_started_at?: string | null;
+          operator_name?: string;
+          pin_hash?: string;
+          property_code?: string;
+          updated_at?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "frontdesk_operator_profiles_property_code_fkey";
+            columns: ["property_code"];
+            isOneToOne: false;
+            referencedRelation: "properties";
+            referencedColumns: ["code"];
+          },
+        ];
+      };
       work_shifts: {
         Row: {
           created_at: string;
@@ -670,6 +711,22 @@ export type Database = {
       };
       gpm_verify_staff_pin: {
         Args: { p_pin: string; p_user_id: string };
+        Returns: boolean;
+      };
+      gpm_save_frontdesk_operator: {
+        Args: { p_name: string; p_operator_id: string | null; p_pin?: string | null };
+        Returns: string;
+      };
+      gpm_delete_frontdesk_operator: {
+        Args: { p_operator_id: string };
+        Returns: boolean;
+      };
+      gpm_authenticate_frontdesk_operator: {
+        Args: { p_operator_id: string; p_pin: string };
+        Returns: boolean;
+      };
+      gpm_mark_frontdesk_operator_on_duty: {
+        Args: Record<string, never>;
         Returns: boolean;
       };
       gpm_authenticate_staff: {

@@ -243,6 +243,44 @@ describe("sync revision conflicts", () => {
     expect(state.from).not.toHaveBeenCalled();
   });
 
+  it("runs another sync pass when a new entry arrives during an active sync", async () => {
+    const secondChange = {
+      ...localChange,
+      id: "2",
+      payload: { number: "2", status: "Occupied" },
+    };
+    state.values.set(keys.outbox(propertyCode), { "rooms:1": localChange });
+    state.values.set(keys.revisions(propertyCode), { "rooms:1": 1, "rooms:2": 1 });
+    state.values.set(`gilnet_cloud250_remote_index_${propertyCode}`, []);
+    state.values.set(`gilnet_cloud250_remote_pull_at_${propertyCode}`, Date.now());
+    state.values.set(`gilnet_cloud250_remote_change_sequence_${propertyCode}`, 0);
+    state.values.set(`gilnet_cloud250_remote_synced_sequence_${propertyCode}`, 0);
+
+    let finishFirstWrite: ((result: { data: number; error: null }) => void) | undefined;
+    state.rpc
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finishFirstWrite = resolve;
+          }),
+      )
+      .mockResolvedValueOnce({ data: 2, error: null });
+
+    const firstSync = synchronize();
+    await vi.waitFor(() => expect(state.rpc).toHaveBeenCalledTimes(1));
+
+    state.values.set(keys.outbox(propertyCode), {
+      "rooms:1": localChange,
+      "rooms:2": secondChange,
+    });
+    await synchronize();
+
+    finishFirstWrite?.({ data: 2, error: null });
+    await firstSync;
+    await vi.waitFor(() => expect(state.rpc).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(state.values.get(keys.outbox(propertyCode))).toEqual({}));
+  });
+
   it("keeps another sender's message pending for quiet background retry", async () => {
     const message = {
       kind: "messages" as const,

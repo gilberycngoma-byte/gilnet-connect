@@ -1,6 +1,15 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { useNavigate } from "@tanstack/react-router";
-import { BellOff, Check, ChevronDown, ChevronRight, Folder, FolderOpen, Plus } from "lucide-react";
+import {
+  AlertTriangle,
+  BellOff,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Folder,
+  FolderOpen,
+  Plus,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -709,9 +718,11 @@ function RelocateGuestForm({
   const availableRooms = rooms.filter(
     (candidate) =>
       candidate.number !== room.number &&
-      (candidate.status === "Available" || candidate.status === "Inspected") &&
-      !reservationOverlaps(candidate.number, businessDate(), res.check_out_date, res.id),
+      (candidate.status === "Available" || candidate.status === "Inspected"),
   );
+  const conflict = destinationRoom
+    ? reservationOverlaps(destinationRoom, businessDate(), res.check_out_date, res.id)
+    : undefined;
 
   return (
     <div className="space-y-3">
@@ -729,6 +740,9 @@ function RelocateGuestForm({
             {availableRooms.map((candidate) => (
               <SelectItem key={candidate.number} value={candidate.number}>
                 Room {roomLabel(candidate.number)} · {candidate.type}
+                {reservationOverlaps(candidate.number, businessDate(), res.check_out_date, res.id)
+                  ? " · Booking conflict"
+                  : ""}
               </SelectItem>
             ))}
           </SelectContent>
@@ -737,20 +751,37 @@ function RelocateGuestForm({
       {availableRooms.length === 0 && (
         <p className="text-sm text-muted-foreground">No vacant, clean rooms are available.</p>
       )}
+      {conflict && (
+        <p
+          role="alert"
+          className="flex gap-2 rounded-xl border border-amber-500/50 bg-amber-50 p-3 text-sm text-amber-950 dark:bg-amber-950 dark:text-amber-50"
+        >
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+          <span>
+            Room {destinationRoom} is booked for {conflict.guest_name} from {conflict.check_in_date}{" "}
+            to {conflict.check_out_date}. This guest move will be saved, but Front Desk must review
+            and reassign one stay before arrival.
+          </span>
+        </p>
+      )}
       <Button
         className="w-full rounded-full"
         disabled={!destinationRoom}
         onClick={() => {
           try {
-            relocateCheckedInGuest(res, destinationRoom);
-            toast.success(`${res.guest_name} moved to Room ${destinationRoom}.`);
+            relocateCheckedInGuest(res, destinationRoom, !!conflict);
+            toast.success(
+              conflict
+                ? `Guest moved with a room conflict. Front Desk must review the overlapping stay.`
+                : `${res.guest_name} moved to Room ${destinationRoom}.`,
+            );
             onDone();
           } catch (error) {
             toast.error(error instanceof Error ? error.message : "Could not relocate the guest.");
           }
         }}
       >
-        Confirm Room Move
+        {conflict ? "Confirm Move Despite Conflict" : "Confirm Room Move"}
       </Button>
     </div>
   );

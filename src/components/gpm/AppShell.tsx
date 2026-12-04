@@ -40,11 +40,20 @@ import {
   compareVersions,
   fetchLatestVersion,
 } from "@/lib/version";
-import { deptForRole, type Department, type Message, type Property, type Role } from "@/lib/types";
+import {
+  deptForRole,
+  type Department,
+  type Message,
+  type Notice,
+  type Property,
+  type Role,
+} from "@/lib/types";
 import { countUnreadMessagesForStaff } from "@/lib/message-unread";
+import { useExpiryClock } from "@/lib/useExpiryClock";
 import { cn } from "@/lib/utils";
 import { InstallAppButton } from "./InstallApp";
 import { PropertyHeader } from "./PropertyHeader";
+import { FrontDeskOperatorSwitcher } from "./FrontDeskOperatorSwitcher";
 import { initializePropertyFolder } from "@/lib/propertyFolder";
 import { SyncStatusNotice } from "./SyncStatusNotice";
 import {
@@ -79,7 +88,9 @@ function useUpdateAvailable() {
 function useUnreadTotal(code: string, department: Department, staffId: string) {
   const departmentMessages = useStored<Message[]>(keys.messages(code, department), []);
   const broadcastMessages = useStored<Message[]>(keys.messages(code, "All Staff"), []);
-  return countUnreadMessagesForStaff(departmentMessages, broadcastMessages, staffId);
+  const notices = useStored<Notice[]>(keys.notices(code), []);
+  const now = useExpiryClock();
+  return countUnreadMessagesForStaff(departmentMessages, broadcastMessages, staffId, notices, now);
 }
 
 function SyncConflictReview({ code }: { code: string }) {
@@ -783,6 +794,7 @@ function AppShellContent({
         <SyncStatusNotice onSignIn={() => void signInAgain()} />
         <SyncConflictReview code={code} />
         <main className="flex-1 px-3 pb-28 pt-4 sm:px-4 md:px-8 md:pb-10 md:pt-6">
+          <FrontDeskOperatorSwitcher />
           {!hidePageHeading && (
             <div className="mb-4 grid grid-cols-[minmax(0,1fr)_auto] items-start gap-3 md:mb-5">
               <div className="min-w-0">

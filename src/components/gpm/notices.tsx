@@ -25,6 +25,7 @@ import { timeAgo } from "@/lib/time";
 import { cn } from "@/lib/utils";
 import { getDefaultAppPreferences, type AppPreferences } from "@/lib/app-preferences";
 import { NOTICE_DEPTS, PRIORITY_BAR, readFile, visibleNoticesFor } from "@/lib/notice-utils";
+import { useExpiryClock } from "@/lib/useExpiryClock";
 
 const TEMPLATES: {
   label: string;
@@ -157,7 +158,7 @@ export function AddNoticeDialog({
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  {["Urgent", "Maintenance", "Instruction", "Info", "Task"].map((x) => (
+                  {["Urgent", "Maintenance", "Instruction", "Info", "Task", "Event"].map((x) => (
                     <SelectItem key={x} value={x}>
                       {x}
                     </SelectItem>
@@ -232,6 +233,7 @@ export function NoticeBoardWidget() {
   const session = useSession();
   const code = session?.property_code ?? "";
   const all = useStored<Notice[]>(keys.notices(code), []);
+  const now = useExpiryClock();
   const staffId = session?.staff_id ?? session?.token ?? "";
   const savedPreferences = useStored<Partial<AppPreferences>>(
     keys.appPreferences(code, staffId),
@@ -241,7 +243,7 @@ export function NoticeBoardWidget() {
     ...getDefaultAppPreferences(session?.role),
     ...savedPreferences,
   };
-  const list = visibleNoticesFor(all, session?.role, preferences.checkInNotices);
+  const list = visibleNoticesFor(all, session?.role, preferences.checkInNotices, now);
   const unread = list.filter(
     (n) => !n.seen_by.includes(session?.user_email ?? "") && !n.is_completed,
   ).length;
