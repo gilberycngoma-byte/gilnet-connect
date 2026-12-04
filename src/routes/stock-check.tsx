@@ -46,7 +46,11 @@ function StockCheck() {
   const hasManagementAccess = canManageStock(session);
   const isAdmin = session?.role === "property_admin" || session?.role === "Admin";
   const availableItems = useMemo(
-    () => menu.filter((item) => item.stock == null || item.stock > 0),
+    () =>
+      menu.filter(
+        (item) =>
+          (item.is_ingredient || !item.recipe?.length) && (item.stock == null || item.stock > 0),
+      ),
     [menu],
   );
 
@@ -54,7 +58,10 @@ function StockCheck() {
     () =>
       (["Bar", "Restaurant"] as const).map((department) => {
         const items = menu.filter(
-          (item) => item.stock != null && stockDepartment(item.category) === department,
+          (item) =>
+            item.stock != null &&
+            (item.is_ingredient || !item.recipe?.length) &&
+            stockDepartment(item.category) === department,
         );
         return {
           department,

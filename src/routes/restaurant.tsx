@@ -1,5 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Download, Printer } from "lucide-react";
 import { toast } from "sonner";
 import { AppShell } from "@/components/gpm/AppShell";
@@ -18,6 +18,13 @@ import { Textarea } from "@/components/ui/textarea";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { can, canManageStock, useSession } from "@/lib/auth";
 import { keys, uid, useStored, write } from "@/lib/db";
+import {
+  expectedTenderTotals,
+  parseTenderTotals,
+  tenderVariance,
+  TENDER_CHANNELS,
+  type TenderChannel,
+} from "@/lib/financialClose";
 import { PAYMENT_METHODS, money, roomLabel, sortRooms } from "@/lib/payments";
 import {
   SERVICES,
@@ -25,8 +32,10 @@ import {
   deleteSale,
   saleDate,
   saleRevenue,
+  settleTableOrders,
   settleTableBill,
   settleOrder,
+  transferTableOrders,
   updateSale,
   updateTableOrderStatus,
   type MenuItem,
@@ -37,7 +46,7 @@ import {
 } from "@/lib/restaurant";
 import { generateRestaurantReceiptPdf } from "@/lib/restaurantReceipt";
 import { propertyLocalDate } from "@/lib/stockCheck";
-import type { Property, Room } from "@/lib/types";
+import type { CashHandover, Property, Reservation, Room } from "@/lib/types";
 import { APP_NAME } from "@/lib/version";
 
 export const Route = createFileRoute("/restaurant")({
@@ -60,7 +69,7 @@ export const Route = createFileRoute("/restaurant")({
 
 const field = "mt-1 w-full rounded-md border bg-card px-3 py-2 text-sm";
 const isBarCategory = (category: string) => /beverage|drink|bar|soft|juice|water/i.test(category);
-const L = ({ htmlFor, children }: { htmlFor: string; children: string }) => (
+const L = ({ htmlFor, children }: { htmlFor: string; children: ReactNode }) => (
   <Label
     htmlFor={htmlFor}
     className="text-xs font-semibold uppercase tracking-wider text-muted-foreground"
@@ -77,10 +86,13 @@ function Restaurant() {
   const property = useStored<Property | null>(keys.property(code), null);
   const menu = useStored<MenuItem[]>(keys.menu(code), []);
   const sales = useStored<Sale[]>(keys.sales(code), []);
+  const handovers = useStored<CashHandover[]>(keys.cashHandovers(code), []);
+  const reservations = useStored<Reservation[]>(keys.reservations(code), []);
   const stockMovements = useStored<MenuStockMovement[]>(keys.menuStockMovements(code), []);
   const rooms = sortRooms(useStored<Room[]>(keys.rooms(code), []));
   const today = propertyLocalDate(new Date());
   const month = today.slice(0, 7);
+  const [breakfastDate, setBreakfastDate] = useState(today);
   const [service, setService] = useState<Service>("Restaurant");
   const [date, setDate] = useState(today);
   const [itemId, setItemId] = useState("");
@@ -89,6 +101,7 @@ function Restaurant() {
   const [qty, setQty] = useState("1");
   const [price, setPrice] = useState("0");
   const [room, setRoom] = useState("");
+  const [roomGuestConfirmation, setRoomGuestConfirmation] = useState("");
   const [method, setMethod] = useState<SaleMethod>("Cash");
   const [receiptNo, setReceiptNo] = useState("");
   const [tableNumber, setTableNumber] = useState("");
@@ -97,8 +110,58 @@ function Restaurant() {
   const [tableSettlementMethods, setTableSettlementMethods] = useState<
     Record<string, Exclude<SaleMethod, "Pending">>
   >({});
+  const [tableGuestConfirmations, setTableGuestConfirmations] = useState<Record<string, string>>(
+    {},
+  );
+  const [orderSettlementMethods, setOrderSettlementMethods] = useState<
+    Record<string, Exclude<SaleMethod, "Pending">>
+  >({});
+  const [orderGuestConfirmations, setOrderGuestConfirmations] = useState<Record<string, string>>(
+    {},
+  );
+  const [transferTargets, setTransferTargets] = useState<Record<string, string>>({});
+  const [shift, setShift] = useState<"Morning" | "Afternoon" | "Night">("Morning");
+  const [cashUpInputs, setCashUpInputs] = useState<Record<TenderChannel, string>>({
+    Cash: "",
+    Mobile: "",
+    Card: "",
+    Bank: "",
+  });
+  const shiftSales = sales.filter(
+    (sale) =>
+      sale.staff === session?.user_name &&
+      (!sale.service || sale.service === "Restaurant" || sale.service === "Bar"),
+  );
+  const expectedCashUp = expectedTenderTotals(
+    shiftSales.filter((sale) => saleDate(sale) === today),
+    [],
+    today,
+  );
+  const actualCashUp = parseTenderTotals(cashUpInputs);
+  const cashUpVariance = actualCashUp ? tenderVariance(expectedCashUp, actualCashUp) : null;
   const occupied = rooms.filter((r) => r.status === "Occupied");
+  const reservationForRoom = (roomNumber: string) => {
+    const activeRoom = occupied.find((entry) => entry.number === roomNumber);
+    return reservations.find((entry) => entry.id === activeRoom?.reservationId);
+  };
+  const guestConfirmationMatches = (reservation: Reservation | undefined, name: string) => {
+    const confirmation = name.trim().toLowerCase();
+    return (
+      !!confirmation &&
+      [reservation?.guest_name, reservation?.group_name]
+        .filter((guestName): guestName is string => !!guestName)
+        .some((guestName) => guestName.trim().toLowerCase() === confirmation)
+    );
+  };
   const openTableBills = activeTableBills(sales);
+  const breakfastList = reservations.filter(
+    (reservation) =>
+      reservation.breakfast_included &&
+      reservation.check_in_date <= breakfastDate &&
+      (reservation.check_out_date > breakfastDate ||
+        (reservation.rate_plan === "Day Rest" && reservation.check_in_date === breakfastDate)) &&
+      ["Reserved", "Confirmed Check-In"].includes(reservation.status),
+  );
   const isTableOrder = (service === "Restaurant" || service === "Bar") && !!tableNumber;
   const total =
     method === "Complimentary" && !isTableOrder
@@ -118,6 +181,13 @@ function Restaurant() {
   const add = () => {
     const name =
       itemId === "custom" ? custom.trim() : (menu.find((i) => i.id === itemId)?.name ?? "");
+    if (
+      method === "Room Charge" &&
+      !guestConfirmationMatches(reservationForRoom(room), roomGuestConfirmation)
+    ) {
+      toast.error("Confirm the active guest or group name before charging the room.");
+      return;
+    }
     try {
       const selected = menu.find((i) => i.id === itemId);
       const sale = settleOrder(
@@ -136,6 +206,7 @@ function Restaurant() {
           date,
           comments: comment,
           receipt_no: receiptNo,
+          confirmed_guest_name: roomGuestConfirmation,
           ...(service === "Restaurant" && tableNumber ? { table_number: tableNumber } : {}),
           order_status: "Ordered",
         },
@@ -151,6 +222,7 @@ function Restaurant() {
       setPrice("0");
       if (!isTableOrder) {
         setRoom("");
+        setRoomGuestConfirmation("");
         setTableNumber("");
       }
       setMethod("Cash");
@@ -167,9 +239,13 @@ function Restaurant() {
       toast.error(error instanceof Error ? error.message : "Could not update the table order.");
     }
   };
-  const closeTableBill = (tableNumber: string, method: Exclude<SaleMethod, "Pending">) => {
+  const closeTableBill = (
+    tableNumber: string,
+    method: Exclude<SaleMethod, "Pending">,
+    confirmedGuestName = "",
+  ) => {
     try {
-      const result = settleTableBill(tableNumber, method);
+      const result = settleTableBill(tableNumber, method, confirmedGuestName);
       toast.success(`Table ${tableNumber} bill settled · ${money(result.total)}`);
       setTableSettlementMethods((current) => {
         const next = { ...current };
@@ -179,6 +255,66 @@ function Restaurant() {
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Could not settle this table bill.");
     }
+  };
+  const settleOneTableOrder = (
+    orderId: string,
+    method: Exclude<SaleMethod, "Pending">,
+    confirmedGuestName = "",
+  ) => {
+    try {
+      const result = settleTableOrders([orderId], method, confirmedGuestName);
+      toast.success(`Order settled · ${money(result.total)}`);
+      setOrderSettlementMethods((current) => {
+        const next = { ...current };
+        delete next[orderId];
+        return next;
+      });
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not settle this order.");
+    }
+  };
+  const transferTable = (fromTable: string) => {
+    try {
+      const target = transferTargets[fromTable] ?? "";
+      const result = transferTableOrders(fromTable, target);
+      toast.success(`${result.orders} open orders transferred to Table ${result.to_table}.`);
+      setTransferTargets((current) => ({ ...current, [fromTable]: "" }));
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not transfer these orders.");
+    }
+  };
+  const submitCashUp = () => {
+    if (!session) return;
+    if (!actualCashUp) {
+      toast.error("Enter actual cash, mobile, card and bank totals before submitting.");
+      return;
+    }
+    if (
+      handovers.some(
+        (handover) =>
+          handover.date === today &&
+          handover.shift === shift &&
+          handover.staff === session.user_name,
+      )
+    ) {
+      toast.error("This shift has already been submitted for today.");
+      return;
+    }
+    const handover: CashHandover = {
+      id: uid(),
+      property_code: code,
+      date: today,
+      shift,
+      staff: session.user_name,
+      expected: expectedCashUp,
+      actual: actualCashUp,
+      variance: tenderVariance(expectedCashUp, actualCashUp),
+      status: "Submitted",
+      created_at: new Date().toISOString(),
+    };
+    write(keys.cashHandovers(code), [handover, ...handovers]);
+    toast.success("Shift cash-up submitted with tender variances.");
+    setCashUpInputs({ Cash: "", Mobile: "", Card: "", Bank: "" });
   };
   const downloadReceipt = (sale: Sale) => {
     try {
@@ -211,6 +347,155 @@ function Restaurant() {
           </div>
         ))}
       </div>
+      <style>
+        {`@media print {
+          body * { visibility: hidden !important; }
+          #complimentary-breakfast-list,
+          #complimentary-breakfast-list * { visibility: visible !important; }
+          #complimentary-breakfast-list {
+            position: fixed;
+            inset: 0;
+            z-index: 9999;
+            border: 0;
+            padding: 1rem;
+            color: #000;
+            background: #fff;
+          }
+          #complimentary-breakfast-list button,
+          #complimentary-breakfast-list input { display: none !important; }
+        }`}
+      </style>
+      <section id="complimentary-breakfast-list" className="mb-5 rounded-2xl border bg-card p-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-lg font-semibold">Complimentary breakfast · {breakfastDate}</h2>
+            <p className="text-sm text-muted-foreground">
+              Kitchen count:{" "}
+              {breakfastList.reduce((sum, reservation) => sum + reservation.num_guests, 0)} guest(s)
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <Input
+              aria-label="Breakfast service date"
+              type="date"
+              value={breakfastDate}
+              onChange={(event) => setBreakfastDate(event.target.value)}
+            />
+            <Button type="button" variant="outline" onClick={() => window.print()}>
+              <Printer className="h-4 w-4" /> Print list
+            </Button>
+          </div>
+        </div>
+        <div className="mt-4 overflow-x-auto">
+          <table className="w-full text-left text-sm">
+            <thead className="border-b text-xs text-muted-foreground">
+              <tr>
+                <th className="p-2">Room</th>
+                <th className="p-2">Guest / group</th>
+                <th className="p-2">Guests</th>
+                <th className="p-2">Status</th>
+                <th className="p-2">Notes</th>
+              </tr>
+            </thead>
+            <tbody>
+              {!breakfastList.length && (
+                <tr>
+                  <td colSpan={5} className="p-4 text-center text-muted-foreground">
+                    No breakfast-included stays for this date.
+                  </td>
+                </tr>
+              )}
+              {breakfastList.map((reservation) => (
+                <tr key={reservation.id} className="border-b last:border-0">
+                  <td className="p-2">
+                    {reservation.room_number ?? reservation.preferred_room ?? "—"}
+                  </td>
+                  <td className="p-2">{reservation.group_name ?? reservation.guest_name}</td>
+                  <td className="p-2">{reservation.num_guests}</td>
+                  <td className="p-2">{reservation.status}</td>
+                  <td className="p-2">{reservation.notes ?? "—"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+      <section className="mb-5 rounded-2xl border bg-card p-5 shadow-sm">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 className="text-lg font-semibold">Shift cash-up · {today}</h2>
+            <p className="text-sm text-muted-foreground">
+              Reconcile your Restaurant/Bar sales before handing over the shift.
+            </p>
+          </div>
+          <select
+            aria-label="Cash-up shift"
+            className={field}
+            value={shift}
+            onChange={(event) => setShift(event.target.value as "Morning" | "Afternoon" | "Night")}
+          >
+            {["Morning", "Afternoon", "Night"].map((item) => (
+              <option key={item}>{item}</option>
+            ))}
+          </select>
+        </div>
+        <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          {TENDER_CHANNELS.map((channel) => (
+            <div key={channel}>
+              <L htmlFor={`cash-up-${channel}`}>Actual {channel}</L>
+              <Input
+                id={`cash-up-${channel}`}
+                className="mt-1"
+                type="number"
+                min="0"
+                step="0.01"
+                value={cashUpInputs[channel]}
+                onChange={(event) =>
+                  setCashUpInputs((current) => ({ ...current, [channel]: event.target.value }))
+                }
+              />
+              <p className="mt-1 text-xs text-muted-foreground">
+                Expected {money(expectedCashUp[channel])}
+                {cashUpVariance && (
+                  <span
+                    className={cashUpVariance[channel] === 0 ? "" : "font-semibold text-amber-700"}
+                  >
+                    {" · "}Variance {money(cashUpVariance[channel])}
+                  </span>
+                )}
+              </p>
+            </div>
+          ))}
+        </div>
+        <Button className="mt-4" disabled={!actualCashUp} onClick={submitCashUp}>
+          Submit Shift Cash-Up
+        </Button>
+        {handovers.length > 0 && (
+          <div className="mt-4 space-y-2">
+            {handovers.slice(0, 5).map((handover) => (
+              <div
+                key={handover.id}
+                className="flex flex-wrap justify-between gap-2 rounded-lg border p-3 text-sm"
+              >
+                <span>
+                  {handover.date} · {handover.shift ?? "Legacy"} · {handover.staff ?? "Manager"} ·{" "}
+                  {handover.status}
+                </span>
+                <b>
+                  {handover.variance
+                    ? `Variance ${money(
+                        TENDER_CHANNELS.reduce(
+                          (total, channel) => total + Math.abs(handover.variance?.[channel] ?? 0),
+                          0,
+                        ),
+                      )}`
+                    : `Cash recorded ${money(handover.cash_total ?? 0)}`}
+                </b>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
       <section className="rounded-2xl border bg-card p-5 shadow-sm">
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-6">
           <div>
@@ -250,6 +535,7 @@ function Restaurant() {
             >
               <option value="">Choose item…</option>
               {menu
+                .filter((item) => !item.is_ingredient && !item.is_minibar)
                 .filter((item) => {
                   if (service === "Bar") return isBarCategory(item.category);
                   if (service === "Restaurant") {
@@ -308,6 +594,7 @@ function Restaurant() {
               value={room}
               onChange={(e) => {
                 setRoom(e.target.value);
+                setRoomGuestConfirmation("");
                 if (!e.target.value && method === "Room Charge") setMethod("Cash");
               }}
             >
@@ -362,6 +649,21 @@ function Restaurant() {
               </select>
             </div>
           )}
+          {method === "Room Charge" && !isTableOrder && (
+            <div className="lg:col-span-2">
+              <Label htmlFor="room-guest-confirmation">Verify guest name for room charge</Label>
+              <p className="mt-1 text-xs text-muted-foreground">
+                Type the active guest or group name for Room {roomLabel(room)}.
+              </p>
+              <Input
+                id="room-guest-confirmation"
+                className="mt-1"
+                autoComplete="off"
+                value={roomGuestConfirmation}
+                onChange={(event) => setRoomGuestConfirmation(event.target.value)}
+              />
+            </div>
+          )}
           <div>
             <L htmlFor="receipt">Receipt number (optional)</L>
             <Input
@@ -386,7 +688,13 @@ function Restaurant() {
             <p className="pb-2 font-semibold">Total: {money(total)}</p>
             <Button
               className="rounded-full px-6"
-              disabled={!itemId || (itemId === "custom" && !custom.trim())}
+              disabled={
+                !itemId ||
+                (itemId === "custom" && !custom.trim()) ||
+                (method === "Room Charge" &&
+                  !isTableOrder &&
+                  !guestConfirmationMatches(reservationForRoom(room), roomGuestConfirmation))
+              }
               onClick={add}
             >
               {isTableOrder ? "Add to table bill" : "Add sale"}
@@ -431,6 +739,11 @@ function Restaurant() {
                   const selectedMethod = tableSettlementMethods[bill.table_number] ?? "Cash";
                   const billMethod =
                     selectedMethod === "Room Charge" && !sameRoom ? "Cash" : selectedMethod;
+                  const tableGuestConfirmation = tableGuestConfirmations[bill.table_number] ?? "";
+                  const tableGuestConfirmed = guestConfirmationMatches(
+                    reservations.find((reservation) => reservation.id === reservationId),
+                    tableGuestConfirmation,
+                  );
 
                   return (
                     <article key={bill.table_number} className="rounded-xl border p-4">
@@ -479,9 +792,122 @@ function Restaurant() {
                                 </Button>
                               ))}
                             </div>
+                            <div className="mt-3 flex flex-wrap items-end gap-2">
+                              <label className="min-w-40 flex-1 text-xs font-medium text-muted-foreground">
+                                Settle this order with
+                                <select
+                                  aria-label={`Settle order ${order.id} with`}
+                                  className={field}
+                                  value={orderSettlementMethods[order.id] ?? "Cash"}
+                                  onChange={(event) =>
+                                    setOrderSettlementMethods((current) => ({
+                                      ...current,
+                                      [order.id]: event.target.value as Exclude<
+                                        SaleMethod,
+                                        "Pending"
+                                      >,
+                                    }))
+                                  }
+                                >
+                                  {PAYMENT_METHODS.map((paymentMethod) => (
+                                    <option key={paymentMethod}>{paymentMethod}</option>
+                                  ))}
+                                  {order.room_number &&
+                                    order.reservation_id &&
+                                    occupied.some(
+                                      (roomItem) =>
+                                        roomItem.number === order.room_number &&
+                                        roomItem.reservationId === order.reservation_id,
+                                    ) && <option value="Room Charge">Charge to room bill</option>}
+                                </select>
+                              </label>
+                              {(orderSettlementMethods[order.id] ?? "Cash") === "Room Charge" && (
+                                <Input
+                                  aria-label={`Confirm guest name for order ${order.id}`}
+                                  className="min-w-40 flex-1"
+                                  placeholder="Type guest or group name"
+                                  value={orderGuestConfirmations[order.id] ?? ""}
+                                  onChange={(event) =>
+                                    setOrderGuestConfirmations((current) => ({
+                                      ...current,
+                                      [order.id]: event.target.value,
+                                    }))
+                                  }
+                                />
+                              )}
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                disabled={
+                                  (orderSettlementMethods[order.id] ?? "Cash") === "Room Charge" &&
+                                  !guestConfirmationMatches(
+                                    reservations.find(
+                                      (reservation) => reservation.id === order.reservation_id,
+                                    ),
+                                    orderGuestConfirmations[order.id] ?? "",
+                                  )
+                                }
+                                onClick={() =>
+                                  settleOneTableOrder(
+                                    order.id,
+                                    orderSettlementMethods[order.id] ?? "Cash",
+                                    orderGuestConfirmations[order.id] ?? "",
+                                  )
+                                }
+                              >
+                                Settle this order separately
+                              </Button>
+                            </div>
                           </div>
                         ))}
                       </div>
+                      <div className="mt-4 flex items-end gap-2">
+                        <label className="min-w-0 flex-1 text-xs font-medium text-muted-foreground">
+                          Transfer all open orders to
+                          <Input
+                            aria-label={`Transfer Table ${bill.table_number} orders to`}
+                            className="mt-1"
+                            value={transferTargets[bill.table_number] ?? ""}
+                            onChange={(event) =>
+                              setTransferTargets((current) => ({
+                                ...current,
+                                [bill.table_number]: event.target.value,
+                              }))
+                            }
+                          />
+                        </label>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          onClick={() => transferTable(bill.table_number)}
+                          disabled={!transferTargets[bill.table_number]?.trim()}
+                        >
+                          Transfer table
+                        </Button>
+                      </div>
+                      {billMethod === "Room Charge" && (
+                        <div className="mt-3">
+                          <Label htmlFor={`table-guest-confirmation-${bill.table_number}`}>
+                            Verify guest name for room charge
+                          </Label>
+                          <p className="mt-1 text-xs text-muted-foreground">
+                            Type the active guest or group name for Room{" "}
+                            {roomLabel(roomNumber ?? "")}.
+                          </p>
+                          <Input
+                            id={`table-guest-confirmation-${bill.table_number}`}
+                            className="mt-1"
+                            value={tableGuestConfirmation}
+                            onChange={(event) =>
+                              setTableGuestConfirmations((current) => ({
+                                ...current,
+                                [bill.table_number]: event.target.value,
+                              }))
+                            }
+                          />
+                        </div>
+                      )}
                       <div className="mt-4 flex items-end gap-2">
                         <label className="min-w-0 flex-1 text-xs font-medium text-muted-foreground">
                           Settle with
@@ -507,7 +933,10 @@ function Restaurant() {
                         </label>
                         <Button
                           type="button"
-                          onClick={() => closeTableBill(bill.table_number, billMethod)}
+                          disabled={billMethod === "Room Charge" && !tableGuestConfirmed}
+                          onClick={() =>
+                            closeTableBill(bill.table_number, billMethod, tableGuestConfirmation)
+                          }
                         >
                           {billMethod === "Room Charge" ? "Charge room & close" : "Settle bill"}
                         </Button>
@@ -784,7 +1213,9 @@ function EditSale({ sale, onClose }: { sale: Sale | null; onClose: () => void })
                 receipt_no: receiptNo.trim() || null,
                 comments: comments.trim() || null,
                 table_number:
-                  sale.method === "Pending" ? sale.table_number : tableNumber.trim() || null,
+                  sale.method === "Pending"
+                    ? (sale.table_number ?? null)
+                    : tableNumber.trim() || null,
               });
               onClose();
             } catch (e) {
@@ -813,7 +1244,7 @@ function MenuDialog({
       open={open}
       onOpenChange={onOpenChange}
       menu={menu}
-      categories={[...SERVICES, "Soft Drink"]}
+      categories={[...SERVICES, "Minibar", "Soft Drink"]}
     />
   );
 }

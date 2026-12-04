@@ -29,6 +29,7 @@ type PendingAdminOAuth = {
   remember: boolean;
 };
 const ADMIN_OAUTH_STATE_KEY = "gilnet_pending_admin_oauth";
+const PENDING_ADMIN_SIGNUP_KEY = "gilnet_pending_admin_signup";
 export const enc = (s: string) => s;
 export const dec = (s: string) => s;
 export const getUsers = (_code: string) => [];
@@ -231,6 +232,33 @@ export function isConfirmationEmailDeliveryError(error: unknown) {
   );
 }
 
+export function getPendingAdminSignup(): { email: string; emailDeliveryFailed: boolean } | null {
+  const raw = getSessionStorage()?.getItem(PENDING_ADMIN_SIGNUP_KEY);
+  if (!raw) return null;
+  try {
+    const pending = JSON.parse(raw) as Record<string, unknown>;
+    if (typeof pending.email !== "string" || !pending.email.trim()) return null;
+    return {
+      email: pending.email,
+      emailDeliveryFailed: pending.emailDeliveryFailed === true,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function updatePendingAdminSignupDeliveryFailure(emailDeliveryFailed: boolean) {
+  const pending = getPendingAdminSignup();
+  if (pending) savePendingAdminSignup(pending.email, emailDeliveryFailed);
+}
+
+function savePendingAdminSignup(email: string, emailDeliveryFailed: boolean) {
+  getSessionStorage()?.setItem(
+    PENDING_ADMIN_SIGNUP_KEY,
+    JSON.stringify({ email, emailDeliveryFailed }),
+  );
+}
+
 export function getPendingPropertySetup(): { code: string; property: Property } | null {
   const storage = getSessionStorage();
   if (!storage) return null;
@@ -256,31 +284,44 @@ export async function createAdmin(input: {
   password: string;
   property: Property;
 }) {
+  const code = input.code.trim().toUpperCase();
+  if (!code) throw new Error("Enter a property code before creating the administrator account.");
   const storage = getSessionStorage();
+  let adminEmail: string | null = null;
   if (storage) {
     storage.setItem("gilnet_pending_setup", JSON.stringify(input.property));
-    storage.setItem("gilnet_pending_code", input.code.toUpperCase());
+    storage.setItem("gilnet_pending_code", code);
+    storage.removeItem(PENDING_ADMIN_SIGNUP_KEY);
   }
   try {
     const authIdentifier = parseAuthIdentifier(input.identifier);
     if (!("email" in authIdentifier))
       throw new Error("Administrator accounts must use an email address.");
+    adminEmail = authIdentifier.email;
     const { data, error } = await supabase.auth.signUp({
-      email: authIdentifier.email,
+      email: adminEmail,
       password: input.password,
       options: {
         data: { name: input.name, username: input.username },
       },
     });
     if (error) throw error;
+    if (data.session) {
+      storage?.removeItem(PENDING_ADMIN_SIGNUP_KEY);
+    } else {
+      savePendingAdminSignup(adminEmail, false);
+    }
     return {
       signedIn: !!data.session,
       confirmation: data.session ? null : ("email" as const),
     };
   } catch (error) {
-    if (!isConfirmationEmailDeliveryError(error)) {
+    if (isConfirmationEmailDeliveryError(error)) {
+      if (adminEmail) savePendingAdminSignup(adminEmail, true);
+    } else {
       storage?.removeItem("gilnet_pending_setup");
       storage?.removeItem("gilnet_pending_code");
+      storage?.removeItem(PENDING_ADMIN_SIGNUP_KEY);
     }
     throw error;
   }
@@ -306,6 +347,7 @@ export async function completeSetup(code: string, property: Property) {
   if (storage) {
     storage.removeItem("gilnet_pending_setup");
     storage.removeItem("gilnet_pending_code");
+    storage.removeItem(PENDING_ADMIN_SIGNUP_KEY);
   }
 }
 export async function login(
@@ -586,6 +628,7 @@ export type Action =
   | "noshow"
   | "undo_noshow"
   | "checkout"
+  | "checkout_override"
   | "service"
   | "notice_manage"
   | "reservation_add"
@@ -620,6 +663,7 @@ const RULES: Record<Action, Role[]> = {
   cancel: DESK,
   noshow: DESK,
   checkout: DESK,
+  checkout_override: ["Admin", "Manager", "super_admin", "property_admin", "property_manager"],
   service: DESK,
   notice_manage: DESK,
   reservation_add: DESK,

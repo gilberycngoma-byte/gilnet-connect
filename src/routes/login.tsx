@@ -12,6 +12,7 @@ import {
   completeAdminOAuthLogin,
   createAdmin,
   completeSetup,
+  getPendingAdminSignup,
   getPendingPropertySetup,
   getPendingAdminOAuth,
   getCurrentUser,
@@ -20,6 +21,7 @@ import {
   isConfirmationEmailDeliveryError,
   login,
   loginWithPasskey,
+  updatePendingAdminSignupDeliveryFailure,
   type LoginMode,
 } from "@/lib/auth";
 import { supabase } from "@/integrations/supabase/client";
@@ -98,6 +100,7 @@ function LoginPageContent() {
   const [error, setError] = useState("");
   const [noUsers] = useState(true);
   const [busy, setBusy] = useState(false);
+  const [emailDeliveryFailed, setEmailDeliveryFailed] = useState(false);
   const [confirmation, setConfirmation] = useState<"email" | "recovery" | null>(null);
   const [recoverySessionReady, setRecoverySessionReady] = useState(false);
   const [recoveryOptionsOpen, setRecoveryOptionsOpen] = useState(false);
@@ -124,6 +127,44 @@ function LoginPageContent() {
     return () => {
       active = false;
     };
+  }, []);
+
+  useEffect(() => {
+    if (getCurrentUser()) return;
+    const pendingSetup = getPendingPropertySetup();
+    if (!pendingSetup) return;
+    const pendingAdminSignup = getPendingAdminSignup();
+
+    setMode("create");
+    setCode(pendingSetup.code);
+    setPropName(pendingSetup.property.name);
+    setAddress(pendingSetup.property.address);
+    setPhone(pendingSetup.property.phone ?? "");
+    setBillingEmail(pendingSetup.property.billing_email ?? "");
+    setPropertyType(
+      PROPERTY_TYPES.find((type) => type === pendingSetup.property.property_type) ?? "Hotel",
+    );
+    if (pendingAdminSignup) {
+      setIdentifier(pendingAdminSignup.email);
+      if (pendingAdminSignup.emailDeliveryFailed) {
+        setEmailDeliveryFailed(true);
+        setStatus(
+          "Your property details and administrator email were restored. Retry the confirmation email after Supabase SMTP is corrected.",
+        );
+        setError(
+          "Supabase Auth could not deliver the confirmation email. This is separate from the property's billing email.",
+        );
+      } else {
+        setConfirmation("email");
+        setStatus(
+          "Your administrator signup is awaiting email confirmation. Enter the code and re-enter your password to finish setup.",
+        );
+      }
+    } else {
+      setStatus(
+        "Your property details were restored. Re-enter the administrator name, email, username, and password to resume setup.",
+      );
+    }
   }, []);
 
   const preparePasswordRecovery = useCallback(async () => {
@@ -233,6 +274,7 @@ function LoginPageContent() {
   const resetFormFeedback = () => {
     setError("");
     setStatus("");
+    setEmailDeliveryFailed(false);
     setConfirmation(null);
     setRecoverySessionReady(false);
     setRecoveryOptionsOpen(false);
@@ -385,6 +427,8 @@ function LoginPageContent() {
   const verifyEmail = async () => {
     setError("");
     setBusy(true);
+    let emailVerified = false;
+    let setupCompleted = false;
     try {
       const authIdentifier = parseAuthIdentifier(identifier);
       if (!("email" in authIdentifier) || !authIdentifier.email) {
@@ -396,17 +440,26 @@ function LoginPageContent() {
         type: "signup",
       });
       if (verifyError) throw verifyError;
+      emailVerified = true;
       let setupCode = code;
       if (mode === "create") {
+        setConfirmation(null);
+        setEmailOtp("");
         const pendingSetup = getPendingPropertySetup();
         setupCode = pendingSetup?.code ?? code;
-        await completeSetup(setupCode, pendingSetup?.property ?? {
-          name: propName,
-          address,
-          phone,
-          billing_email: billingEmail,
-          property_type: propertyType,
-        });
+        await completeSetup(
+          setupCode,
+          pendingSetup?.property ?? {
+            name: propName,
+            address,
+            phone,
+            billing_email: billingEmail,
+            property_type: propertyType,
+          },
+        );
+        setupCompleted = true;
+        setMode("login");
+        setLoginMode("management");
       }
       const session = await login(
         setupCode,
@@ -418,6 +471,13 @@ function LoginPageContent() {
       setConfirmation(null);
       await finishSignIn(session);
     } catch (err) {
+      if (mode === "create" && emailVerified && !setupCompleted) {
+        setConfirmation(null);
+        setEmailOtp("");
+        setStatus(
+          "Your email is confirmed, but property setup did not finish. Correct any property details and submit the form again.",
+        );
+      }
       setError(err instanceof Error ? err.message : "Could not verify the email address.");
     } finally {
       setBusy(false);
@@ -477,9 +537,25 @@ function LoginPageContent() {
         email: authIdentifier.email,
       });
       if (resendError) throw resendError;
+      setEmailDeliveryFailed(false);
+      if (mode === "create") updatePendingAdminSignupDeliveryFailure(false);
+      if (mode === "create") {
+        setConfirmation("email");
+        setEmailOtp("");
+      }
       setStatus(`A new six-digit confirmation code was sent to ${authIdentifier.email}.`);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not resend the confirmation code.");
+      const message =
+        err instanceof Error ? err.message : "Could not resend the confirmation code.";
+      if (mode === "create" && isConfirmationEmailDeliveryError(err)) {
+        setEmailDeliveryFailed(true);
+        updatePendingAdminSignupDeliveryFailure(true);
+        setError(
+          "Supabase Auth still cannot send the confirmation email. Check the project's custom SMTP settings and sender verification, then try again.",
+        );
+      } else {
+        setError(message);
+      }
     } finally {
       setBusy(false);
     }
@@ -543,10 +619,22 @@ function LoginPageContent() {
     }
     setConfirmation(null);
     setBusy(true);
+    setEmailDeliveryFailed(false);
     try {
       if (mode === "create") {
-        if (!name || !identifier || password.length < 8 || !propName || !billingEmail)
-          throw new Error("Fill in all fields (password at least 8 characters).");
+        if (
+          !code.trim() ||
+          !name.trim() ||
+          !identifier.trim() ||
+          password.length < 8 ||
+          !propName.trim() ||
+          !address.trim() ||
+          !billingEmail.trim()
+        ) {
+          throw new Error(
+            "Enter the property code, property name and address, billing email, administrator name and email, and a password of at least 8 characters.",
+          );
+        }
         if (!parseAuthIdentifier(identifier).email)
           throw new Error("Create the first administrator account with an email address.");
         const {
@@ -603,12 +691,13 @@ function LoginPageContent() {
     } catch (err) {
       const message = err instanceof Error ? err.message : "Could not sign in.";
       if (mode === "create" && isConfirmationEmailDeliveryError(err)) {
-        setConfirmation("email");
-        setEmailOtp("");
+        setEmailDeliveryFailed(true);
         setStatus(
-          "The account may have been created, but the confirmation email could not be sent. Enter a code if one arrived, or try Resend. If delivery still fails, the email provider needs attention.",
+          "Supabase Auth could not deliver the confirmation email. Your property details are saved on this device. Configure the project's custom SMTP sender, then resend the code; if no account was created, submit this form again.",
         );
-        setError("");
+        setError(
+          "Email delivery failed in Supabase Auth. This is separate from the property's billing email.",
+        );
       } else if (
         mode === "login" &&
         loginMode === "management" &&
@@ -670,6 +759,7 @@ function LoginPageContent() {
                 value={code}
                 onChange={(e) => setCode(e.target.value.toUpperCase())}
                 placeholder="Your property code"
+                required={mode === "create"}
               />
             </div>
           )}
@@ -708,7 +798,12 @@ function LoginPageContent() {
               </div>
               <div>
                 <Label htmlFor="addr">Address</Label>
-                <Input id="addr" value={address} onChange={(e) => setAddress(e.target.value)} />
+                <Input
+                  id="addr"
+                  value={address}
+                  onChange={(e) => setAddress(e.target.value)}
+                  required
+                />
               </div>
               <div>
                 <Label htmlFor="ph">Phone</Label>
@@ -863,6 +958,17 @@ function LoginPageContent() {
             <p role="alert" className="text-sm text-destructive">
               {error}
             </p>
+          )}
+          {mode === "create" && emailDeliveryFailed && confirmation === null && (
+            <Button
+              type="button"
+              variant="outline"
+              className="w-full"
+              disabled={busy}
+              onClick={() => void resendEmailConfirmation()}
+            >
+              Retry confirmation email
+            </Button>
           )}
           {confirmation === "email" && (
             <>

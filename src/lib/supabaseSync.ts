@@ -21,7 +21,15 @@ type Kind =
   | "sales"
   | "payments"
   | "stock_movements"
-  | "service_bookings";
+  | "service_bookings"
+  | "guest_profiles"
+  | "housekeeping_tasks"
+  | "housekeeping_reports"
+  | "maintenance_requests"
+  | "preventive_maintenance"
+  | "lost_found"
+  | "night_audit_reports"
+  | "cash_handovers";
 type Row = {
   id?: string;
   number?: string;
@@ -48,21 +56,89 @@ type CloudRow = {
   receiver_staff_id: string | null;
   is_private: boolean;
 };
+type CloudIndexRow = Pick<CloudRow, "kind" | "id" | "revision" | "deleted">;
+type CloudRevision = CloudIndexRow & Pick<CloudRow, "is_private">;
 export type SyncConflict = {
   local: Change;
   remote: CloudRow | null;
   remoteLoaded: boolean;
 };
 export type SyncConflicts = Record<string, SyncConflict>;
-const listKey = (c: string, kind: Kind, dept?: string) =>
-  kind === "messages"
-    ? keys.messages(c, dept ?? "All Staff")
-    : kind === "stock_movements"
-      ? keys.menuStockMovements(c)
-      : kind === "service_bookings"
-        ? keys.serviceBookings(c)
-        : keys[kind](c);
+const listKey = (c: string, kind: Kind, dept?: string) => {
+  switch (kind) {
+    case "messages":
+      return keys.messages(c, dept ?? "All Staff");
+    case "stock_movements":
+      return keys.menuStockMovements(c);
+    case "service_bookings":
+      return keys.serviceBookings(c);
+    case "guest_profiles":
+      return keys.guestProfiles(c);
+    case "housekeeping_tasks":
+      return keys.housekeepingTasks(c);
+    case "housekeeping_reports":
+      return keys.housekeepingReports(c);
+    case "maintenance_requests":
+      return keys.maintenanceRequests(c);
+    case "preventive_maintenance":
+      return keys.preventiveMaintenance(c);
+    case "lost_found":
+      return keys.lostFound(c);
+    case "night_audit_reports":
+      return keys.nightAuditReports(c);
+    case "cash_handovers":
+      return keys.cashHandovers(c);
+    default:
+      return keys[kind](c);
+  }
+};
+const SYNC_KINDS: Kind[] = [
+  "rooms",
+  "reservations",
+  "notices",
+  "messages",
+  "menu",
+  "sales",
+  "payments",
+  "stock_movements",
+  "service_bookings",
+  "guest_profiles",
+  "housekeeping_tasks",
+  "housekeeping_reports",
+  "maintenance_requests",
+  "preventive_maintenance",
+  "lost_found",
+  "night_audit_reports",
+  "cash_handovers",
+];
 const directKeyPrefix = (c: string) => `gilnet_cloud250_direct_messages_${c}_`;
+const SYNC_FALLBACK_INTERVAL_MS = 60_000;
+const SYNC_METADATA_CACHE_MS = 5 * 60_000;
+const remoteIndexKey = (c: string) => `gilnet_cloud250_remote_index_${c}`;
+const remotePullAtKey = (c: string) => `gilnet_cloud250_remote_pull_at_${c}`;
+const remoteChangeSequenceKey = (c: string) => `gilnet_cloud250_remote_change_sequence_${c}`;
+const remoteSyncedSequenceKey = (c: string) => `gilnet_cloud250_remote_synced_sequence_${c}`;
+
+export function shouldRefreshRemoteIndex(
+  lastPulledAt: number,
+  syncedSequence: number,
+  changeSequence: number,
+  now = Date.now(),
+) {
+  return (
+    !Number.isFinite(lastPulledAt) ||
+    lastPulledAt <= 0 ||
+    now < lastPulledAt ||
+    now - lastPulledAt >= SYNC_METADATA_CACHE_MS ||
+    syncedSequence !== changeSequence
+  );
+}
+
+function markRemoteIndexDirty(code: string) {
+  const key = remoteChangeSequenceKey(code);
+  const current = read<number>(key, 0);
+  write(key, Number.isSafeInteger(current) && current >= 0 ? current + 1 : 1, false);
+}
 
 export function syncInBackground(_table: string, _row: unknown) {
   // All writes are captured by the store listener, including deletions.
@@ -89,7 +165,10 @@ function updateNativeNetworkStatus(connected: boolean) {
   if (!connected) status("Offline · changes saved on this device");
   else if (changed) {
     const code = getCurrentUser()?.property_code;
-    if (code) void flushPendingPropertyActivities(code);
+    if (code) {
+      markRemoteIndexDirty(code);
+      void flushPendingPropertyActivities(code);
+    }
     void synchronize();
   }
 }
@@ -155,6 +234,7 @@ function connectRealtime() {
         filter: `receiver_staff_id=eq.${staffId}`,
       },
       (event) => {
+        markRemoteIndexDirty(code);
         if (event.eventType === "INSERT") {
           const row = event.new as {
             property_code?: string;
@@ -208,7 +288,10 @@ function connectRealtime() {
         table: "operation_rows",
         filter: `property_code=eq.${code}`,
       },
-      () => void synchronize(),
+      () => {
+        markRemoteIndexDirty(code);
+        void synchronize();
+      },
     )
     .on(
       "postgres_changes",
@@ -219,7 +302,10 @@ function connectRealtime() {
       },
     )
     .subscribe((state) => {
-      if (state === "SUBSCRIBED") void synchronize();
+      if (state === "SUBSCRIBED") {
+        markRemoteIndexDirty(code);
+        void synchronize();
+      }
       if (state === "CHANNEL_ERROR" || state === "TIMED_OUT")
         console.warn("GILNET realtime connection failed", state);
     });
@@ -241,18 +327,7 @@ export function startSyncLoop() {
     const session = getCurrentUser();
     if (!session || !detail?.sync || !Array.isArray(detail.value)) return;
     const code = session.property_code;
-    const kinds: Kind[] = [
-      "rooms",
-      "reservations",
-      "notices",
-      "messages",
-      "menu",
-      "sales",
-      "payments",
-      "stock_movements",
-      "service_bookings",
-    ];
-    const kind = kinds.find((candidate) =>
+    const kind = SYNC_KINDS.find((candidate) =>
       candidate === "messages"
         ? detail.key.startsWith(`gilnet_cloud250_messages_${code}_`) ||
           detail.key.startsWith(directKeyPrefix(code))
@@ -315,18 +390,24 @@ export function startSyncLoop() {
     status("Pending sync");
     void synchronize();
   });
-  window.addEventListener("online", () => void synchronize());
+  window.addEventListener("online", () => {
+    const code = getCurrentUser()?.property_code;
+    if (code) markRemoteIndexDirty(code);
+    void synchronize();
+  });
   window.addEventListener("focus", () => void synchronize());
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible") void synchronize();
   });
-  window.setInterval(() => void synchronize(), 10000);
+  window.setInterval(() => {
+    if (document.visibilityState === "visible") void synchronize();
+  }, SYNC_FALLBACK_INTERVAL_MS);
   connectRealtime();
   void synchronize();
 }
 
 function rowId(kind: Kind, row: Row) {
-  return String(kind === "rooms" ? row.number : row.id);
+  return String(kind === "rooms" ? (row.number ?? "") : (row.id ?? ""));
 }
 
 export function normalizeMessageReceiverForSync(payload: Row): Row {
@@ -446,8 +527,27 @@ function mergeRows(cloud: Row[], changes: Change[], kind: Kind) {
   return merged;
 }
 
+export function mergeCloudDelta(local: Row[], cloud: CloudRow[], changes: Change[], kind: Kind) {
+  const pendingIds = new Set(changes.map((change) => change.id));
+  const replacedIds = new Set([...pendingIds, ...cloud.map((row) => row.id)]);
+  const merged = local
+    .filter((row) => !replacedIds.has(rowId(kind, row)))
+    .concat(
+      cloud
+        .filter((row) => !row.deleted && !pendingIds.has(row.id))
+        .map((row) => row.payload as Row),
+      changes.filter((change) => !change.deleted).map((change) => change.payload),
+    );
+  if (kind === "rooms") merged.sort((a, b) => Number(a.number) - Number(b.number));
+  return merged;
+}
+
+function setCloudIndexRow(index: Map<string, CloudIndexRow>, row: CloudIndexRow) {
+  index.set(`${row.kind}:${row.id}`, row);
+}
+
 export async function synchronize() {
-  if (busy || stopped) return;
+  if (busy || stopped || document.visibilityState === "hidden") return;
   let session = getCurrentUser();
   if (!session) return;
   if (
@@ -489,21 +589,75 @@ export async function synchronize() {
     const queue = read<Outbox>(keys.outbox(code), {});
     const conflicts = read<SyncConflicts>(keys.syncConflicts(code), {});
     const revisions = read<Record<string, number>>(keys.revisions(code), {});
-    for (let offset = 0; ; offset += 1000) {
-      const messageRows = await supabase
-        .from("operation_rows")
-        .select("id, revision")
-        .eq("property_code", code)
-        .eq("kind", "messages")
-        .eq("deleted", false)
-        .order("id")
-        .range(offset, offset + 999);
-      if (messageRows.error) throw messageRows.error;
-      for (const row of messageRows.data) {
-        const key = `messages:${row.id}`;
+    const localIdsByKind = new Map<string, Set<string>>();
+    for (const kind of SYNC_KINDS) {
+      const groups = kind === "messages" ? [...DEPARTMENTS] : [undefined];
+      const ids = new Set<string>();
+      for (const department of groups) {
+        for (const row of read<Row[]>(listKey(code, kind, department), [])) {
+          const id = rowId(kind, row);
+          if (id) ids.add(id);
+        }
+      }
+      localIdsByKind.set(kind, ids);
+    }
+
+    const cachedIndex = read<CloudIndexRow[] | null>(remoteIndexKey(code), null);
+    const cachedPullAt = read<number>(remotePullAtKey(code), 0);
+    const changeSequence = read<number>(remoteChangeSequenceKey(code), 0);
+    const syncedSequence = read<number>(remoteSyncedSequenceKey(code), 0);
+    const refreshRemote =
+      !Array.isArray(cachedIndex) ||
+      shouldRefreshRemoteIndex(cachedPullAt, syncedSequence, changeSequence);
+    let cloudIndex: CloudIndexRow[] = Array.isArray(cachedIndex) ? cachedIndex : [];
+    let cloudIndexByKey = new Map(cloudIndex.map((row) => [`${row.kind}:${row.id}`, row] as const));
+    const remoteMetadata: CloudRevision[] = [];
+    const previousRevisions = { ...revisions };
+
+    if (refreshRemote) {
+      for (let offset = 0; ; offset += 1000) {
+        const messageRows = await supabase
+          .from("operation_rows")
+          .select("id, revision")
+          .eq("property_code", code)
+          .eq("kind", "messages")
+          .eq("deleted", false)
+          .order("id")
+          .range(offset, offset + 999);
+        if (messageRows.error) throw messageRows.error;
+        for (const row of messageRows.data) {
+          const key = `messages:${row.id}`;
+          if (!queue[key]) revisions[key] = Math.max(revisions[key] ?? 0, row.revision);
+        }
+        if (messageRows.data.length < 1000) break;
+      }
+
+      for (let offset = 0; ; offset += 1000) {
+        const page = await supabase
+          .from("operation_rows")
+          .select("kind, id, revision, deleted, is_private")
+          .eq("property_code", code)
+          .eq("is_private", false)
+          .order("kind")
+          .order("id")
+          .range(offset, offset + 999);
+        if (page.error) throw page.error;
+        remoteMetadata.push(...page.data);
+        if (page.data.length < 1000) break;
+      }
+
+      cloudIndex = remoteMetadata.map(({ kind, id, revision, deleted }) => ({
+        kind,
+        id,
+        revision,
+        deleted,
+      }));
+      cloudIndexByKey = new Map(cloudIndex.map((row) => [`${row.kind}:${row.id}`, row] as const));
+      for (const row of remoteMetadata) {
+        const key = `${row.kind}:${row.id}`;
         if (!queue[key]) revisions[key] = Math.max(revisions[key] ?? 0, row.revision);
       }
-      if (messageRows.data.length < 1000) break;
+      write(keys.revisions(code), revisions, false);
     }
 
     for (const [key, change] of Object.entries(queue)) {
@@ -519,6 +673,7 @@ export async function synchronize() {
             .eq("id", change.id)
             .maybeSingle();
           if (remote.error) throw remote.error;
+          markRemoteIndexDirty(code);
           const currentConflicts = read<SyncConflicts>(keys.syncConflicts(code), {});
           const latestConflict = currentConflicts[key] ?? conflict;
           const latestChange = read<Outbox>(keys.outbox(code), {})[key] ?? latestConflict.local;
@@ -558,15 +713,26 @@ export async function synchronize() {
         write(keys.outbox(code), current, false);
         continue;
       }
-      const result = await supabase.rpc("gpm_mutate", {
-        p_kind: change.kind,
-        p_id: change.id,
-        p_payload: (change.kind === "messages"
+      const payload = (
+        change.kind === "messages"
           ? normalizeMessageReceiverForSync(change.payload)
-          : change.payload) as Json,
-        p_revision: revisions[key] ?? 0,
-        p_deleted: change.deleted,
-      });
+          : change.payload
+      ) as Json;
+      const result =
+        change.kind === "rooms"
+          ? await supabase.rpc("gpm_mutate_room", {
+              p_id: change.id,
+              p_payload: payload,
+              p_revision: revisions[key] ?? 0,
+              p_deleted: change.deleted,
+            })
+          : await supabase.rpc("gpm_mutate", {
+              p_kind: change.kind,
+              p_id: change.id,
+              p_payload: payload,
+              p_revision: revisions[key] ?? 0,
+              p_deleted: change.deleted,
+            });
       if (result.error) {
         if (result.error.message.includes("Conflict: another device changed this record.")) {
           const current = read<Outbox>(keys.outbox(code), {});
@@ -588,6 +754,7 @@ export async function synchronize() {
             .eq("id", change.id)
             .maybeSingle();
           if (remote.error) throw remote.error;
+          markRemoteIndexDirty(code);
           const latestConflicts = read<SyncConflicts>(keys.syncConflicts(code), {});
           const currentConflict = latestConflicts[key] ?? newConflict;
           const latestChange = read<Outbox>(keys.outbox(code), {})[key] ?? currentConflict.local;
@@ -679,30 +846,86 @@ export async function synchronize() {
         );
         return;
       }
-      revisions[key] = result.data;
+      if (
+        typeof result.data !== "number" ||
+        !Number.isSafeInteger(result.data) ||
+        result.data < 0
+      ) {
+        status(`Cloud sync returned an invalid revision for ${change.kind} ${change.id}.`);
+        return;
+      }
+      const revision = result.data;
+      revisions[key] = revision;
+      if (change.kind !== "messages" || !change.localKey.startsWith(directKeyPrefix(code))) {
+        setCloudIndexRow(cloudIndexByKey, {
+          kind: change.kind,
+          id: change.id,
+          revision,
+          deleted: change.deleted,
+        });
+      }
       write(keys.revisions(code), revisions, false);
       const current = read<Outbox>(keys.outbox(code), {});
       if (JSON.stringify(current[key]) === JSON.stringify(change)) delete current[key];
       write(keys.outbox(code), current, false);
     }
 
-    const all: CloudRow[] = [];
-    for (let offset = 0; ; offset += 1000) {
-      const page = await supabase
-        .from("operation_rows")
-        .select("*")
-        .eq("property_code", code)
-        .eq("is_private", false)
-        .order("kind")
-        .order("id")
-        .range(offset, offset + 999);
-      if (page.error) throw page.error;
-      all.push(...page.data);
-      if (page.data.length < 1000) break;
+    const pendingBeforePull = read<Outbox>(keys.outbox(code), {});
+    const changedMetadata = refreshRemote
+      ? remoteMetadata.filter((row) => {
+          const key = `${row.kind}:${row.id}`;
+          if (!SYNC_KINDS.includes(row.kind as Kind) || pendingBeforePull[key]) return false;
+          const localIds = localIdsByKind.get(row.kind);
+          const isLocal = localIds?.has(row.id) ?? false;
+          return (
+            (previousRevisions[key] ?? 0) !== row.revision || (row.deleted ? isLocal : !isLocal)
+          );
+        })
+      : [];
+    const all: CloudRow[] = changedMetadata
+      .filter((row) => row.deleted)
+      .map((row) => ({
+        ...row,
+        payload: null,
+        receiver_staff_id: null,
+      }));
+    const rowsByKind = new Map<string, CloudRevision[]>();
+    for (const row of changedMetadata) {
+      if (row.deleted) continue;
+      const rows = rowsByKind.get(row.kind) ?? [];
+      rows.push(row);
+      rowsByKind.set(row.kind, rows);
     }
+    for (const [kind, metadata] of rowsByKind) {
+      for (let offset = 0; offset < metadata.length; offset += 100) {
+        const batch = metadata.slice(offset, offset + 100);
+        const page = await supabase
+          .from("operation_rows")
+          .select("*")
+          .eq("property_code", code)
+          .eq("kind", kind)
+          .eq("is_private", false)
+          .in(
+            "id",
+            batch.map((row) => row.id),
+          )
+          .range(0, batch.length - 1);
+        if (page.error) throw page.error;
+        const rowsById = new Map<string, CloudRow>(page.data.map((row) => [row.id, row]));
+        for (const row of batch) {
+          const cloudRow = rowsById.get(row.id);
+          if (!cloudRow) {
+            throw new Error(`Cloud sync could not load changed ${kind} row ${row.id}.`);
+          }
+          all.push(cloudRow);
+          setCloudIndexRow(cloudIndexByKey, cloudRow);
+        }
+      }
+    }
+    cloudIndex = [...cloudIndexByKey.values()];
 
     const existingCloudPaymentIds = new Set(
-      all.filter((row) => row.kind === "payments").map((row) => row.id),
+      cloudIndex.filter((row) => row.kind === "payments").map((row) => row.id),
     );
     const paymentKey = keys.payments(code);
     const queuedPayments = read<Outbox>(keys.outbox(code), {});
@@ -722,7 +945,7 @@ export async function synchronize() {
     }
     write(keys.outbox(code), queuedPayments, false);
     const existingCloudStockMovementIds = new Set(
-      all.filter((row) => row.kind === "stock_movements").map((row) => row.id),
+      cloudIndex.filter((row) => row.kind === "stock_movements").map((row) => row.id),
     );
     const stockMovementKey = keys.menuStockMovements(code);
     const queuedStockMovements = read<Outbox>(keys.outbox(code), {});
@@ -745,46 +968,80 @@ export async function synchronize() {
       }
     }
     write(keys.outbox(code), queuedStockMovements, false);
-    const pending = queuedStockMovements;
-    for (const kind of [
-      "rooms",
-      "reservations",
-      "notices",
-      "messages",
-      "menu",
-      "sales",
-      "payments",
-      "stock_movements",
-      "service_bookings",
-    ] as Kind[]) {
+    const role = session.role;
+    const isManager = [
+      "Admin",
+      "Manager",
+      "Supervisor",
+      "super_admin",
+      "property_admin",
+      "property_manager",
+    ].includes(role);
+    const isFrontDesk = role === "Front Desk";
+    const isHousekeeping = role === "Housekeeping" || isFrontDesk || isManager;
+    const isMaintenance = role === "Maintenance" || isManager;
+    const newKinds: Kind[] = [
+      ...(isFrontDesk ? ["guest_profiles" as const] : []),
+      ...(isHousekeeping
+        ? (["housekeeping_tasks", "housekeeping_reports", "lost_found"] as const)
+        : []),
+      ...(isMaintenance ? (["maintenance_requests", "preventive_maintenance"] as const) : []),
+      ...(isManager ? (["night_audit_reports", "cash_handovers"] as const) : []),
+      ...(role === "Restaurant" || isManager ? (["cash_handovers"] as const) : []),
+    ];
+    const localOperationalQueue = read<Outbox>(keys.outbox(code), {});
+    for (const kind of newKinds) {
+      const cloudIds = new Set(cloudIndex.filter((row) => row.kind === kind).map((row) => row.id));
+      const localKey = listKey(code, kind);
+      for (const row of read<Row[]>(localKey, [])) {
+        const id = rowId(kind, row);
+        const key = `${kind}:${id}`;
+        if (typeof row.property_code === "string" && row.property_code !== code) continue;
+        if (id && !cloudIds.has(id) && !localOperationalQueue[key]) {
+          localOperationalQueue[key] = {
+            kind,
+            id,
+            payload: { ...row, property_code: code },
+            deleted: false,
+            localKey,
+            basePayload: null,
+          };
+        }
+      }
+    }
+    write(keys.outbox(code), localOperationalQueue, false);
+    const pending = read<Outbox>(keys.outbox(code), {});
+    for (const kind of SYNC_KINDS) {
       const groups = kind === "messages" ? [...DEPARTMENTS] : [undefined];
       for (const department of groups) {
         const targetKey = listKey(code, kind, department);
-        const cloud = all
-          .filter(
-            (row) =>
-              row.kind === kind &&
-              !row.deleted &&
-              (kind !== "messages" ||
-                (!row.is_private && (row.payload as Row).to_department === department)),
-          )
-          .map((row) => row.payload as Row);
+        const localRows = read<Row[]>(targetKey, []);
+        const cloud = all.flatMap((row): CloudRow[] => {
+          if (row.kind !== kind) return [];
+          if (kind !== "messages") return [row];
+          if (row.is_private) return [];
+          if (row.deleted || (row.payload as Row).to_department === department) return [row];
+          return localRows.some((local) => rowId(kind, local) === row.id)
+            ? [{ ...row, deleted: true }]
+            : [];
+        });
         const changes = Object.values(pending).filter(
           (change) => change.kind === kind && change.localKey === targetKey,
         );
-        const merged = mergeRows(cloud, changes, kind);
-        if (JSON.stringify(read(targetKey, [])) !== JSON.stringify(merged))
-          write(targetKey, merged, false);
+        const merged = mergeCloudDelta(localRows, cloud, changes, kind);
+        if (JSON.stringify(localRows) !== JSON.stringify(merged)) write(targetKey, merged, false);
       }
     }
 
-    const directRows = (await listPrivateMessages()).filter(
-      (row) =>
-        row.kind === "messages" &&
-        row.is_private &&
-        !row.deleted &&
-        isPrivateMessageForStaff(row.payload, staffId),
-    );
+    const directRows = refreshRemote
+      ? (await listPrivateMessages()).filter(
+          (row) =>
+            row.kind === "messages" &&
+            row.is_private &&
+            !row.deleted &&
+            isPrivateMessageForStaff(row.payload, staffId),
+        )
+      : [];
     const directChanges = Object.values(pending).filter(
       (change) =>
         change.kind === "messages" &&
@@ -798,19 +1055,29 @@ export async function synchronize() {
     }
     for (const change of directChanges) conversations.add(change.localKey);
     for (const key of conversations) {
-      const cloud = directRows
-        .filter((row) => directConversationKey(code, row.payload as Row) === key)
-        .map((row) => row.payload as Row);
+      const local = read<Row[]>(key, []);
+      const cloud = refreshRemote
+        ? directRows
+            .filter((row) => directConversationKey(code, row.payload as Row) === key)
+            .map((row) => row.payload as Row)
+        : local;
       const changes = directChanges.filter((change) => change.localKey === key);
-      const merged = mergeRows(cloud, changes, "messages");
-      if (JSON.stringify(read(key, [])) !== JSON.stringify(merged)) write(key, merged, false);
+      const merged = refreshRemote
+        ? mergeRows(cloud, changes, "messages")
+        : mergeCloudDelta(local, [], changes, "messages");
+      if (JSON.stringify(local) !== JSON.stringify(merged)) write(key, merged, false);
     }
 
-    for (const row of all) {
+    for (const row of cloudIndex) {
       const key = `${row.kind}:${row.id}`;
       if (!pending[key]) revisions[key] = row.revision;
     }
     write(keys.revisions(code), revisions, false);
+    write(remoteIndexKey(code), cloudIndex, false);
+    if (refreshRemote) {
+      write(remotePullAtKey(code), Date.now(), false);
+      write(remoteSyncedSequenceKey(code), changeSequence, false);
+    }
     const hasPendingChanges = Object.keys(read<Outbox>(keys.outbox(code), {})).length > 0;
     const hasSyncConflicts =
       Object.keys(read<SyncConflicts>(keys.syncConflicts(code), {})).length > 0;

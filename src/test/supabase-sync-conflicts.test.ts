@@ -49,7 +49,9 @@ vi.mock("@/lib/privateMessages", () => ({
 
 import { keys } from "@/lib/db";
 import {
+  mergeCloudDelta,
   normalizeMessageReceiverForSync,
+  shouldRefreshRemoteIndex,
   synchronize,
   type SyncConflicts,
 } from "@/lib/supabaseSync";
@@ -85,6 +87,54 @@ describe("message receiver sync compatibility", () => {
   });
 });
 
+describe("incremental cloud sync helpers", () => {
+  it("refreshes the remote index after expiry, invalidation, or a clock rollback", () => {
+    const now = 1_000_000;
+
+    expect(shouldRefreshRemoteIndex(now - 60_000, 3, 3, now)).toBe(false);
+    expect(shouldRefreshRemoteIndex(now - 5 * 60_000, 3, 3, now)).toBe(true);
+    expect(shouldRefreshRemoteIndex(now - 60_000, 3, 4, now)).toBe(true);
+    expect(shouldRefreshRemoteIndex(now + 1, 3, 3, now)).toBe(true);
+  });
+
+  it("merges changed rows and tombstones without replacing unchanged local rows", () => {
+    const merged = mergeCloudDelta(
+      [
+        { id: "changed", name: "Old" },
+        { id: "unchanged", name: "Keep" },
+        { id: "deleted", name: "Remove" },
+      ],
+      [
+        {
+          kind: "reservations",
+          id: "changed",
+          payload: { id: "changed", name: "Updated" },
+          revision: 2,
+          deleted: false,
+          receiver_staff_id: null,
+          is_private: false,
+        },
+        {
+          kind: "reservations",
+          id: "deleted",
+          payload: null,
+          revision: 3,
+          deleted: true,
+          receiver_staff_id: null,
+          is_private: false,
+        },
+      ],
+      [],
+      "reservations",
+    );
+
+    expect(merged).toEqual([
+      { id: "unchanged", name: "Keep" },
+      { id: "changed", name: "Updated" },
+    ]);
+  });
+});
+
 beforeEach(() => {
   remoteRow = defaultRemoteRow;
   state.values.clear();
@@ -108,6 +158,7 @@ beforeEach(() => {
     const builder: {
       select: (value: string) => typeof builder;
       eq: () => typeof builder;
+      in: () => typeof builder;
       order: () => typeof builder;
       range: () => Promise<{ data: (typeof remoteRow)[]; error: null }>;
       maybeSingle: () => Promise<{ data: typeof remoteRow; error: null }>;
@@ -117,6 +168,9 @@ beforeEach(() => {
         return builder;
       },
       eq() {
+        return builder;
+      },
+      in() {
         return builder;
       },
       order() {
@@ -143,6 +197,19 @@ beforeEach(() => {
 });
 
 describe("sync revision conflicts", () => {
+  it("does not fetch cloud data while the app is in the background", async () => {
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+
+    try {
+      await synchronize();
+    } finally {
+      visibility.mockRestore();
+    }
+
+    expect(state.getSession).not.toHaveBeenCalled();
+    expect(state.from).not.toHaveBeenCalled();
+  });
+
   it("keeps local changes queued and avoids requests when the provider session is missing", async () => {
     state.getSession.mockResolvedValue({
       data: { session: null },
@@ -155,6 +222,25 @@ describe("sync revision conflicts", () => {
     expect(state.values.get("gilnet_sync_status")).toBe("Sign in again to sync changes.");
     expect(state.from).not.toHaveBeenCalled();
     expect(state.rpc).not.toHaveBeenCalled();
+  });
+
+  it("uploads pending local changes even when the remote index is cached", async () => {
+    state.values.set(`gilnet_cloud250_remote_index_${propertyCode}`, []);
+    state.values.set(`gilnet_cloud250_remote_pull_at_${propertyCode}`, Date.now());
+    state.values.set(`gilnet_cloud250_remote_change_sequence_${propertyCode}`, 0);
+    state.values.set(`gilnet_cloud250_remote_synced_sequence_${propertyCode}`, 0);
+    state.rpc.mockResolvedValue({ data: 2, error: null });
+
+    await synchronize();
+
+    expect(state.rpc).toHaveBeenCalledWith("gpm_mutate_room", {
+      p_id: "1",
+      p_payload: localChange.payload,
+      p_revision: 1,
+      p_deleted: false,
+    });
+    expect(state.values.get(keys.outbox(propertyCode))).toEqual({});
+    expect(state.from).not.toHaveBeenCalled();
   });
 
   it("keeps another sender's message pending for quiet background retry", async () => {
@@ -266,8 +352,7 @@ describe("sync revision conflicts", () => {
     state.rpc.mockResolvedValue({ data: 3, error: null });
     await synchronize();
 
-    expect(state.rpc).toHaveBeenLastCalledWith("gpm_mutate", {
-      p_kind: "rooms",
+    expect(state.rpc).toHaveBeenLastCalledWith("gpm_mutate_room", {
       p_id: "1",
       p_payload: {
         number: "1",

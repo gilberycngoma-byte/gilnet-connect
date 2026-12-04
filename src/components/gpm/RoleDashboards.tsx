@@ -382,11 +382,20 @@ export function ManagerDashboard() {
   const sales = useStored<Sale[]>(keys.sales(code), []);
   const [handoverNote, setHandoverNote] = useState("");
   const handovers = useStored<
-    Array<{ id: string; date: string; cash_total: number; status: string; notes?: string }>
+    Array<{
+      id: string;
+      date: string;
+      cash_total: number;
+      status: string;
+      notes?: string;
+      property_code?: string;
+    }>
   >(keys.cashHandovers(code), []);
+  const today = propertyLocalDate(new Date());
   const cash = sales
-    .filter((sale) => sale.method === "Cash")
+    .filter((sale) => propertySaleDate(sale) === today && sale.method === "Cash")
     .reduce((total, sale) => total + sale.total, 0);
+  const dayAlreadySubmitted = handovers.some((handover) => handover.date === today);
 
   if (session?.role !== "property_manager" && session?.role !== "Manager") {
     return (
@@ -400,10 +409,15 @@ export function ManagerDashboard() {
   }
 
   const closeDay = () => {
+    if (dayAlreadySubmitted) {
+      toast.error("A cash handover has already been submitted for today.");
+      return;
+    }
     write(keys.cashHandovers(code), [
       {
         id: uid(),
-        date: new Date().toISOString().slice(0, 10),
+        property_code: code,
+        date: today,
         cash_total: cash,
         status: "pending_admin_confirmation",
         notes: handoverNote,
@@ -448,8 +462,10 @@ export function ManagerDashboard() {
           value={handoverNote}
           onChange={(event) => setHandoverNote(event.target.value)}
         />
-        <Button className="mt-4" onClick={closeDay}>
-          Close Day / Submit K{cash.toFixed(2)}
+        <Button className="mt-4" onClick={closeDay} disabled={dayAlreadySubmitted}>
+          {dayAlreadySubmitted
+            ? "Today's cash handover submitted"
+            : `Submit Today's Cash · K${cash.toFixed(2)}`}
         </Button>
         {handovers.length > 0 && (
           <p className="mt-3 text-sm text-muted-foreground">

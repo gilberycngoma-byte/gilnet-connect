@@ -97,6 +97,65 @@ describe("property stock check ledgers", () => {
     });
   });
 
+  it("reports recipe ingredient consumption instead of tracking a recipe dish as stock", () => {
+    const recipeMenu: MenuItem[] = [
+      {
+        id: "dish",
+        name: "Grilled steak",
+        category: "Food",
+        price: 250,
+        stock: 0,
+        recipe: [{ ingredient_id: "steak", quantity: 1 }],
+      },
+      {
+        id: "steak",
+        name: "Steak portion",
+        category: "Food",
+        price: 0,
+        stock: 4,
+        is_ingredient: true,
+      },
+    ];
+    const recipeSale: Sale = {
+      ...barSale,
+      items: [
+        {
+          name: "Grilled steak",
+          price: 250,
+          quantity: 2,
+          menu_item_id: "dish",
+          stock_tracked: true,
+          stock_deductions: [
+            {
+              item_id: "steak",
+              quantity: 1,
+              item_name: "Steak portion",
+              department: "Restaurant",
+            },
+          ],
+        },
+      ],
+      total: 500,
+      service: "Restaurant",
+      date: "2026-11-25",
+    };
+
+    expect(restaurantStockReport(recipeMenu, [], [recipeSale], "2026-11", "Restaurant")).toEqual([
+      expect.objectContaining({
+        item: expect.objectContaining({ id: "steak" }),
+        soldThisMonth: 2,
+        closingStock: 4,
+      }),
+    ]);
+    expect(stockLedger(recipeMenu, [], [recipeSale])).toContainEqual(
+      expect.objectContaining({
+        item: "Steak portion",
+        quantity: -2,
+        department: "Restaurant",
+      }),
+    );
+  });
+
   it("labels accommodation and point-of-sale payments by department", () => {
     const pendingTableSale: Sale = { ...barSale, id: "sale-pending", method: "Pending" };
     const roomServiceSale: Sale = {

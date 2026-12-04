@@ -30,8 +30,13 @@ export function MenuInventoryDialog({
   const [category, setCategory] = useState(categories[0] ?? "Restaurant");
   const [price, setPrice] = useState("");
   const [openingStock, setOpeningStock] = useState("0");
+  const [isIngredient, setIsIngredient] = useState(false);
+  const [isMinibar, setIsMinibar] = useState(false);
+  const [recipe, setRecipe] = useState<Array<{ ingredient_id: string; quantity: string }>>([]);
+  const [recipeIngredientId, setRecipeIngredientId] = useState("");
   const [restocking, setRestocking] = useState<string | null>(null);
   const [restockAmount, setRestockAmount] = useState("1");
+  const ingredients = menu.filter((item) => item.is_ingredient);
   const availableCategories = Array.from(
     new Set([...categories, ...menu.map((item) => item.category)]),
   );
@@ -42,6 +47,10 @@ export function MenuInventoryDialog({
     setCategory(categories[0] ?? "Restaurant");
     setPrice("");
     setOpeningStock("0");
+    setIsIngredient(false);
+    setIsMinibar(false);
+    setRecipe([]);
+    setRecipeIngredientId("");
   };
 
   const editItem = (item: MenuItem) => {
@@ -49,16 +58,38 @@ export function MenuInventoryDialog({
     setName(item.name);
     setCategory(item.category);
     setPrice(String(item.price));
+    setIsIngredient(!!item.is_ingredient);
+    setIsMinibar(!!item.is_minibar);
+    setRecipe(
+      (item.recipe ?? []).map((part) => ({
+        ingredient_id: part.ingredient_id,
+        quantity: String(part.quantity),
+      })),
+    );
   };
 
   const saveItem = () => {
     try {
       const itemData = { name, category, price: Number(price) };
+      const recipeData = recipe.map((part) => ({
+        ingredient_id: part.ingredient_id,
+        quantity: Number(part.quantity),
+      }));
       if (editing) {
-        updateMenuItem(editing.id, itemData);
+        updateMenuItem(editing.id, {
+          ...itemData,
+          is_minibar: isMinibar,
+          ...(isIngredient ? {} : { recipe: recipeData }),
+        });
         toast.success("Menu item updated.");
       } else {
-        createMenuItem({ ...itemData, stock: Number(openingStock) });
+        createMenuItem({
+          ...itemData,
+          stock: Number(openingStock),
+          is_ingredient: isIngredient,
+          is_minibar: isMinibar,
+          ...(!isIngredient && recipeData.length ? { recipe: recipeData } : {}),
+        });
         toast.success("Menu item added.");
       }
       resetForm();
@@ -80,6 +111,7 @@ export function MenuInventoryDialog({
 
   const validPrice = price !== "" && Number.isFinite(Number(price)) && Number(price) >= 0;
   const validOpeningStock = Number.isInteger(Number(openingStock)) && Number(openingStock) >= 0;
+  const selectedRecipeIngredients = new Set(recipe.map((part) => part.ingredient_id));
 
   return (
     <Dialog
@@ -127,10 +159,134 @@ export function MenuInventoryDialog({
                 min="0"
                 step="0.01"
                 value={price}
+                disabled={isIngredient}
                 onChange={(event) => setPrice(event.target.value)}
               />
             </div>
           </div>
+          <label className="flex items-center gap-2 text-sm">
+            <input
+              type="checkbox"
+              checked={isIngredient}
+              disabled={!!editing}
+              onChange={(event) => {
+                setIsIngredient(event.target.checked);
+                if (event.target.checked) {
+                  setPrice("0");
+                  setRecipe([]);
+                  setIsMinibar(false);
+                }
+              }}
+            />
+            Track as stock ingredient only (not sellable)
+          </label>
+          {!isIngredient && (
+            <label className="flex items-center gap-2 text-sm">
+              <input
+                type="checkbox"
+                checked={isMinibar}
+                onChange={(event) => setIsMinibar(event.target.checked)}
+              />
+              Track as a guest-room minibar item
+            </label>
+          )}
+          {!isIngredient && (
+            <div className="space-y-2 rounded-xl border p-3">
+              <div>
+                <h4 className="text-sm font-semibold">Recipe stock deduction</h4>
+                <p className="text-xs text-muted-foreground">
+                  Each sale deducts the listed quantities from ingredient stock.
+                </p>
+              </div>
+              {recipe.map((part, index) => {
+                const ingredient = ingredients.find((item) => item.id === part.ingredient_id);
+                return (
+                  <div
+                    key={`${part.ingredient_id}-${index}`}
+                    className="grid grid-cols-[1fr_100px_auto] gap-2"
+                  >
+                    <select
+                      aria-label={`Recipe ingredient ${index + 1}`}
+                      className="rounded-md border bg-card px-2 py-2 text-sm"
+                      value={part.ingredient_id}
+                      onChange={(event) =>
+                        setRecipe((current) =>
+                          current.map((item, itemIndex) =>
+                            itemIndex === index
+                              ? { ...item, ingredient_id: event.target.value }
+                              : item,
+                          ),
+                        )
+                      }
+                    >
+                      {ingredients.map((item) => (
+                        <option key={item.id} value={item.id}>
+                          {item.name} · stock {item.stock ?? 0}
+                        </option>
+                      ))}
+                    </select>
+                    <Input
+                      aria-label={`${ingredient?.name ?? "Ingredient"} quantity per sale`}
+                      type="number"
+                      min="0.01"
+                      step="0.01"
+                      value={part.quantity}
+                      onChange={(event) =>
+                        setRecipe((current) =>
+                          current.map((item, itemIndex) =>
+                            itemIndex === index ? { ...item, quantity: event.target.value } : item,
+                          ),
+                        )
+                      }
+                    />
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={() => setRecipe((current) => current.filter((_, i) => i !== index))}
+                    >
+                      Remove
+                    </Button>
+                  </div>
+                );
+              })}
+              <div className="flex gap-2">
+                <select
+                  aria-label="Choose recipe ingredient"
+                  className="min-w-0 flex-1 rounded-md border bg-card px-2 py-2 text-sm"
+                  value={recipeIngredientId}
+                  onChange={(event) => setRecipeIngredientId(event.target.value)}
+                >
+                  <option value="">Choose stock ingredient</option>
+                  {ingredients
+                    .filter((item) => !selectedRecipeIngredients.has(item.id))
+                    .map((item) => (
+                      <option key={item.id} value={item.id}>
+                        {item.name} · stock {item.stock ?? 0}
+                      </option>
+                    ))}
+                </select>
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={!recipeIngredientId}
+                  onClick={() => {
+                    setRecipe((current) => [
+                      ...current,
+                      { ingredient_id: recipeIngredientId, quantity: "1" },
+                    ]);
+                    setRecipeIngredientId("");
+                  }}
+                >
+                  Add ingredient
+                </Button>
+              </div>
+              {!ingredients.length && (
+                <p className="text-xs text-muted-foreground">
+                  Add stock ingredient items before building recipes.
+                </p>
+              )}
+            </div>
+          )}
           {!editing && (
             <div>
               <Label htmlFor="inventory-opening-stock">Starting stock</Label>
@@ -171,8 +327,15 @@ export function MenuInventoryDialog({
               <li key={item.id} className="rounded-xl border p-3 text-sm">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span>
-                    <b>{item.name}</b> · {item.category} · {money(item.price)} · Stock:{" "}
+                    <b>{item.name}</b> ·{" "}
+                    {item.is_ingredient
+                      ? "Stock ingredient"
+                      : item.is_minibar
+                        ? "Minibar"
+                        : item.category}
+                    {!item.is_ingredient && ` · ${money(item.price)}`} · Stock:{" "}
                     {item.stock ?? "Not tracked"}
+                    {item.recipe?.length ? " · Recipe-based" : ""}
                     {item.stock != null && item.stock <= 5 && (
                       <strong className="ml-2 text-destructive">Low stock</strong>
                     )}
@@ -187,17 +350,19 @@ export function MenuInventoryDialog({
                     >
                       <Pencil /> Edit
                     </Button>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      onClick={() => {
-                        setRestocking(restocking === item.id ? null : item.id);
-                        setRestockAmount("1");
-                      }}
-                    >
-                      <PackagePlus /> Add stock
-                    </Button>
+                    {!item.recipe?.length && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => {
+                          setRestocking(restocking === item.id ? null : item.id);
+                          setRestockAmount("1");
+                        }}
+                      >
+                        <PackagePlus /> Add stock
+                      </Button>
+                    )}
                     <Button
                       type="button"
                       size="icon"

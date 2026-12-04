@@ -1,6 +1,7 @@
 import { toast } from "sonner";
 import { keys, read, uid, write } from "./db";
 import { syncInBackground } from "./supabaseSync";
+import { assertFinancialDateOpen, businessDate } from "./financialLedger";
 import { can, getCurrentUser } from "./auth";
 import { getAppPreferences } from "./app-preferences";
 import { APP_NAME } from "./version";
@@ -90,9 +91,17 @@ function createPaymentRecord(
   balanceAfter: number,
   groupDetails?: Pick<
     PaymentRecord,
-    "group_id" | "group_name" | "reservation_ids" | "room_numbers" | "accommodation_total"
+    | "group_id"
+    | "group_name"
+    | "reservation_ids"
+    | "room_numbers"
+    | "accommodation_total"
+    | "billing_party"
+    | "company_name"
   >,
 ) {
+  assertFinancialDateOpen(reservation.property_code || code());
+  const paymentDate = now();
   const payment: PaymentRecord = {
     id: uid(),
     property_code: reservation.property_code || code(),
@@ -104,7 +113,7 @@ function createPaymentRecord(
     method,
     reference: invoiceNo,
     invoice_no: invoiceNo,
-    date: now(),
+    date: paymentDate,
     received_by: me()?.user_name ?? "Front Desk",
     folio_total: folioTotal,
     balance_before: balanceBefore,
@@ -155,6 +164,31 @@ function settleRoomCharges(
   });
   if (updatedSales.some((sale, index) => sale !== sales[index]))
     write(keys.sales(propertyCode), updatedSales);
+}
+function reconcileRoomChargeSettlements(
+  reservation: Reservation,
+  paid: number,
+  correctionId: string,
+) {
+  const propertyCode = reservation.property_code || code();
+  const sales = read<Sale[]>(keys.sales(propertyCode), []);
+  let remaining = Math.max(0, paid - reservationTotal(reservation));
+  let changed = false;
+  const updatedSales = sales.map((sale) => {
+    if (sale.reservation_id !== reservation.id || sale.method !== "Room Charge") return sale;
+    const settledAmount = Math.round(Math.min(sale.total, remaining) * 100) / 100;
+    remaining = Math.round((remaining - settledAmount) * 100) / 100;
+    if (settledAmount === (sale.settled_amount ?? 0)) return sale;
+    changed = true;
+    const settled = settledAmount >= sale.total;
+    return {
+      ...sale,
+      settled_amount: settledAmount,
+      settled_at: settled ? now() : null,
+      settlement_receipt_no: settled ? `Correction ${correctionId}` : null,
+    };
+  });
+  if (changed) write(keys.sales(propertyCode), updatedSales);
 }
 function paymentInvoiceNo(propertyCode: string, requested?: string | null) {
   const receipts = [
@@ -527,7 +561,13 @@ export function reservationDateRangesOverlap(
   checkInB: string,
   checkOutB: string,
 ) {
-  return checkInA < checkOutB && checkOutA > checkInB;
+  const endDate = (checkIn: string, checkOut: string) => {
+    if (checkOut !== checkIn) return checkOut;
+    const date = new Date(`${checkOut}T12:00:00`);
+    date.setDate(date.getDate() + 1);
+    return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+  };
+  return checkInA < endDate(checkInB, checkOutB) && endDate(checkInA, checkOutA) > checkInB;
 }
 
 export function reservationOverlaps(
@@ -584,6 +624,295 @@ export function updateReservationGuestDetails(
   return { ...reservation, ...patch };
 }
 
+export function moveReservation(reservation: Reservation, roomNumber: string, checkInDate: string) {
+  if (reservation.property_code !== code())
+    throw new Error("This reservation belongs to another property.");
+  if (reservation.status !== "Reserved")
+    throw new Error("Only reservations that have not checked in can be moved.");
+  if (checkInDate < businessDate())
+    throw new Error("Tape-chart moves cannot change a reservation to a past date.");
+  const room = getRooms().find((item) => item.number === roomNumber);
+  if (!room || room.status === "Out of Order")
+    throw new Error("Choose a room that is not out of order.");
+  if (checkInDate === businessDate() && room.status !== "Available")
+    throw new Error("Same-day arrivals can only be moved into a vacant clean room.");
+
+  const stayDays = Math.max(
+    0,
+    Math.round(
+      (Date.parse(`${reservation.check_out_date}T12:00:00Z`) -
+        Date.parse(`${reservation.check_in_date}T12:00:00Z`)) /
+        86400000,
+    ),
+  );
+  const date = new Date(`${checkInDate}T12:00:00`);
+  date.setDate(date.getDate() + stayDays);
+  const checkOutDate = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+  if (reservationOverlaps(roomNumber, checkInDate, checkOutDate, reservation.id))
+    throw new Error(`Room ${roomNumber} already has a booking for those dates.`);
+
+  const updated = {
+    preferred_room: roomNumber,
+    room_number: null,
+    check_in_date: checkInDate,
+    check_out_date: checkOutDate,
+  };
+  updateRes(reservation.id, updated);
+  recordActivity(`Reservation moved to Room ${roomNumber}`, {
+    roomNumber,
+    amount: reservation.total_amount,
+  });
+  return { ...reservation, ...updated };
+}
+
+export function relocateCheckedInGuest(reservation: Reservation, destinationRoomNumber: string) {
+  const propertyCode = code();
+  if (reservation.property_code !== propertyCode)
+    throw new Error("This reservation belongs to another property.");
+  if (!can(me()?.role, "checkin"))
+    throw new Error("You do not have permission to relocate a guest.");
+  const currentReservation = getReservations().find((item) => item.id === reservation.id);
+  if (!currentReservation || currentReservation.property_code !== propertyCode)
+    throw new Error("Reservation not found.");
+  if (currentReservation.status !== "Confirmed Check-In")
+    throw new Error("Only checked-in guests can be relocated.");
+
+  const rooms = getRooms();
+  const sourceRoom = rooms.find(
+    (room) =>
+      room.reservationId === currentReservation.id &&
+      room.number === currentReservation.room_number,
+  );
+  if (!sourceRoom || sourceRoom.status !== "Occupied")
+    throw new Error("The guest's current occupied room could not be verified.");
+
+  const destinationRoom = rooms.find((room) => room.number === destinationRoomNumber.trim());
+  if (!destinationRoom) throw new Error("Choose a room that exists.");
+  if (destinationRoom.number === sourceRoom.number) throw new Error("Choose a different room.");
+  if (destinationRoom.status !== "Available" && destinationRoom.status !== "Inspected")
+    throw new Error("Choose a vacant, clean room.");
+
+  const today = businessDate();
+  if (currentReservation.check_out_date < today)
+    throw new Error("The scheduled check-out date has passed; update the stay before relocating.");
+  if (
+    reservationOverlaps(
+      destinationRoom.number,
+      today,
+      currentReservation.check_out_date,
+      currentReservation.id,
+    )
+  )
+    throw new Error(
+      `Room ${destinationRoom.number} has another booking during the remaining stay.`,
+    );
+
+  updateRes(currentReservation.id, {
+    room_number: destinationRoom.number,
+    preferred_room: destinationRoom.number,
+  });
+  setRoomStatus(sourceRoom.number, "Dirty");
+  updateRoom(destinationRoom.number, {
+    status: "Occupied",
+    guestName: currentReservation.guest_name,
+    checkIn: currentReservation.check_in_date,
+    checkOut: currentReservation.check_out_date,
+    reservationId: currentReservation.id,
+    pax: currentReservation.num_guests,
+    serviced_at: null,
+    dnd: false,
+  });
+  addNotice({
+    title: `Clean Room ${sourceRoom.number}`,
+    message: `Room ${sourceRoom.number} needs cleaning after ${currentReservation.guest_name} moved to Room ${destinationRoom.number}.`,
+    type: "Task",
+    to_department: "Housekeeping",
+    priority: "High",
+    silent: true,
+  });
+  postMessage(
+    "Front Desk",
+    `${currentReservation.guest_name} was relocated from Room ${sourceRoom.number} to Room ${destinationRoom.number}.`,
+  );
+  notify(
+    "Guest relocated",
+    `${currentReservation.guest_name} moved to Room ${destinationRoom.number}; Room ${sourceRoom.number} needs cleaning.`,
+  );
+  recordActivity(
+    `Guest relocated from Room ${sourceRoom.number} to Room ${destinationRoom.number}`,
+    {
+      roomNumber: destinationRoom.number,
+    },
+  );
+  return {
+    ...currentReservation,
+    room_number: destinationRoom.number,
+    preferred_room: destinationRoom.number,
+  };
+}
+
+export function swapReservationRooms(
+  firstReservation: Reservation,
+  secondReservation: Reservation,
+) {
+  const propertyCode = code();
+  if (!can(me()?.role, "checkin")) throw new Error("You do not have permission to swap rooms.");
+  if (firstReservation.id === secondReservation.id)
+    throw new Error("Choose two different bookings or guests.");
+  if (
+    firstReservation.property_code !== propertyCode ||
+    secondReservation.property_code !== propertyCode
+  )
+    throw new Error("Both reservations must belong to this property.");
+
+  const reservations = getReservations();
+  const first = reservations.find((item) => item.id === firstReservation.id);
+  const second = reservations.find((item) => item.id === secondReservation.id);
+  if (!first || !second) throw new Error("One of the reservations could not be found.");
+  const swappableStatuses = ["Reserved", "Confirmed Check-In"];
+  if (!swappableStatuses.includes(first.status) || !swappableStatuses.includes(second.status))
+    throw new Error("Only reserved bookings and checked-in guests can swap rooms.");
+
+  const firstRoomNumber = first.room_number ?? first.preferred_room;
+  const secondRoomNumber = second.room_number ?? second.preferred_room;
+  if (!firstRoomNumber || !secondRoomNumber)
+    throw new Error("Both bookings must have an assigned room before they can be swapped.");
+  if (firstRoomNumber === secondRoomNumber)
+    throw new Error("These bookings are already assigned to the same room.");
+
+  const rooms = getRooms();
+  const firstRoom = rooms.find((room) => room.number === firstRoomNumber);
+  const secondRoom = rooms.find((room) => room.number === secondRoomNumber);
+  if (!firstRoom || !secondRoom) throw new Error("One of the assigned rooms no longer exists.");
+  if (firstRoom.status === "Out of Order" || secondRoom.status === "Out of Order")
+    throw new Error("Rooms marked Out of Order cannot be swapped.");
+
+  const firstIsCheckedIn = first.status === "Confirmed Check-In";
+  const secondIsCheckedIn = second.status === "Confirmed Check-In";
+  if (
+    (firstIsCheckedIn &&
+      (firstRoom.status !== "Occupied" || firstRoom.reservationId !== first.id)) ||
+    (secondIsCheckedIn &&
+      (secondRoom.status !== "Occupied" || secondRoom.reservationId !== second.id))
+  )
+    throw new Error("A checked-in guest's current room could not be verified.");
+
+  if (firstIsCheckedIn !== secondIsCheckedIn) {
+    const destinationForCheckedIn = firstIsCheckedIn ? secondRoom : firstRoom;
+    if (
+      destinationForCheckedIn.status !== "Available" &&
+      destinationForCheckedIn.status !== "Inspected"
+    )
+      throw new Error("A checked-in guest can only move into a vacant, clean room.");
+  }
+
+  const today = businessDate();
+  const intervalFor = (reservation: Reservation) => {
+    if (reservation.check_out_date < today)
+      throw new Error(`${reservation.guest_name}'s scheduled check-out date has passed.`);
+    return {
+      start: reservation.check_in_date < today ? today : reservation.check_in_date,
+      end: reservation.check_out_date,
+    };
+  };
+  const firstInterval = intervalFor(first);
+  const secondInterval = intervalFor(second);
+  const swappedIds = new Set([first.id, second.id]);
+  const conflictFor = (roomNumber: string, start: string, end: string) =>
+    reservations.find(
+      (reservation) =>
+        !swappedIds.has(reservation.id) &&
+        reservation.status !== "Cancelled" &&
+        reservation.status !== "No-Show" &&
+        (reservation.room_number ?? reservation.preferred_room) === roomNumber &&
+        reservationDateRangesOverlap(
+          start,
+          end,
+          reservation.check_in_date,
+          reservation.check_out_date,
+        ),
+    );
+  const firstConflict = conflictFor(secondRoom.number, firstInterval.start, firstInterval.end);
+  if (firstConflict)
+    throw new Error(`Room ${secondRoom.number} has another booking during the first stay.`);
+  const secondConflict = conflictFor(firstRoom.number, secondInterval.start, secondInterval.end);
+  if (secondConflict)
+    throw new Error(`Room ${firstRoom.number} has another booking during the second stay.`);
+
+  for (const room of [firstRoom, secondRoom]) {
+    if (room.status === "Occupied" && !swappedIds.has(room.reservationId ?? "")) {
+      const occupant = reservations.find((reservation) => reservation.id === room.reservationId);
+      if (!occupant || occupant.status !== "Confirmed Check-In")
+        throw new Error(
+          `Room ${room.number} is occupied by a guest whose stay cannot be verified.`,
+        );
+    }
+  }
+
+  const firstPatch =
+    first.status === "Confirmed Check-In"
+      ? { room_number: secondRoom.number, preferred_room: secondRoom.number }
+      : { room_number: null, preferred_room: secondRoom.number };
+  const secondPatch =
+    second.status === "Confirmed Check-In"
+      ? { room_number: firstRoom.number, preferred_room: firstRoom.number }
+      : { room_number: null, preferred_room: firstRoom.number };
+  updateRes(first.id, firstPatch);
+  updateRes(second.id, secondPatch);
+
+  if (firstIsCheckedIn && secondIsCheckedIn) {
+    updateRoom(firstRoom.number, {
+      status: "Occupied",
+      guestName: second.guest_name,
+      checkIn: second.check_in_date,
+      checkOut: second.check_out_date,
+      reservationId: second.id,
+      pax: second.num_guests,
+      dnd: false,
+    });
+    updateRoom(secondRoom.number, {
+      status: "Occupied",
+      guestName: first.guest_name,
+      checkIn: first.check_in_date,
+      checkOut: first.check_out_date,
+      reservationId: first.id,
+      pax: first.num_guests,
+      dnd: false,
+    });
+  } else if (firstIsCheckedIn || secondIsCheckedIn) {
+    const checkedIn = firstIsCheckedIn ? first : second;
+    const sourceRoom = firstIsCheckedIn ? firstRoom : secondRoom;
+    const destinationRoom = firstIsCheckedIn ? secondRoom : firstRoom;
+    setRoomStatus(sourceRoom.number, "Dirty");
+    updateRoom(destinationRoom.number, {
+      status: "Occupied",
+      guestName: checkedIn.guest_name,
+      checkIn: checkedIn.check_in_date,
+      checkOut: checkedIn.check_out_date,
+      reservationId: checkedIn.id,
+      pax: checkedIn.num_guests,
+      serviced_at: null,
+      dnd: false,
+    });
+    addNotice({
+      title: `Clean Room ${sourceRoom.number}`,
+      message: `Room ${sourceRoom.number} needs cleaning after ${checkedIn.guest_name} swapped to Room ${destinationRoom.number}.`,
+      type: "Task",
+      to_department: "Housekeeping",
+      priority: "High",
+      silent: true,
+    });
+  }
+
+  const action = `Room swap: ${first.guest_name} (Room ${firstRoom.number}) ↔ ${second.guest_name} (Room ${secondRoom.number})`;
+  recordActivity(action, { roomNumber: firstRoom.number });
+  notify("Room swap completed", `${first.guest_name} and ${second.guest_name} exchanged rooms.`);
+  return {
+    first: { ...first, ...firstPatch },
+    second: { ...second, ...secondPatch },
+  };
+}
+
 export function addReservation(input: {
   guest_name: string;
   check_in_date: string;
@@ -591,6 +920,7 @@ export function addReservation(input: {
   check_out_time?: string;
   num_guests: number;
   phone?: string | null;
+  rate?: number;
   total_amount: number;
   preferred_room: string | null;
   payment_plan?: "Full" | "Partial" | "Pay Later";
@@ -600,6 +930,10 @@ export function addReservation(input: {
   payment_method?: string;
   receipt_no?: string | null;
   booking_source?: BookingSource;
+  rate_plan?: Reservation["rate_plan"];
+  company_name?: string | null;
+  company_room_bill?: boolean;
+  breakfast_included?: boolean;
 }) {
   const paymentPlan = input.payment_plan ?? "Pay Later";
   const amountPaid = input.amount_paid ?? 0;
@@ -612,9 +946,16 @@ export function addReservation(input: {
   ) {
     throw new Error("Enter valid non-negative reservation and payment amounts.");
   }
-  if (input.check_out_date <= input.check_in_date) {
-    throw new Error("Check-out must be after check-in.");
+  const dayRest = input.rate_plan === "Day Rest";
+  if (
+    input.check_out_date < input.check_in_date ||
+    (input.check_out_date === input.check_in_date && !dayRest) ||
+    (dayRest && input.check_out_date !== input.check_in_date)
+  ) {
+    throw new Error("Day Rest bookings must be same-day; other stays need a later check-out.");
   }
+  if (input.company_room_bill && !input.company_name?.trim())
+    throw new Error("Enter the company name for company room billing.");
   if (
     input.preferred_room &&
     reservationOverlaps(input.preferred_room, input.check_in_date, input.check_out_date)
@@ -653,6 +994,12 @@ export function addReservation(input: {
     amount_paid: amountPaid,
     phone: input.phone?.trim() || null,
     payment_method: amountPaid > 0 ? (input.payment_method ?? "Cash") : null,
+    rate_plan: input.rate_plan ?? "Standard Nightly",
+    ...(input.rate != null ? { rate: input.rate } : {}),
+    company_name: input.company_room_bill ? (input.company_name?.trim() ?? null) : null,
+    company_room_bill: input.company_room_bill ?? false,
+    company_amount_paid: 0,
+    breakfast_included: input.breakfast_included ?? false,
     receipt_no: receiptNo,
     payment_due_date: balance > 0 ? (input.payment_due_date ?? null) : null,
     payment_reason: balance > 0 ? (input.payment_reason?.trim() ?? null) : null,
@@ -691,6 +1038,11 @@ export function walkInCheckIn(input: {
   check_out_date: string;
   check_out_time: string;
   rate: number;
+  rate_plan?: Reservation["rate_plan"];
+  company_name?: string | null;
+  company_room_bill?: boolean;
+  breakfast_included?: boolean;
+  check_in_time?: string;
   amount_paid: number;
   payment_plan: "Full" | "Partial" | "Pay Later";
   payment_due_date: string;
@@ -701,13 +1053,29 @@ export function walkInCheckIn(input: {
 }) {
   const room = getRooms().find((r) => r.number === input.room_number);
   if (!room || room.status !== "Available") throw new Error("Select a vacant room.");
-  if (input.check_out_date <= input.check_in_date)
-    throw new Error("Check-out must be after check-in.");
+  const dayRest = input.rate_plan === "Day Rest";
+  if (
+    input.check_out_date < input.check_in_date ||
+    (input.check_out_date === input.check_in_date && !dayRest) ||
+    (dayRest && input.check_out_date !== input.check_in_date)
+  )
+    throw new Error("Day Rest bookings must be same-day; other stays need a later check-out.");
+  if (input.company_room_bill && !input.company_name?.trim())
+    throw new Error("Enter the company name for company room billing.");
+  if (input.company_room_bill && input.payment_method === "Complimentary")
+    throw new Error("A complimentary stay cannot also be company billed.");
   if (reservationOverlaps(input.room_number, input.check_in_date, input.check_out_date)) {
     throw new Error(`Room ${input.room_number} is already booked for those dates.`);
   }
   if (!/^\d{2}:\d{2}$/.test(input.check_out_time))
     throw new Error("Enter a valid scheduled check-out time.");
+  if (
+    dayRest &&
+    (!input.check_in_time ||
+      !/^\d{2}:\d{2}$/.test(input.check_in_time) ||
+      input.check_out_time <= input.check_in_time)
+  )
+    throw new Error("Enter a valid same-day Day Rest check-in and check-out time.");
   if (!Number.isFinite(input.rate) || input.rate < 0)
     throw new Error("Enter a valid non-negative room rate.");
   const total = stayTotal(
@@ -735,11 +1103,17 @@ export function walkInCheckIn(input: {
     check_in_date: input.check_in_date,
     check_out_date: input.check_out_date,
     check_out_time: input.check_out_time,
+    check_in_time: input.check_in_time ?? null,
     num_guests: input.pax,
     status: "Reserved",
     payment_status: balance === 0 ? "Paid" : "Unpaid",
     total_amount: total,
     payment_plan: input.payment_plan,
+    rate_plan: input.rate_plan ?? "Standard Nightly",
+    company_name: input.company_room_bill ? (input.company_name?.trim() ?? null) : null,
+    company_room_bill: input.company_room_bill ?? false,
+    company_amount_paid: 0,
+    breakfast_included: input.breakfast_included ?? false,
     payment_due_date: balance > 0 ? input.payment_due_date : null,
     payment_reason: balance > 0 ? input.payment_reason.trim() : null,
     confirmed_by: null,
@@ -776,7 +1150,7 @@ export function addReservationGroup(input: {
   check_out_date: string;
   check_out_time?: string;
   num_guests: number;
-  rooms: Array<{ room_number: string; total_amount: number }>;
+  rooms: Array<{ room_number: string; total_amount: number; rate?: number }>;
   amount_paid?: number;
   payment_method?: string;
   receipt_no?: string | null;
@@ -784,6 +1158,10 @@ export function addReservationGroup(input: {
   payment_reason?: string | null;
   booking_source?: BookingSource;
   team_members?: TeamMember[];
+  rate_plan?: Reservation["rate_plan"];
+  company_name?: string | null;
+  company_room_bill?: boolean;
+  breakfast_included?: boolean;
 }) {
   const groupName = input.group_name.trim();
   const guestName = (input.guest_name ?? groupName).trim();
@@ -793,8 +1171,15 @@ export function addReservationGroup(input: {
   if (rooms.length < 2) throw new Error("Select at least two rooms for a group booking.");
   if (new Set(rooms.map((room) => room.room_number)).size !== rooms.length)
     throw new Error("A room can only be selected once.");
-  if (input.check_out_date <= input.check_in_date)
-    throw new Error("Check-out must be after check-in.");
+  const dayRest = input.rate_plan === "Day Rest";
+  if (
+    input.check_out_date < input.check_in_date ||
+    (input.check_out_date === input.check_in_date && !dayRest) ||
+    (dayRest && input.check_out_date !== input.check_in_date)
+  )
+    throw new Error("Day Rest bookings must be same-day; other stays need a later check-out.");
+  if (input.company_room_bill && !input.company_name?.trim())
+    throw new Error("Enter the company name for company room billing.");
   if (!Number.isInteger(input.num_guests) || input.num_guests < 1)
     throw new Error("The number of guests must be at least one.");
   if (input.num_guests < rooms.length)
@@ -863,6 +1248,12 @@ export function addReservationGroup(input: {
       status: "Reserved" as const,
       payment_status: roomBalance === 0 ? "Paid" : "Unpaid",
       total_amount: room.total_amount,
+      ...(room.rate != null ? { rate: room.rate } : {}),
+      rate_plan: input.rate_plan ?? "Group",
+      company_name: input.company_room_bill ? (input.company_name?.trim() ?? null) : null,
+      company_room_bill: input.company_room_bill ?? false,
+      company_amount_paid: 0,
+      breakfast_included: input.breakfast_included ?? false,
       payment_plan: paymentPlanFor(paidForRoom, room.total_amount),
       amount_paid: paidForRoom,
       payment_method: amountPaid > 0 ? (input.payment_method ?? "Cash") : null,
@@ -993,6 +1384,105 @@ export function walkInTeamCheckIn(input: {
   return reservations;
 }
 
+export function recordCompanyPayment(
+  reservations: Reservation[],
+  amount: number,
+  method: string,
+  receipt: string,
+  options: { payment_due_date?: string; payment_reason?: string } = {},
+) {
+  const session = me();
+  const billable = reservations.filter((reservation) => reservation.company_room_bill);
+  if (!session || !can(session.role, "frontdesk"))
+    throw new Error("Front Desk or management must record company payments.");
+  if (!billable.length) throw new Error("No company accommodation bill was found.");
+  if (
+    billable.some(
+      (reservation) =>
+        reservation.property_code !== session.property_code || !reservation.company_name?.trim(),
+    )
+  )
+    throw new Error("Company billing details are incomplete.");
+  if (!Number.isFinite(amount) || amount <= 0)
+    throw new Error("Enter a valid company payment amount greater than zero.");
+
+  const companyTotal = billable.reduce(
+    (sum, reservation) => sum + reservationTotal(reservation),
+    0,
+  );
+  const companyPaid = billable.reduce(
+    (sum, reservation) => sum + (reservation.company_amount_paid ?? 0),
+    0,
+  );
+  const due = Math.max(0, Math.round((companyTotal - companyPaid) * 100) / 100);
+  if (amount > due) throw new Error("Company payment cannot exceed the outstanding company bill.");
+  if (
+    (amount < due || options.payment_due_date || options.payment_reason) &&
+    (!options.payment_due_date || !options.payment_reason?.trim())
+  )
+    throw new Error("Enter a due date and reason for the outstanding company balance.");
+  assertFinancialDateOpen(session.property_code);
+
+  const companyName = billable[0]?.company_name?.trim() ?? "";
+  if (new Set(billable.map((reservation) => reservation.company_name?.trim())).size > 1)
+    throw new Error("Settle company bills separately when a group has multiple companies.");
+  const invoiceNo = paymentInvoiceNo(session.property_code, receipt);
+  let remaining = amount;
+  for (const reservation of billable) {
+    if (remaining <= 0) break;
+    const reservationDue = Math.max(
+      0,
+      reservationTotal(reservation) - (reservation.company_amount_paid ?? 0),
+    );
+    const paidForReservation = Math.min(remaining, reservationDue);
+    if (paidForReservation <= 0) continue;
+    updateRes(reservation.id, {
+      company_amount_paid:
+        Math.round(((reservation.company_amount_paid ?? 0) + paidForReservation) * 100) / 100,
+      ...(options.payment_due_date || options.payment_reason
+        ? {
+            payment_due_date: options.payment_due_date ?? null,
+            payment_reason: options.payment_reason?.trim() ?? null,
+          }
+        : {}),
+    });
+    remaining = Math.round((remaining - paidForReservation) * 100) / 100;
+  }
+
+  const firstReservation = billable[0];
+  if (!firstReservation) throw new Error("No company accommodation bill was found.");
+  const groupId = firstReservation.group_id ?? undefined;
+  const payment = createPaymentRecord(
+    firstReservation,
+    amount,
+    method,
+    invoiceNo,
+    companyTotal,
+    due,
+    Math.max(0, due - amount),
+    {
+      billing_party: "Company",
+      company_name: companyName,
+      ...(groupId
+        ? {
+            group_id: groupId,
+            group_name: firstReservation.group_name ?? companyName,
+            reservation_ids: billable.map((reservation) => reservation.id),
+            room_numbers: billable.map(
+              (reservation) => reservation.room_number ?? reservation.preferred_room ?? "",
+            ),
+            accommodation_total: companyTotal,
+          }
+        : {}),
+    },
+  );
+  recordActivity(`Company accommodation payment recorded: ${companyName}`, {
+    roomNumber: firstReservation.room_number ?? firstReservation.preferred_room,
+    amount,
+  });
+  return payment;
+}
+
 /** Adds a payment to a stay and refreshes its paid status. */
 export function recordPayment(
   res: Reservation,
@@ -1007,10 +1497,15 @@ export function recordPayment(
   if (!Number.isFinite(options.total) || options.total < 0) {
     throw new Error("The folio total is invalid; refresh the guest record and try again.");
   }
-  const paid = Math.round((reservationPaid(res) + amount) * 100) / 100;
   const previousPaid = reservationPaid(res);
-  const balance = Math.max(0, Math.round((options.total - paid) * 100) / 100);
-  if (paid > options.total) throw new Error("Payment cannot exceed the outstanding folio total.");
+  const companyRoomTotal = res.company_room_bill ? reservationTotal(res) : 0;
+  const guestTotal = Math.max(0, options.total - companyRoomTotal);
+  const guestBalance = Math.max(0, Math.round((guestTotal - previousPaid) * 100) / 100);
+  if (amount > guestBalance)
+    throw new Error("Guest payment cannot exceed the guest's outstanding folio balance.");
+  const paid = Math.round((previousPaid + amount) * 100) / 100;
+  const combinedPaid = paid + (res.company_amount_paid ?? 0);
+  const balance = Math.max(0, Math.round((options.total - combinedPaid) * 100) / 100);
   if (balance > 0 && (!options.payment_due_date || !options.payment_reason?.trim())) {
     throw new Error("Enter a payment due date and reason for the outstanding balance.");
   }
@@ -1020,7 +1515,7 @@ export function recordPayment(
     payment_method: method,
     receipt_no: invoiceNo,
     payment_status: balance === 0 ? "Paid" : "Unpaid",
-    payment_plan: paymentPlanFor(paid, options.total),
+    payment_plan: paymentPlanFor(paid, guestTotal),
     payment_due_date: balance > 0 ? (options.payment_due_date ?? null) : null,
     payment_reason: balance > 0 ? (options.payment_reason?.trim() ?? null) : null,
   });
@@ -1030,13 +1525,189 @@ export function recordPayment(
     method,
     invoiceNo,
     options.total,
-    Math.max(0, Math.round((options.total - previousPaid) * 100) / 100),
+    Math.max(
+      0,
+      Math.round((options.total - previousPaid - (res.company_amount_paid ?? 0)) * 100) / 100,
+    ),
     balance,
   );
-  settleRoomCharges(res, previousPaid, paid, invoiceNo);
+  settleRoomCharges(
+    res,
+    previousPaid + (res.company_amount_paid ?? 0),
+    paid + (res.company_amount_paid ?? 0),
+    invoiceNo,
+  );
   notify("Payment recorded", `${res.guest_name} · K ${amount.toFixed(2)} · ${VIA}`);
   recordActivity("Payment recorded", { roomNumber: res.room_number, amount });
   return payment;
+}
+
+/** Reverses a guest payment from one individual folio and reapplies it to another. */
+export function correctMisappliedPayment(
+  paymentId: string,
+  targetReservationId: string,
+  reason: string,
+) {
+  const session = me();
+  if (!session || !can(session.role, "frontdesk"))
+    throw new Error("Front Desk or management must correct a payment.");
+  const correctionReason = reason.trim();
+  if (correctionReason.length < 5)
+    throw new Error("Enter a correction reason with at least five characters.");
+  assertFinancialDateOpen(session.property_code);
+
+  const propertyCode = session.property_code;
+  const payments = read<PaymentRecord[]>(keys.payments(propertyCode), []);
+  const original = payments.find((payment) => payment.id === paymentId);
+  if (!original) throw new Error("Payment not found; refresh and try again.");
+  if (
+    original.correction_type ||
+    original.correction_of ||
+    payments.some((payment) => payment.correction_of === original.id)
+  )
+    throw new Error("This payment has already been corrected.");
+  if (
+    original.billing_party === "Company" ||
+    original.group_id ||
+    (original.reservation_ids?.length ?? 0) > 0
+  )
+    throw new Error("Only individual guest payments can be corrected here.");
+  if (!Number.isFinite(original.amount) || original.amount <= 0)
+    throw new Error("This payment cannot be corrected.");
+
+  const reservations = read<Reservation[]>(keys.reservations(propertyCode), []);
+  const sourceId = original.reservation_id ?? original.guest_id;
+  const source = reservations.find((reservation) => reservation.id === sourceId);
+  const target = reservations.find((reservation) => reservation.id === targetReservationId);
+  if (!source || !target) throw new Error("The source or destination guest could not be found.");
+  if (
+    source.property_code !== propertyCode ||
+    target.property_code !== propertyCode ||
+    source.group_id ||
+    target.group_id
+  )
+    throw new Error("Choose individual stays belonging to this property.");
+  if (source.id === target.id) throw new Error("Choose a different guest for the correction.");
+  if (target.status === "Cancelled" || target.status === "No-Show")
+    throw new Error("A payment cannot be moved to a cancelled or no-show stay.");
+  if (original.amount > 0 && ["Complimentary", "Pending"].includes(original.method))
+    throw new Error("This payment method cannot be corrected.");
+
+  const sales = read<Sale[]>(keys.sales(propertyCode), []);
+  const folioTotal = (reservation: Reservation) =>
+    reservationTotal(reservation) +
+    sales
+      .filter((sale) => sale.reservation_id === reservation.id && sale.method === "Room Charge")
+      .reduce((sum, sale) => sum + sale.total, 0);
+  const sourceTotal = folioTotal(source);
+  const targetTotal = folioTotal(target);
+  const sourcePaid = reservationPaid(source);
+  const targetPaid = reservationPaid(target);
+  const sourceCompanyPaid = source.company_amount_paid ?? 0;
+  const targetCompanyPaid = target.company_amount_paid ?? 0;
+  if (sourcePaid + 0.001 < original.amount)
+    throw new Error("The source guest's current paid balance is too low to reverse this payment.");
+
+  const targetCompanyAccommodation = target.company_room_bill ? reservationTotal(target) : 0;
+  const targetGuestTotal = Math.max(0, targetTotal - targetCompanyAccommodation);
+  if (original.amount > targetGuestTotal - targetPaid + 0.001)
+    throw new Error("The payment exceeds the destination guest's outstanding balance.");
+
+  const roundedAmount = Math.round(original.amount * 100) / 100;
+  const sourcePaidAfter = Math.max(0, Math.round((sourcePaid - roundedAmount) * 100) / 100);
+  const targetPaidAfter = Math.round((targetPaid + roundedAmount) * 100) / 100;
+  const correctionId = uid();
+  const correctedAt = now();
+  const paymentReason = correctionReason;
+  const updatePaymentBalance = (reservation: Reservation, paid: number, total: number) => {
+    const companyPaid = reservation.company_amount_paid ?? 0;
+    const balance = Math.max(0, Math.round((total - paid - companyPaid) * 100) / 100);
+    const companyAccommodation = reservation.company_room_bill ? reservationTotal(reservation) : 0;
+    const guestTotal = Math.max(0, total - companyAccommodation);
+    return {
+      ...reservation,
+      amount_paid: paid,
+      payment_status: balance === 0 ? "Paid" : "Unpaid",
+      payment_plan: paymentPlanFor(paid, guestTotal),
+      payment_due_date: balance > 0 ? (reservation.payment_due_date ?? businessDate()) : null,
+      payment_reason: balance > 0 ? reservation.payment_reason?.trim() || paymentReason : null,
+    };
+  };
+  const updatedSource = updatePaymentBalance(source, sourcePaidAfter, sourceTotal);
+  const updatedTarget = updatePaymentBalance(target, targetPaidAfter, targetTotal);
+  const updatedById = new Map([
+    [updatedSource.id, updatedSource],
+    [updatedTarget.id, updatedTarget],
+  ]);
+  write(
+    keys.reservations(propertyCode),
+    reservations.map((reservation) => updatedById.get(reservation.id) ?? reservation),
+  );
+  syncInBackground("reservations", updatedSource);
+  syncInBackground("reservations", updatedTarget);
+  reconcileRoomChargeSettlements(source, sourcePaidAfter + sourceCompanyPaid, correctionId);
+  reconcileRoomChargeSettlements(target, targetPaidAfter + targetCompanyPaid, correctionId);
+
+  const sourceBalanceBefore = Math.max(
+    0,
+    Math.round((sourceTotal - sourcePaid - sourceCompanyPaid) * 100) / 100,
+  );
+  const sourceBalanceAfter = Math.max(
+    0,
+    Math.round((sourceTotal - sourcePaidAfter - sourceCompanyPaid) * 100) / 100,
+  );
+  const targetBalanceBefore = Math.max(
+    0,
+    Math.round((targetTotal - targetPaid - targetCompanyPaid) * 100) / 100,
+  );
+  const targetBalanceAfter = Math.max(
+    0,
+    Math.round((targetTotal - targetPaidAfter - targetCompanyPaid) * 100) / 100,
+  );
+  const correctionDetails = {
+    property_code: propertyCode,
+    method: original.method,
+    reference: original.invoice_no ?? original.reference ?? original.id,
+    date: correctedAt,
+    received_by: session.user_name,
+    correction_id: correctionId,
+    correction_of: original.id,
+    correction_reason: paymentReason,
+  } satisfies Partial<PaymentRecord>;
+  const reversal: PaymentRecord = {
+    ...correctionDetails,
+    id: uid(),
+    guest_id: source.id,
+    reservation_id: source.id,
+    guest_name: source.guest_name,
+    room_number: source.room_number ?? source.preferred_room ?? "",
+    amount: -roundedAmount,
+    correction_type: "reversal",
+    billing_party: "Guest",
+    folio_total: sourceTotal,
+    balance_before: sourceBalanceBefore,
+    balance_after: sourceBalanceAfter,
+  };
+  const reallocation: PaymentRecord = {
+    ...correctionDetails,
+    id: uid(),
+    guest_id: target.id,
+    reservation_id: target.id,
+    guest_name: target.guest_name,
+    room_number: target.room_number ?? target.preferred_room ?? "",
+    amount: roundedAmount,
+    correction_type: "reallocation",
+    billing_party: "Guest",
+    folio_total: targetTotal,
+    balance_before: targetBalanceBefore,
+    balance_after: targetBalanceAfter,
+  };
+  write(keys.payments(propertyCode), [reallocation, reversal, ...payments]);
+  recordActivity(`Guest payment corrected: ${source.guest_name} → ${target.guest_name}`, {
+    roomNumber: target.room_number ?? target.preferred_room,
+    amount: roundedAmount,
+  });
+  return { correctionId, reallocation };
 }
 
 export function recordGroupPayment(
@@ -1076,9 +1747,20 @@ export function recordGroupPayment(
     (sum, reservation) => sum + reservationPaid(reservation),
     0,
   );
+  const companyTotal = reservations.reduce(
+    (sum, reservation) => sum + (reservation.company_room_bill ? reservationTotal(reservation) : 0),
+    0,
+  );
+  const companyPaid = reservations.reduce(
+    (sum, reservation) => sum + (reservation.company_amount_paid ?? 0),
+    0,
+  );
+  const guestTotal = Math.max(0, groupTotal - companyTotal);
+  const guestBalance = Math.max(0, Math.round((guestTotal - previousPaid) * 100) / 100);
+  if (amount > guestBalance)
+    throw new Error("Guest payment cannot exceed the group's guest-payable balance.");
   const paid = Math.round((previousPaid + amount) * 100) / 100;
-  const balance = Math.max(0, Math.round((groupTotal - paid) * 100) / 100);
-  if (paid > groupTotal) throw new Error("Payment cannot exceed the outstanding group folio.");
+  const balance = Math.max(0, Math.round((groupTotal - paid - companyPaid) * 100) / 100);
   if (balance > 0 && (!options.payment_due_date || !options.payment_reason?.trim()))
     throw new Error("Enter a due date and reason for the outstanding group balance.");
   const firstReservation = reservations[0];
@@ -1089,21 +1771,28 @@ export function recordGroupPayment(
   const nextReservations = reservations.map((reservation) => {
     const previousRoomPaid = reservationPaid(reservation);
     previousPaidById.set(reservation.id, previousRoomPaid);
-    const roomBalance = Math.max(
+    const companyRoomTotal = reservation.company_room_bill ? reservationTotal(reservation) : 0;
+    const guestRoomTotal = Math.max(
       0,
-      (totalByReservation.get(reservation.id) ?? 0) - previousRoomPaid,
+      (totalByReservation.get(reservation.id) ?? 0) - companyRoomTotal,
     );
+    const roomBalance = Math.max(0, guestRoomTotal - previousRoomPaid);
     const roomPayment = Math.min(roomBalance, remaining);
     remaining = Math.round((remaining - roomPayment) * 100) / 100;
     const roomPaid = Math.round((previousRoomPaid + roomPayment) * 100) / 100;
-    const nextBalance = Math.max(0, (totalByReservation.get(reservation.id) ?? 0) - roomPaid);
+    const nextBalance = Math.max(
+      0,
+      (totalByReservation.get(reservation.id) ?? 0) -
+        roomPaid -
+        (reservation.company_amount_paid ?? 0),
+    );
     return {
       ...reservation,
       amount_paid: roomPaid,
       payment_method: method,
       receipt_no: invoiceNo,
       payment_status: nextBalance === 0 ? "Paid" : "Unpaid",
-      payment_plan: paymentPlanFor(roomPaid, totalByReservation.get(reservation.id) ?? 0),
+      payment_plan: paymentPlanFor(roomPaid, guestRoomTotal),
       payment_due_date: nextBalance > 0 ? (options.payment_due_date ?? null) : null,
       payment_reason: nextBalance > 0 ? (options.payment_reason?.trim() ?? null) : null,
     };
@@ -1118,8 +1807,8 @@ export function recordGroupPayment(
     syncInBackground("reservations", reservation);
     settleRoomCharges(
       reservation,
-      previousPaidById.get(reservation.id) ?? 0,
-      reservationPaid(reservation),
+      (previousPaidById.get(reservation.id) ?? 0) + (reservation.company_amount_paid ?? 0),
+      reservationPaid(reservation) + (reservation.company_amount_paid ?? 0),
       invoiceNo,
     );
   }
@@ -1129,7 +1818,7 @@ export function recordGroupPayment(
     method,
     invoiceNo,
     groupTotal,
-    Math.max(0, groupTotal - previousPaid),
+    Math.max(0, groupTotal - previousPaid - companyPaid),
     balance,
     {
       group_id: groupId,
@@ -1241,12 +1930,16 @@ export function checkOut(
     ? getReservations().find((item) => item.id === room.reservationId)
     : undefined;
   if (reservation) {
+    const session = me();
     const total = deferred?.total ?? reservationTotal(reservation);
     if (!Number.isFinite(total) || total < 0) {
       throw new Error("The folio total is invalid; refresh the guest record before checking out.");
     }
-    const paid = reservationPaid(reservation);
+    const paid = reservationPaid(reservation) + (reservation.company_amount_paid ?? 0);
     const balance = Math.max(0, total - paid);
+    if (balance > 0 && !can(session?.role, "checkout_override")) {
+      throw new Error("A Manager or Admin must approve checkout with an unpaid balance.");
+    }
     if (balance > 0 && (!deferred?.payment_due_date || !deferred.payment_reason?.trim())) {
       throw new Error("Enter a payment due date and reason before checking out with a balance.");
     }
@@ -1261,6 +1954,12 @@ export function checkOut(
       payment_reason: balance > 0 ? (deferred?.payment_reason?.trim() ?? null) : null,
     });
     updateGuestStay(reservation, total);
+    if (balance > 0) {
+      recordActivity(
+        `Manager checkout override: balance due ${deferred?.payment_due_date}; ${deferred?.payment_reason?.trim()}`,
+        { roomNumber: room.number, amount: balance },
+      );
+    }
   }
   const guest = room.guestName ?? "Guest";
   setRoomStatus(room.number, "Dirty");

@@ -6,7 +6,15 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { toast } from "sonner";
+import { businessDate } from "@/lib/financialLedger";
 import {
   addRoom,
   checkOut,
@@ -14,6 +22,8 @@ import {
   markServiced,
   nextRoomNumber,
   postMessage,
+  relocateCheckedInGuest,
+  reservationOverlaps,
   serviceRoom,
   setRoomStatus,
   type ServiceKind,
@@ -37,7 +47,7 @@ import {
 import type { Property, Reservation, Room, RoomStatus } from "@/lib/types";
 import type { VoiceClip } from "@/lib/useVoiceRecorder";
 import { VoiceButton } from "./VoiceButton";
-import { ConfirmCheckInDialog } from "./reservationDialogs";
+import { ConfirmCheckInDialog, RoomSwapDialog } from "./reservationDialogs";
 import { ViaFooter } from "./AppShell";
 import { roomFolio, type Sale } from "@/lib/restaurant";
 import { cn } from "@/lib/utils";
@@ -45,6 +55,7 @@ import { groupRoomsByBlock } from "@/lib/room-blocks";
 
 const ROOM_STYLE: Record<RoomStatus, string> = {
   Available: "border border-room-available bg-room-available text-white",
+  Inspected: "border border-room-available bg-room-available text-white",
   Occupied: "border border-room-occupied bg-room-occupied text-white",
   Dirty: "border border-room-dirty bg-room-dirty text-slate-950",
   Cleaning: "border border-room-dirty bg-room-dirty text-slate-950",
@@ -52,6 +63,7 @@ const ROOM_STYLE: Record<RoomStatus, string> = {
 };
 const ROOM_LABEL: Record<RoomStatus, string> = {
   Available: "Vacant",
+  Inspected: "Inspected",
   Occupied: "Occupied",
   Dirty: "Needs Cleaning",
   Cleaning: "Cleaning",
@@ -394,6 +406,7 @@ export function RoomStatusGrid({
       )}
       <RoomActionDialog
         room={current}
+        rooms={rooms}
         reservations={reservations}
         onClose={() => setActive(null)}
         reservedFor={reservedFor}
@@ -405,12 +418,14 @@ export function RoomStatusGrid({
 
 function RoomActionDialog({
   room,
+  rooms,
   reservations,
   onClose,
   reservedFor,
   isApartment,
 }: {
   room: Room | null;
+  rooms: Room[];
   reservations: Reservation[];
   onClose: () => void;
   reservedFor: (n: string) => Reservation | undefined;
@@ -420,8 +435,11 @@ function RoomActionDialog({
   const role = session?.role;
   const navigate = useNavigate();
   const sales = useStored<Sale[]>(keys.sales(session?.property_code ?? ""), []);
-  const [view, setView] = useState<"menu" | "checkout" | "extend" | ServiceKind | "issue">("menu");
+  const [view, setView] = useState<
+    "menu" | "checkout" | "extend" | "relocate" | ServiceKind | "issue"
+  >("menu");
   const [checkInRes, setCheckInRes] = useState<Reservation | null>(null);
+  const [swapRes, setSwapRes] = useState<Reservation | null>(null);
   const close = () => {
     setView("menu");
     onClose();
@@ -536,6 +554,29 @@ function RoomActionDialog({
                     </>
                   )}
                   {room.status === "Occupied" &&
+                    res?.status === "Confirmed Check-In" &&
+                    can(role, "checkin") && (
+                      <>
+                        <Button
+                          variant="outline"
+                          className="rounded-full"
+                          onClick={() => setView("relocate")}
+                        >
+                          Move Guest to Another Room
+                        </Button>
+                        <Button
+                          variant="outline"
+                          className="rounded-full"
+                          onClick={() => {
+                            setSwapRes(res);
+                            close();
+                          }}
+                        >
+                          Swap Room with Another Guest or Booking
+                        </Button>
+                      </>
+                    )}
+                  {room.status === "Occupied" &&
                     can(role, "housekeeping") &&
                     room.serviced_at !== today && (
                       <Button
@@ -630,6 +671,9 @@ function RoomActionDialog({
                 <CheckoutForm room={room} res={res} sales={sales} onDone={close} />
               )}
               {view === "extend" && <ExtendForm room={room} res={res} onDone={close} />}
+              {view === "relocate" && res && (
+                <RelocateGuestForm room={room} res={res} rooms={rooms} onDone={close} />
+              )}
               {view === "issue" && <IssueForm room={room} onDone={close} />}
               {SERVICES.includes(view as ServiceKind) && (
                 <ServiceForm room={room} kind={view as ServiceKind} onDone={close} />
@@ -645,7 +689,70 @@ function RoomActionDialog({
         </DialogContent>
       </Dialog>
       <ConfirmCheckInDialog res={checkInRes} onClose={() => setCheckInRes(null)} />
+      <RoomSwapDialog res={swapRes} onClose={() => setSwapRes(null)} />
     </>
+  );
+}
+
+function RelocateGuestForm({
+  room,
+  res,
+  rooms,
+  onDone,
+}: {
+  room: Room;
+  res: Reservation;
+  rooms: Room[];
+  onDone: () => void;
+}) {
+  const [destinationRoom, setDestinationRoom] = useState("");
+  const availableRooms = rooms.filter(
+    (candidate) =>
+      candidate.number !== room.number &&
+      (candidate.status === "Available" || candidate.status === "Inspected") &&
+      !reservationOverlaps(candidate.number, businessDate(), res.check_out_date, res.id),
+  );
+
+  return (
+    <div className="space-y-3">
+      <p className="text-sm">
+        Move <b>{res.guest_name}</b> from Room {room.number}. The vacated room will be marked for
+        cleaning.
+      </p>
+      <div>
+        <Label htmlFor="guest-relocation-room">Vacant clean room</Label>
+        <Select value={destinationRoom} onValueChange={setDestinationRoom}>
+          <SelectTrigger id="guest-relocation-room" className="mt-1">
+            <SelectValue placeholder="Choose a room" />
+          </SelectTrigger>
+          <SelectContent>
+            {availableRooms.map((candidate) => (
+              <SelectItem key={candidate.number} value={candidate.number}>
+                Room {roomLabel(candidate.number)} · {candidate.type}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </div>
+      {availableRooms.length === 0 && (
+        <p className="text-sm text-muted-foreground">No vacant, clean rooms are available.</p>
+      )}
+      <Button
+        className="w-full rounded-full"
+        disabled={!destinationRoom}
+        onClick={() => {
+          try {
+            relocateCheckedInGuest(res, destinationRoom);
+            toast.success(`${res.guest_name} moved to Room ${destinationRoom}.`);
+            onDone();
+          } catch (error) {
+            toast.error(error instanceof Error ? error.message : "Could not relocate the guest.");
+          }
+        }}
+      >
+        Confirm Room Move
+      </Button>
+    </div>
   );
 }
 

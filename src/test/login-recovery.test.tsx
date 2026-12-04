@@ -7,7 +7,16 @@ const {
   resetPasswordForEmail,
   isNativePlatform,
   getSession,
+  getUser,
   exchangeCodeForSession,
+  createAdmin,
+  completeSetup,
+  verifyOtp,
+  getPendingAdminSignup,
+  getPendingPropertySetup,
+  isConfirmationEmailDeliveryError,
+  updatePendingAdminSignupDeliveryFailure,
+  resend,
   from,
   getCurrentUser,
   getRemembered,
@@ -17,7 +26,16 @@ const {
   resetPasswordForEmail: vi.fn(),
   isNativePlatform: vi.fn(() => false),
   getSession: vi.fn(),
+  getUser: vi.fn(),
   exchangeCodeForSession: vi.fn(),
+  createAdmin: vi.fn(),
+  completeSetup: vi.fn(),
+  verifyOtp: vi.fn(),
+  getPendingAdminSignup: vi.fn(),
+  getPendingPropertySetup: vi.fn(),
+  isConfirmationEmailDeliveryError: vi.fn(),
+  updatePendingAdminSignupDeliveryFailure: vi.fn(),
+  resend: vi.fn(),
   from: vi.fn(),
   getCurrentUser: vi.fn(),
   getRemembered: vi.fn(),
@@ -66,23 +84,28 @@ vi.mock("@/lib/migrate", () => ({ migrateLocalData: vi.fn() }));
 vi.mock("@/lib/auth", () => ({
   clearPendingAdminOAuth: vi.fn(),
   completeAdminOAuthLogin: vi.fn(),
-  createAdmin: vi.fn(),
-  completeSetup: vi.fn(),
+  createAdmin,
+  completeSetup,
   getCurrentUser,
+  getPendingAdminSignup,
+  getPendingPropertySetup,
   getPendingAdminOAuth,
   getRemembered,
   homeFor: vi.fn(() => "/dashboard"),
+  isConfirmationEmailDeliveryError,
   login: vi.fn(),
+  updatePendingAdminSignupDeliveryFailure,
 }));
 vi.mock("@/integrations/supabase/client", () => ({
   supabase: {
     auth: {
       resetPasswordForEmail,
       getSession,
+      getUser,
       exchangeCodeForSession,
-      getUser: vi.fn(),
       updateUser: vi.fn(),
-      verifyOtp: vi.fn(),
+      verifyOtp,
+      resend,
     },
     from,
   },
@@ -105,11 +128,24 @@ beforeEach(() => {
   resetPasswordForEmail.mockReset().mockResolvedValue({ error: null });
   isNativePlatform.mockReset().mockReturnValue(false);
   getSession.mockReset();
+  getUser.mockReset().mockResolvedValue({ data: { user: null }, error: null });
   exchangeCodeForSession.mockReset().mockResolvedValue({ error: null });
   from.mockReset();
   getCurrentUser.mockReset().mockReturnValue(null);
   getRemembered.mockReset().mockReturnValue(null);
   getPendingAdminOAuth.mockReset().mockReturnValue(null);
+  createAdmin.mockReset();
+  completeSetup.mockReset();
+  verifyOtp.mockReset().mockResolvedValue({ error: null });
+  getPendingPropertySetup.mockReset().mockReturnValue(null);
+  getPendingAdminSignup.mockReset().mockReturnValue(null);
+  isConfirmationEmailDeliveryError
+    .mockReset()
+    .mockImplementation(
+      (error: unknown) => error instanceof Error && /confirmation email/i.test(error.message),
+    );
+  resend.mockReset().mockResolvedValue({ error: null });
+  updatePendingAdminSignupDeliveryFailure.mockReset();
   window.history.replaceState(null, "", "/login");
 });
 
@@ -206,5 +242,143 @@ describe("password recovery links", () => {
 
     await screen.findByLabelText("New password");
     expect(exchangeCodeForSession).toHaveBeenCalledWith("reset-code");
+  });
+
+  it("keeps the registration form available when Supabase email delivery fails", async () => {
+    createAdmin.mockRejectedValue(new Error("Error sending confirmation email"));
+    render(<LoginPage />);
+
+    fireEvent.click(screen.getByRole("button", { name: "First time? Create Admin Account" }));
+    fireEvent.change(screen.getByLabelText("Property Code"), { target: { value: "TEST001" } });
+    fireEvent.change(screen.getByLabelText("Property Name"), {
+      target: { value: "Test Lodge" },
+    });
+    fireEvent.change(screen.getByLabelText("Property billing email"), {
+      target: { value: "billing@example.com" },
+    });
+    fireEvent.change(screen.getByLabelText("Your Name"), { target: { value: "Test Admin" } });
+    fireEvent.change(screen.getByLabelText("Username"), { target: { value: "testadmin" } });
+    fireEvent.change(screen.getByLabelText("Email address"), {
+      target: { value: "admin@example.com" },
+    });
+    fireEvent.change(screen.getByLabelText("Password"), {
+      target: { value: "secure-password" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Create Admin Account" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      /separate from the property's billing email/i,
+    );
+    expect(screen.getByLabelText("Property Name")).toHaveValue("Test Lodge");
+    expect(screen.queryByLabelText("Email confirmation code")).not.toBeInTheDocument();
+
+    resend.mockResolvedValueOnce({ error: new Error("Error sending confirmation email") });
+    fireEvent.click(screen.getByRole("button", { name: "Retry confirmation email" }));
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent(/still cannot send/i));
+    expect(updatePendingAdminSignupDeliveryFailure).toHaveBeenLastCalledWith(true);
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry confirmation email" }));
+    await waitFor(() => {
+      expect(resend).toHaveBeenLastCalledWith({ type: "signup", email: "admin@example.com" });
+    });
+    expect(updatePendingAdminSignupDeliveryFailure).toHaveBeenLastCalledWith(false);
+    expect(await screen.findByLabelText("Email confirmation code")).toBeInTheDocument();
+  });
+
+  it("restores saved property details after returning to registration", async () => {
+    getPendingPropertySetup.mockReturnValue({
+      code: "TEST001",
+      property: {
+        name: "Restored Lodge",
+        address: "Main Road",
+        phone: "555-0100",
+        billing_email: "billing@example.com",
+        property_type: "Lodge",
+      },
+    });
+
+    render(<LoginPage />);
+
+    expect(await screen.findByRole("button", { name: "Create Admin Account" })).toBeInTheDocument();
+    expect(screen.getByLabelText("Property Code")).toHaveValue("TEST001");
+    expect(screen.getByLabelText("Property Name")).toHaveValue("Restored Lodge");
+    expect(screen.getByLabelText("Property billing email")).toHaveValue("billing@example.com");
+    expect(screen.getByLabelText("Your Name")).toHaveValue("");
+  });
+
+  it("restores a failed confirmation email so it can be retried after reload", async () => {
+    getPendingPropertySetup.mockReturnValue({
+      code: "TEST001",
+      property: {
+        name: "Restored Lodge",
+        address: "Main Road",
+        billing_email: "billing@example.com",
+      },
+    });
+    getPendingAdminSignup.mockReturnValue({
+      email: "admin@example.com",
+      emailDeliveryFailed: true,
+    });
+
+    render(<LoginPage />);
+
+    expect(await screen.findByLabelText("Email address")).toHaveValue("admin@example.com");
+    expect(screen.getByRole("button", { name: "Retry confirmation email" })).toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      /separate from the property's billing email/i,
+    );
+  });
+
+  it("restores the confirmation-code step for an unverified signup", async () => {
+    getPendingPropertySetup.mockReturnValue({
+      code: "TEST001",
+      property: {
+        name: "Restored Lodge",
+        address: "Main Road",
+      },
+    });
+    getPendingAdminSignup.mockReturnValue({
+      email: "admin@example.com",
+      emailDeliveryFailed: false,
+    });
+
+    render(<LoginPage />);
+
+    expect(await screen.findByLabelText("Email confirmation code")).toBeInTheDocument();
+    expect(screen.getByText(/re-enter your password to finish setup/i)).toBeInTheDocument();
+    expect(screen.getByLabelText("Email address")).toHaveValue("admin@example.com");
+  });
+
+  it("returns to editable property setup when setup fails after email verification", async () => {
+    getPendingPropertySetup.mockReturnValue({
+      code: "TEST001",
+      property: {
+        name: "Restored Lodge",
+        address: "Main Road",
+        billing_email: "billing@example.com",
+        property_type: "Lodge",
+      },
+    });
+    getPendingAdminSignup.mockReturnValue({
+      email: "admin@example.com",
+      emailDeliveryFailed: false,
+    });
+    completeSetup.mockRejectedValueOnce(new Error("Property code is already in use."));
+
+    render(<LoginPage />);
+    fireEvent.change(await screen.findByLabelText("Password"), {
+      target: { value: "secure-password" },
+    });
+    fireEvent.change(screen.getByLabelText("Email confirmation code"), {
+      target: { value: "123456" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Confirm email" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Property code is already in use.");
+    expect(await screen.findByRole("button", { name: "Create Admin Account" })).toBeInTheDocument();
+    expect(screen.queryByLabelText("Email confirmation code")).not.toBeInTheDocument();
+    expect(
+      screen.getByText(/email is confirmed, but property setup did not finish/i),
+    ).toBeInTheDocument();
   });
 });

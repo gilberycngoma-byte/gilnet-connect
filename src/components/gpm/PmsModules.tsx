@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
   CalendarDays,
@@ -26,6 +26,13 @@ import {
 } from "@/components/ui/select";
 import { can, canManageStock, useSession } from "@/lib/auth";
 import { keys, uid, useStored, write } from "@/lib/db";
+import {
+  expectedTenderTotals,
+  parseTenderTotals,
+  tenderVariance,
+  TENDER_CHANNELS,
+  type TenderChannel,
+} from "@/lib/financialClose";
 import { money } from "@/lib/payments";
 import {
   BOOKING_SOURCES,
@@ -33,12 +40,16 @@ import {
   type GateLog,
   type GuestProfile,
   type MaintenanceRequest,
+  type NightAuditReport,
+  type PaymentRecord,
   type Reservation,
   type Room,
 } from "@/lib/types";
 import { saleRevenue, settleOrder, type MenuItem, type Sale } from "@/lib/restaurant";
-import { addReservation, reservationOverlaps } from "@/lib/actions";
+import { addReservation, moveReservation, reservationOverlaps } from "@/lib/actions";
 import { usePropertyActivity } from "@/lib/activity";
+import { propertyLocalDate, propertySaleDate } from "@/lib/stockCheck";
+import { supabase } from "@/integrations/supabase/client";
 
 function todayIso() {
   return new Date().toISOString().slice(0, 10);
@@ -59,6 +70,7 @@ export function CalendarModule() {
   const [guests, setGuests] = useState("1");
   const [amount, setAmount] = useState("0");
   const [bookingSource, setBookingSource] = useState<BookingSource>("Phone");
+  const [draggedReservation, setDraggedReservation] = useState<Reservation | null>(null);
   const days = useMemo(
     () =>
       Array.from({ length: 30 }, (_, index) => {
@@ -75,7 +87,8 @@ export function CalendarModule() {
         reservation.status !== "No-Show" &&
         (reservation.room_number ?? reservation.preferred_room) === room &&
         reservation.check_in_date <= date &&
-        reservation.check_out_date > date,
+        (reservation.check_out_date > date ||
+          (reservation.rate_plan === "Day Rest" && reservation.check_in_date === date)),
     );
   const occupiedToday = days.filter((day) => rooms.some((room) => booked(room.number, day))).length;
   const occupancyByDay = (day: string) => {
@@ -163,6 +176,10 @@ export function CalendarModule() {
           <p className="mt-1 text-2xl font-bold">{occupancyByDay(todayIso())}%</p>
         </div>
       </div>
+      <p className="mb-3 text-sm text-muted-foreground">
+        Drag a Reserved booking to another room/date to move it, or use Move Booking and Swap Room
+        in the Reservations list for precise changes. Conflicts and past-date changes are blocked.
+      </p>
       <div className="overflow-auto rounded-2xl border bg-card">
         <table className="min-w-[1180px] border-collapse text-xs">
           <thead>
@@ -190,23 +207,66 @@ export function CalendarModule() {
                   return (
                     <td
                       key={day}
+                      draggable={!!reservation && reservation.status === "Reserved"}
+                      onDragStart={(event) => {
+                        if (!reservation || reservation.status !== "Reserved") return;
+                        setDraggedReservation(reservation);
+                        event.dataTransfer.effectAllowed = "move";
+                        event.dataTransfer.setData("text/plain", reservation.id);
+                      }}
+                      onDragEnd={() => setDraggedReservation(null)}
+                      onDragOver={(event) => {
+                        if (draggedReservation) event.preventDefault();
+                      }}
+                      onDrop={(event) => {
+                        event.preventDefault();
+                        const reservation =
+                          draggedReservation ??
+                          reservations.find(
+                            (item) => item.id === event.dataTransfer.getData("text/plain"),
+                          );
+                        setDraggedReservation(null);
+                        if (!reservation) return;
+                        try {
+                          moveReservation(reservation, room.number, day);
+                          toast.success(`${reservation.guest_name} moved to Room ${room.number}.`);
+                        } catch (error) {
+                          toast.error(
+                            error instanceof Error ? error.message : "Could not move reservation.",
+                          );
+                        }
+                      }}
                       onClick={() => {
-                        if (!reservation) openBooking(room.number, day);
+                        if (!reservation && !draggedReservation) openBooking(room.number, day);
                       }}
                       className={`h-12 min-w-10 cursor-pointer border-l p-1 text-center ${
                         reservation
                           ? reservation.status === "Confirmed Check-In"
                             ? "bg-emerald-100 text-emerald-900"
                             : "bg-sky-100 text-sky-900"
-                          : "bg-background hover:bg-brand-soft"
+                          : room.status === "Out of Order"
+                            ? "bg-red-100 text-red-900"
+                            : room.status === "Dirty"
+                              ? "bg-amber-100 text-amber-900"
+                              : room.status === "Cleaning"
+                                ? "bg-orange-100 text-orange-900"
+                                : room.status === "Inspected" || room.status === "Available"
+                                  ? "bg-background hover:bg-brand-soft"
+                                  : "bg-violet-100 text-violet-900"
                       }`}
                       title={
                         reservation
                           ? `${reservation.guest_name} · ${reservation.status} · ${reservation.booking_source ?? "Not specified"}`
-                          : `Room ${room.number} available · Click to book`
+                          : `Room ${room.number} · ${room.status} · Click to book`
                       }
                     >
-                      {reservation ? reservation.guest_name.slice(0, 8) : ""}
+                      {reservation
+                        ? day === reservation.check_in_date
+                          ? reservation.guest_name.slice(0, 8)
+                          : ""
+                        : day === todayIso() && room.status !== "Available"
+                          ? room.status
+                          : ""}
                     </td>
                   );
                 })}
@@ -335,7 +395,8 @@ export function GuestMemoryModule() {
   const [search, setSearch] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [note, setNote] = useState("");
-  const [documentUrl, setDocumentUrl] = useState("");
+  const [documentFile, setDocumentFile] = useState<File | null>(null);
+  const [signedDocumentUrl, setSignedDocumentUrl] = useState<string | null>(null);
   const shown = guests.filter((guest) =>
     `${guest.full_name} ${guest.phone} ${guest.id_number ?? ""}`
       .toLowerCase()
@@ -347,6 +408,35 @@ export function GuestMemoryModule() {
         (reservation) => reservation.guest_name.toLowerCase() === selected.full_name.toLowerCase(),
       )
     : [];
+
+  useEffect(() => {
+    let active = true;
+    setSignedDocumentUrl(null);
+    if (!selected?.document_path)
+      return () => {
+        active = false;
+      };
+    void supabase.storage
+      .from("gilnet-guest-documents")
+      .createSignedUrl(selected.document_path, 60)
+      .then(({ data, error }) => {
+        if (!active) return;
+        if (error) {
+          console.error("Could not create a signed guest-document link.", error);
+          toast.error("Guest document could not be opened.");
+          return;
+        }
+        setSignedDocumentUrl(data.signedUrl);
+      })
+      .catch((error: unknown) => {
+        if (!active) return;
+        console.error("Could not create a signed guest-document link.", error);
+        toast.error("Guest document could not be opened.");
+      });
+    return () => {
+      active = false;
+    };
+  }, [selected?.document_path, selected?.id]);
 
   const addNote = () => {
     if (!selected || !note.trim()) return;
@@ -366,6 +456,46 @@ export function GuestMemoryModule() {
       keys.guestProfiles(code),
       guests.map((guest) => (guest.id === selected.id ? { ...guest, ...patch } : guest)),
     );
+  };
+
+  const uploadGuestDocument = async () => {
+    if (!selected || !documentFile) return;
+    const acceptedTypes = new Map([
+      ["application/pdf", "pdf"],
+      ["image/jpeg", "jpg"],
+      ["image/png", "png"],
+      ["image/webp", "webp"],
+    ]);
+    const extension = acceptedTypes.get(documentFile.type);
+    if (!extension) {
+      toast.error("Upload an NRC or passport as PDF, JPG, PNG or WebP.");
+      return;
+    }
+    if (documentFile.size > 10 * 1024 * 1024) {
+      toast.error("Guest documents must be 10 MB or smaller.");
+      return;
+    }
+    const path = `${code}/${selected.id}/${uid()}.${extension}`;
+    const uploadResult = await supabase.storage
+      .from("gilnet-guest-documents")
+      .upload(path, documentFile, { contentType: documentFile.type, upsert: false })
+      .catch((error: unknown) => {
+        console.error("Could not upload the guest document.", error);
+        toast.error(
+          error instanceof Error ? error.message : "Could not upload the guest document.",
+        );
+        return null;
+      });
+    if (!uploadResult) return;
+    const { data, error } = uploadResult;
+    if (error) {
+      console.error("Could not upload the guest document.", error);
+      toast.error(error.message);
+      return;
+    }
+    updateGuest({ document_path: data.path, document_url: null });
+    setDocumentFile(null);
+    toast.success("Guest document stored privately.");
   };
 
   return (
@@ -485,37 +615,44 @@ export function GuestMemoryModule() {
             </div>
             <div className="mt-6">
               <h3 className="font-semibold">Guest documents</h3>
-              {selected.document_url ? (
+              {signedDocumentUrl ? (
                 <a
                   className="mt-2 block text-sm font-semibold text-primary underline"
-                  href={selected.document_url}
+                  href={signedDocumentUrl}
                   target="_blank"
                   rel="noreferrer"
                 >
                   Open NRC / Passport document
                 </a>
+              ) : selected.document_path ? (
+                <p className="mt-2 text-sm text-muted-foreground">
+                  Creating a private document link…
+                </p>
+              ) : selected.document_url ? (
+                <p className="mt-2 text-sm text-amber-700">
+                  A legacy external link is recorded. Re-upload it to store the document privately.
+                </p>
               ) : (
                 <p className="mt-2 text-sm text-muted-foreground">
                   No NRC or passport document recorded.
                 </p>
               )}
-              <div className="mt-3 flex gap-2">
+              <p className="mt-2 text-xs text-muted-foreground">
+                Private PDF, JPG, PNG or WebP · 10 MB max. Access links expire after 60 seconds.
+              </p>
+              <div className="mt-3 flex flex-wrap gap-2">
                 <Input
-                  aria-label="Guest document URL"
-                  placeholder="NRC or passport document URL"
-                  value={documentUrl}
-                  onChange={(event) => setDocumentUrl(event.target.value)}
+                  aria-label="Choose NRC or passport document"
+                  type="file"
+                  accept="application/pdf,image/jpeg,image/png,image/webp"
+                  onChange={(event) => setDocumentFile(event.target.files?.[0] ?? null)}
                 />
                 <Button
                   variant="outline"
-                  disabled={!documentUrl.trim()}
-                  onClick={() => {
-                    updateGuest({ document_url: documentUrl.trim() });
-                    setDocumentUrl("");
-                    toast.success("Guest document link saved");
-                  }}
+                  disabled={!documentFile}
+                  onClick={() => void uploadGuestDocument()}
                 >
-                  Save
+                  Upload privately
                 </Button>
               </div>
             </div>
@@ -587,21 +724,30 @@ export function MaintenanceModule() {
       created_at: new Date().toISOString(),
     };
     write(keys.maintenanceRequests(code), [request, ...maintenance]);
+    const affectedRoom = rooms.find((item) => item.number === room.trim());
+    let roomBlocked = false;
     if (priority === "Urgent") {
-      write(
-        keys.rooms(code),
-        rooms.map((item) =>
-          item.number === room.trim() ? { ...item, status: "Out of Order" } : item,
-        ),
-      );
+      if (affectedRoom?.status === "Occupied") {
+        toast.error(
+          "Issue reported. Front Desk must check out the guest before blocking this room.",
+        );
+      } else if (affectedRoom && affectedRoom.status !== "Out of Order") {
+        write(
+          keys.rooms(code),
+          rooms.map((item) =>
+            item.number === room.trim() ? { ...item, status: "Out of Order" } : item,
+          ),
+        );
+        roomBlocked = true;
+      }
     }
     setRoom("");
     setIssue("");
-    toast.success(
-      priority === "Urgent"
-        ? "Urgent issue reported · Room blocked"
-        : "Maintenance request reported",
-    );
+    if (priority !== "Urgent" || affectedRoom?.status !== "Occupied") {
+      toast.success(
+        roomBlocked ? "Urgent issue reported · Room blocked" : "Maintenance request reported",
+      );
+    }
   };
 
   const updateStatus = (id: string, status: MaintenanceRequest["status"]) => {
@@ -621,6 +767,16 @@ export function MaintenanceModule() {
           : item,
       ),
     );
+    if (status === "Fixed" && request) {
+      write(
+        keys.rooms(code),
+        rooms.map((item) =>
+          item.number === request.room_number && item.status === "Out of Order"
+            ? { ...item, status: "Dirty" }
+            : item,
+        ),
+      );
+    }
   };
 
   const approveCost = (id: string) => {
@@ -637,6 +793,7 @@ export function MaintenanceModule() {
     write(keys.preventiveMaintenance(code), [
       {
         id: uid(),
+        property_code: code,
         room_number: scheduleRoom.trim(),
         area: scheduleArea,
         due_date: scheduleDue,
@@ -861,7 +1018,9 @@ export function BarModule() {
   const code = session?.property_code ?? "";
   const menu = useStored<MenuItem[]>(keys.menu(code), []);
   const rooms = useStored<Room[]>(keys.rooms(code), []);
-  const barItems = menu.filter((item) => item.category === "Bar" || item.category === "Soft Drink");
+  const barItems = menu.filter(
+    (item) => !item.is_ingredient && (item.category === "Bar" || item.category === "Soft Drink"),
+  );
   const occupied = rooms.filter((room) => room.status === "Occupied");
   const [room, setRoom] = useState("");
   const [inventoryOpen, setInventoryOpen] = useState(false);
@@ -1618,45 +1777,62 @@ export function NightAuditModule() {
   const rooms = useStored<Room[]>(keys.rooms(code), []);
   const reservations = useStored<Reservation[]>(keys.reservations(code), []);
   const sales = useStored<Sale[]>(keys.sales(code), []);
-  const reports = useStored<
-    Array<{
-      id: string;
-      date: string;
-      rooms_sold: number;
-      occupancy: number;
-      revenue: number;
-      check_ins: number;
-      check_outs: number;
-    }>
-  >(keys.nightAuditReports(code), []);
+  const payments = useStored<PaymentRecord[]>(keys.payments(code), []);
+  const reports = useStored<NightAuditReport[]>(keys.nightAuditReports(code), []);
+  const auditDate = propertyLocalDate(new Date());
+  const [actualInputs, setActualInputs] = useState<Record<TenderChannel, string>>({
+    Cash: "",
+    Mobile: "",
+    Card: "",
+    Bank: "",
+  });
+  const expected = expectedTenderTotals(sales, payments, auditDate);
+  const actual = parseTenderTotals(actualInputs);
+  const variance = actual ? tenderVariance(expected, actual) : null;
   const occupied = rooms.filter((room) => room.status === "Occupied").length;
-  const revenue = sales.reduce((total, sale) => total + saleRevenue(sale), 0);
-  const checkIns = reservations.filter(
-    (reservation) => reservation.status === "Confirmed Check-In",
+  const revenue = sales
+    .filter((sale) => propertySaleDate(sale) === auditDate)
+    .reduce((total, sale) => total + saleRevenue(sale), 0);
+  const checkIns = reservations.filter((reservation) =>
+    reservation.confirmed_at
+      ? propertyLocalDate(new Date(reservation.confirmed_at)) === auditDate
+      : reservation.status === "Confirmed Check-In" && reservation.check_in_date === auditDate,
   ).length;
-  const checkOuts = reservations.filter(
-    (reservation) => reservation.status === "Checked-Out",
+  const checkOuts = reservations.filter((reservation) =>
+    reservation.checked_out_at
+      ? propertyLocalDate(new Date(reservation.checked_out_at)) === auditDate
+      : reservation.status === "Checked-Out" && reservation.check_out_date === auditDate,
   ).length;
 
   const runAudit = () => {
-    const date = todayIso();
-    if (reports.some((report) => report.date === date)) {
+    if (reports.some((report) => report.date === auditDate)) {
       toast.error("Night audit has already run today.");
+      return;
+    }
+    if (!actual) {
+      toast.error("Enter actual cash, mobile, card and bank totals before closing the day.");
       return;
     }
     write(keys.nightAuditReports(code), [
       {
         id: uid(),
-        date,
+        property_code: code,
+        date: auditDate,
         rooms_sold: occupied,
         occupancy: rooms.length ? Math.round((occupied / rooms.length) * 100) : 0,
         revenue,
         check_ins: checkIns,
         check_outs: checkOuts,
+        expected,
+        actual,
+        variance: tenderVariance(expected, actual),
+        status: "Closed",
+        closed_at: new Date().toISOString(),
+        closed_by: session?.user_name ?? "Manager",
       },
       ...reports,
     ]);
-    toast.success("Night audit report generated");
+    toast.success("Night audit closed. Financial records for the day are locked.");
   };
 
   return (
@@ -1681,27 +1857,70 @@ export function NightAuditModule() {
             </div>
           ))}
         </div>
+        <div className="mt-6 rounded-xl border p-4">
+          <div className="mb-3">
+            <h2 className="font-semibold">Tender reconciliation · {auditDate}</h2>
+            <p className="text-sm text-muted-foreground">
+              Enter actual shift totals and review each variance before closing.
+            </p>
+          </div>
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            {TENDER_CHANNELS.map((channel) => (
+              <div key={channel}>
+                <Label htmlFor={`audit-actual-${channel}`}>Actual {channel}</Label>
+                <Input
+                  id={`audit-actual-${channel}`}
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={actualInputs[channel]}
+                  onChange={(event) =>
+                    setActualInputs((current) => ({ ...current, [channel]: event.target.value }))
+                  }
+                />
+                <p className="mt-1 text-xs text-muted-foreground">
+                  Expected {money(expected[channel])}
+                  {variance && (
+                    <span className={variance[channel] === 0 ? "" : "font-semibold text-amber-700"}>
+                      {" · "}Variance {money(variance[channel])}
+                    </span>
+                  )}
+                </p>
+              </div>
+            ))}
+          </div>
+          <p className="mt-3 text-xs text-muted-foreground">
+            Closing creates an immutable audit record and locks same-day sales and payments. The
+            configured property backup schedule is notified by the close.
+          </p>
+        </div>
         <Button
           className="mt-6"
-          disabled={reports.some((report) => report.date === todayIso())}
+          disabled={reports.some((report) => report.date === auditDate) || !actual}
           onClick={runAudit}
         >
-          {reports.some((report) => report.date === todayIso())
-            ? "Audit already generated today"
-            : "Run Night Audit"}
+          {reports.some((report) => report.date === auditDate)
+            ? "Day already closed"
+            : "Close Day and Lock Records"}
         </Button>
         {reports.length > 0 && (
           <div className="mt-6 overflow-x-auto">
             <table className="w-full text-left text-sm">
               <thead className="border-b">
                 <tr>
-                  {["Date", "Rooms Sold", "Occupancy", "Revenue", "Check-ins", "Check-outs"].map(
-                    (heading) => (
-                      <th key={heading} className="p-3">
-                        {heading}
-                      </th>
-                    ),
-                  )}
+                  {[
+                    "Date",
+                    "Rooms Sold",
+                    "Occupancy",
+                    "Revenue",
+                    "Check-ins",
+                    "Check-outs",
+                    "Tender Variance",
+                  ].map((heading) => (
+                    <th key={heading} className="p-3">
+                      {heading}
+                    </th>
+                  ))}
                 </tr>
               </thead>
               <tbody>
@@ -1713,6 +1932,16 @@ export function NightAuditModule() {
                     <td className="p-3">{money(report.revenue)}</td>
                     <td className="p-3">{report.check_ins}</td>
                     <td className="p-3">{report.check_outs}</td>
+                    <td className="p-3">
+                      {report.variance
+                        ? money(
+                            TENDER_CHANNELS.reduce(
+                              (total, channel) => total + Math.abs(report.variance?.[channel] ?? 0),
+                              0,
+                            ),
+                          )
+                        : "—"}
+                    </td>
                   </tr>
                 ))}
               </tbody>

@@ -61,12 +61,16 @@ export function reservationTotal(r: Reservation) {
 export const reservationPaid = (r: Reservation) =>
   r.amount_paid ?? (r.payment_status === "Paid" ? reservationTotal(r) : 0);
 export const reservationBalance = (r: Reservation) =>
-  Math.max(0, Math.round((reservationTotal(r) - reservationPaid(r)) * 100) / 100);
+  Math.max(
+    0,
+    Math.round((reservationTotal(r) - reservationPaid(r) - (r.company_amount_paid ?? 0)) * 100) /
+      100,
+  );
 export function paidNights(r: Reservation) {
   const nights = nightsBetween(r.check_in_date, r.check_out_date);
   if (r.payment_method === "Complimentary") return nights;
   const roomTotal = reservationTotal(r);
-  const paid = Math.min(roomTotal, reservationPaid(r));
+  const paid = Math.min(roomTotal, reservationPaid(r) + (r.company_amount_paid ?? 0));
   if (paid >= roomTotal) return nights;
   const nightlyRate = r.rate ?? roomTotal / nights;
   return nightlyRate > 0 ? Math.min(nights, Math.floor(paid / nightlyRate)) : 0;

@@ -17,14 +17,16 @@ import {
 import {
   cancelReservation,
   checkOut,
+  correctMisappliedPayment,
   getRooms,
   recordPayment,
   recordGroupPayment,
+  recordCompanyPayment,
   updateReservationGuestDetails,
   walkInCheckIn,
   walkInTeamCheckIn,
 } from "@/lib/actions";
-import { useSession } from "@/lib/auth";
+import { can, useSession } from "@/lib/auth";
 import { keys, read, uid, useStored, write } from "@/lib/db";
 import { generateGuestPaymentInvoicePdf } from "@/lib/guestPaymentInvoice";
 import {
@@ -44,6 +46,7 @@ import {
 } from "@/lib/payments";
 import {
   roomFolio,
+  postHousekeepingMinibar,
   settleOrder,
   type MenuItem,
   type Sale,
@@ -53,6 +56,7 @@ import { searchGuestStayHistory } from "@/lib/guestStayHistory";
 import { APP_NAME } from "@/lib/version";
 import type {
   GuestProfile,
+  HousekeepingShiftReport,
   PaymentRecord,
   Property,
   Reservation,
@@ -81,6 +85,11 @@ export const Route = createFileRoute("/frontdesk")({
 });
 
 const iso = (d: Date) => d.toISOString().slice(0, 10);
+const nextIso = (value: string) => {
+  const date = new Date(`${value}T12:00:00`);
+  date.setDate(date.getDate() + 1);
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+};
 const FD_METHODS = [...PAYMENT_METHODS, "Pending"] as const;
 const field = "mt-1 w-full rounded-md border bg-card px-3 py-2 text-sm";
 const formatHistoryDateTime = (value: string | null | undefined, fallback: string) => {
@@ -117,6 +126,7 @@ function findGuestProfile(profiles: GuestProfile[], phone: string, name: string)
 function FrontDesk() {
   const session = useSession();
   const code = session?.property_code ?? "";
+  const canOverrideCheckout = can(session?.role, "checkout_override");
   const { room: preset } = Route.useSearch();
   const property = useStored<Property | null>(keys.property(code), null);
   const rooms = sortRooms(useStored<Room[]>(keys.rooms(code), []));
@@ -126,6 +136,10 @@ function FrontDesk() {
   const payments = useStored<PaymentRecord[]>(keys.payments(code), []);
   const teamRosters = useStored<SavedTeamRoster[]>(keys.teamRosters(code), []);
   const menu = useStored<MenuItem[]>(keys.menu(code), []);
+  const housekeepingReports = useStored<HousekeepingShiftReport[]>(
+    keys.housekeepingReports(code),
+    [],
+  );
   const vacant = rooms.filter((r) => r.status === "Available");
   const occupied = rooms.filter((r) => r.status === "Occupied");
   const today = iso(new Date());
@@ -136,8 +150,14 @@ function FrontDesk() {
   const [method, setMethod] = useState<string>("Cash");
   const [inD, setIn] = useState(today);
   const [outD, setOut] = useState(iso(new Date(Date.now() + 86400000)));
+  const [inTime, setInTime] = useState("14:00");
   const [outTime, setOutTime] = useState("11:00");
   const [rate, setRate] = useState("0");
+  const [ratePlan, setRatePlan] =
+    useState<NonNullable<Reservation["rate_plan"]>>("Standard Nightly");
+  const [companyName, setCompanyName] = useState("");
+  const [companyRoomBill, setCompanyRoomBill] = useState(false);
+  const [breakfastIncluded, setBreakfastIncluded] = useState(false);
   const [pax, setPax] = useState("1");
   const [paid, setPaid] = useState("0");
   const [receipt, setReceipt] = useState("");
@@ -146,6 +166,7 @@ function FrontDesk() {
   const [paymentReason, setPaymentReason] = useState("");
   const [payFor, setPayFor] = useState<Reservation | null>(null);
   const [paymentGroup, setPaymentGroup] = useState<Reservation[]>([]);
+  const [paymentCorrectionOnly, setPaymentCorrectionOnly] = useState(false);
   const [editFor, setEditFor] = useState<Reservation | null>(null);
   const [outFor, setOutFor] = useState<Reservation | null>(null);
   const [checkoutGroup, setCheckoutGroup] = useState<Reservation[]>([]);
@@ -163,6 +184,12 @@ function FrontDesk() {
   const [laundryCustom, setLaundryCustom] = useState("");
   const [laundryQty, setLaundryQty] = useState("1");
   const [laundryPrice, setLaundryPrice] = useState("0");
+  const [minibarRoomConfirmations, setMinibarRoomConfirmations] = useState<Record<string, string>>(
+    {},
+  );
+  const [minibarGuestConfirmations, setMinibarGuestConfirmations] = useState<
+    Record<string, string>
+  >({});
   const [laundryMethod, setLaundryMethod] = useState<SaleMethod>("Cash");
 
   useEffect(() => {
@@ -174,7 +201,7 @@ function FrontDesk() {
     if (r?.price) setRate(String(r.price));
   };
 
-  const nights = nightsBetween(inD, outD);
+  const nights = ratePlan === "Day Rest" ? 1 : nightsBetween(inD, outD);
   const total = stayTotal(Number(rate) || 0, nights, method);
   const paidNow = method === "Complimentary" || method === "Pending" ? 0 : Number(paid) || 0;
   const balance = Math.max(0, total - paidNow);
@@ -186,13 +213,17 @@ function FrontDesk() {
     ]);
 
   const inHouse = reservations.filter((r) => r.status === "Confirmed Check-In");
+  const pendingMinibarReports = housekeepingReports.filter(
+    (report) => !!report.minibar_consumed?.length && !report.minibar_sale_id,
+  );
   const checkoutReservations = checkoutGroup.length ? checkoutGroup : outFor ? [outFor] : [];
   const checkoutTotal = checkoutReservations.reduce(
     (sum, reservation) => sum + roomFolio(reservation, sales),
     0,
   );
   const checkoutPaid = checkoutReservations.reduce(
-    (sum, reservation) => sum + reservationPaid(reservation),
+    (sum, reservation) =>
+      sum + reservationPaid(reservation) + (reservation.company_amount_paid ?? 0),
     0,
   );
   const checkoutBalance = Math.max(0, checkoutTotal - checkoutPaid);
@@ -273,8 +304,13 @@ function FrontDesk() {
         pax: Number(pax) || 1,
         check_in_date: inD,
         check_out_date: outD,
+        check_in_time: inTime,
         check_out_time: outTime,
         rate: Number(rate) || 0,
+        rate_plan: ratePlan,
+        company_name: companyName,
+        company_room_bill: companyRoomBill,
+        breakfast_included: breakfastIncluded,
         amount_paid: paidNow,
         payment_plan: paymentPlanFor(paidNow, total),
         payment_due_date: paymentDueDate,
@@ -329,6 +365,12 @@ function FrontDesk() {
       setNotes("");
       setPax("1");
       setMethod("Cash");
+      setInTime("14:00");
+      setOutTime("11:00");
+      setRatePlan("Standard Nightly");
+      setCompanyName("");
+      setCompanyRoomBill(false);
+      setBreakfastIncluded(false);
       setPaymentDueDate("");
       setPaymentReason("");
     } catch (e) {
@@ -520,13 +562,47 @@ function FrontDesk() {
             </select>
           </div>
           <div>
+            <FieldLabel htmlFor="rate-plan">Rate plan</FieldLabel>
+            <select
+              id="rate-plan"
+              className={field}
+              value={ratePlan}
+              onChange={(event) => {
+                if (
+                  event.target.value === "Standard Nightly" ||
+                  event.target.value === "Corporate" ||
+                  event.target.value === "Group" ||
+                  event.target.value === "Day Rest"
+                ) {
+                  const plan = event.target.value;
+                  setRatePlan(plan);
+                  if (plan === "Day Rest") {
+                    setOut(inD);
+                    setOutTime("18:00");
+                  } else if (outD <= inD) {
+                    setOut(nextIso(inD));
+                    setOutTime("11:00");
+                  }
+                }
+              }}
+            >
+              {["Standard Nightly", "Corporate", "Group", "Day Rest"].map((plan) => (
+                <option key={plan}>{plan}</option>
+              ))}
+            </select>
+          </div>
+          <div>
             <FieldLabel htmlFor="ci">Check-in</FieldLabel>
             <Input
               id="ci"
               className="mt-1"
               type="date"
               value={inD}
-              onChange={(e) => setIn(e.target.value)}
+              onChange={(e) => {
+                setIn(e.target.value);
+                if (ratePlan === "Day Rest") setOut(e.target.value);
+                else if (e.target.value >= outD) setOut(nextIso(e.target.value));
+              }}
             />
           </div>
           <div>
@@ -535,11 +611,23 @@ function FrontDesk() {
               id="co"
               className="mt-1"
               type="date"
-              min={inD}
+              min={ratePlan === "Day Rest" ? inD : nextIso(inD)}
               value={outD}
               onChange={(e) => setOut(e.target.value)}
             />
           </div>
+          {ratePlan === "Day Rest" && (
+            <div>
+              <FieldLabel htmlFor="check-in-time">Check-in time</FieldLabel>
+              <Input
+                id="check-in-time"
+                className="mt-1"
+                type="time"
+                value={inTime}
+                onChange={(e) => setInTime(e.target.value)}
+              />
+            </div>
+          )}
           <div>
             <FieldLabel htmlFor="co-time">Scheduled check-out time</FieldLabel>
             <Input
@@ -551,7 +639,9 @@ function FrontDesk() {
             />
           </div>
           <div>
-            <FieldLabel htmlFor="rt">Rate / night (K)</FieldLabel>
+            <FieldLabel htmlFor="rt">
+              {ratePlan === "Day Rest" ? "Day Rest rate (K)" : "Rate / night (K)"}
+            </FieldLabel>
             <Input
               id="rt"
               className="mt-1"
@@ -608,10 +698,37 @@ function FrontDesk() {
               onChange={(e) => setNotes(e.target.value)}
             />
           </div>
+          <label className="flex items-center gap-2 rounded-lg border p-3 text-sm md:col-span-2">
+            <input
+              type="checkbox"
+              checked={companyRoomBill}
+              onChange={(event) => setCompanyRoomBill(event.target.checked)}
+            />
+            Company pays accommodation; guest pays restaurant, minibar and other extras
+          </label>
+          {companyRoomBill && (
+            <div className="md:col-span-2">
+              <FieldLabel htmlFor="walk-in-company">Company name</FieldLabel>
+              <Input
+                id="walk-in-company"
+                className="mt-1"
+                value={companyName}
+                onChange={(event) => setCompanyName(event.target.value)}
+              />
+            </div>
+          )}
+          <label className="flex items-center gap-2 rounded-lg border p-3 text-sm md:col-span-2">
+            <input
+              type="checkbox"
+              checked={breakfastIncluded}
+              onChange={(event) => setBreakfastIncluded(event.target.checked)}
+            />
+            Breakfast included
+          </label>
         </div>
         <div className="mt-5 grid grid-cols-2 gap-4 rounded-2xl bg-brand-soft p-4 sm:grid-cols-4">
           {[
-            ["Nights", String(nights)],
+            ["Stay length", ratePlan === "Day Rest" ? "Day Rest" : String(nights) + " night(s)"],
             ["Room revenue", money(total)],
             ["Payment plan", paymentPlanFor(paidNow, total)],
             ["Balance", money(balance)],
@@ -759,6 +876,104 @@ function FrontDesk() {
       </section>
 
       <section className="mt-8 rounded-3xl border bg-card p-5 shadow-sm">
+        <h2 className="text-xl font-bold">Housekeeping minibar checks</h2>
+        <p className="mb-4 mt-1 text-sm text-muted-foreground">
+          Verify both the room and active guest before posting minibar consumption to the
+          guest&apos;s room folio. Stock is deducted once when the charge is posted.
+        </p>
+        {!pendingMinibarReports.length ? (
+          <p className="text-sm text-muted-foreground">No minibar reports are awaiting review.</p>
+        ) : (
+          <div className="space-y-3">
+            {pendingMinibarReports.map((report) => {
+              const items = report.minibar_consumed ?? [];
+              const total = items.reduce((sum, item) => sum + item.unit_price * item.quantity, 0);
+              const activeRoom = occupied.find((entry) => entry.number === report.room_number);
+              const activeReservation = reservations.find(
+                (reservation) => reservation.id === activeRoom?.reservationId,
+              );
+              const expectedGuest =
+                activeReservation?.group_name ?? activeReservation?.guest_name ?? "No active guest";
+              return (
+                <article key={report.id} className="rounded-xl border p-4">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                      <h3 className="font-semibold">
+                        Room {report.room_number} · {report.work_date}
+                      </h3>
+                      <p className="text-sm text-muted-foreground">
+                        Checked by {report.worked_by} · Active guest: {expectedGuest}
+                      </p>
+                      <ul className="mt-2 text-sm">
+                        {items.map((item) => (
+                          <li key={item.menu_item_id}>
+                            {item.item_name} × {item.quantity} ·{" "}
+                            {money(item.unit_price * item.quantity)}
+                          </li>
+                        ))}
+                      </ul>
+                      <p className="mt-1 font-semibold">Total: {money(total)}</p>
+                    </div>
+                    <div className="grid min-w-56 gap-2">
+                      <Input
+                        aria-label={`Confirm room number for minibar report ${report.id}`}
+                        placeholder={`Type room ${report.room_number}`}
+                        value={minibarRoomConfirmations[report.id] ?? ""}
+                        onChange={(event) =>
+                          setMinibarRoomConfirmations((current) => ({
+                            ...current,
+                            [report.id]: event.target.value,
+                          }))
+                        }
+                      />
+                      <Input
+                        aria-label={`Confirm guest name for minibar report ${report.id}`}
+                        placeholder="Type active guest or group name"
+                        value={minibarGuestConfirmations[report.id] ?? ""}
+                        onChange={(event) =>
+                          setMinibarGuestConfirmations((current) => ({
+                            ...current,
+                            [report.id]: event.target.value,
+                          }))
+                        }
+                      />
+                      <Button
+                        disabled={
+                          !minibarRoomConfirmations[report.id]?.trim() ||
+                          !minibarGuestConfirmations[report.id]?.trim() ||
+                          !activeReservation
+                        }
+                        onClick={() => {
+                          try {
+                            postHousekeepingMinibar(
+                              report.id,
+                              minibarRoomConfirmations[report.id] ?? "",
+                              minibarGuestConfirmations[report.id] ?? "",
+                            );
+                            toast.success(
+                              `Minibar charge of ${money(total)} posted to Room ${report.room_number}.`,
+                            );
+                          } catch (error) {
+                            toast.error(
+                              error instanceof Error
+                                ? error.message
+                                : "Could not post minibar charge.",
+                            );
+                          }
+                        }}
+                      >
+                        Verify and post to room
+                      </Button>
+                    </div>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      <section className="mt-8 rounded-3xl border bg-card p-5 shadow-sm">
         <h2 className="mb-4 text-xl font-bold">Current guests</h2>
         <div className="overflow-x-auto">
           <table className="w-full min-w-[1000px] text-left text-sm">
@@ -793,11 +1008,17 @@ function FrontDesk() {
               )}
               {inHouse.map((r) => {
                 const folio = roomFolio(r, sales);
-                const p = reservationPaid(r);
+                const p = reservationPaid(r) + (r.company_amount_paid ?? 0);
                 return (
                   <tr key={r.id} className="border-b">
                     <td className="p-3">
                       <p className="font-semibold">{r.group_name ?? r.guest_name}</p>
+                      {r.company_room_bill && (
+                        <p className="text-xs text-primary">Room bill · {r.company_name}</p>
+                      )}
+                      {r.breakfast_included && (
+                        <p className="text-xs text-emerald-700">Breakfast included</p>
+                      )}
                       {r.group_id && (
                         <p className="text-xs text-primary">Team · {groupFor(r).length} rooms</p>
                       )}
@@ -837,6 +1058,7 @@ function FrontDesk() {
                           size="sm"
                           variant="outline"
                           onClick={() => {
+                            setPaymentCorrectionOnly(false);
                             setPaymentGroup(groupFor(r));
                             setPayFor(r);
                           }}
@@ -1000,6 +1222,23 @@ function FrontDesk() {
                         <Button size="sm" variant="outline" onClick={() => setEditFor(reservation)}>
                           Edit guest
                         </Button>
+                        {can(session?.role, "frontdesk") &&
+                          payments.some(
+                            (payment) =>
+                              (payment.reservation_id ?? payment.guest_id) === reservation.id,
+                          ) && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() => {
+                                setPaymentCorrectionOnly(true);
+                                setPaymentGroup([]);
+                                setPayFor(reservation);
+                              }}
+                            >
+                              Payment corrections
+                            </Button>
+                          )}
                         {reservation.status === "Checked-Out" && (
                           <Button
                             size="sm"
@@ -1133,6 +1372,9 @@ function FrontDesk() {
       <PaymentDialog
         res={payFor}
         groupReservations={paymentGroup}
+        correctionOnly={paymentCorrectionOnly}
+        reservations={reservations}
+        canCorrectPayments={can(session?.role, "frontdesk")}
         sales={sales}
         payments={payments}
         propertyName={property?.name ?? code}
@@ -1140,6 +1382,7 @@ function FrontDesk() {
         onClose={() => {
           setPayFor(null);
           setPaymentGroup([]);
+          setPaymentCorrectionOnly(false);
         }}
       />
       <TeamCheckInDialog
@@ -1168,7 +1411,7 @@ function FrontDesk() {
           }
         }}
       >
-        <DialogContent className="rounded-3xl">
+        <DialogContent className="max-h-[85vh] overflow-y-auto rounded-3xl">
           <DialogHeader>
             <DialogTitle>
               Check out {outFor?.group_name ?? outFor?.guest_name}
@@ -1222,26 +1465,36 @@ function FrontDesk() {
           )}
           {outFor && checkoutBalance > 0 && (
             <>
-              <Label htmlFor="checkout-due-date">Balance due date</Label>
-              <Input
-                id="checkout-due-date"
-                type="date"
-                min={today}
-                value={checkoutDueDate}
-                onChange={(e) => setCheckoutDueDate(e.target.value)}
-              />
-              <Label htmlFor="checkout-reason">Reason for remaining balance</Label>
-              <Input
-                id="checkout-reason"
-                value={checkoutReason}
-                onChange={(e) => setCheckoutReason(e.target.value)}
-              />
+              {canOverrideCheckout ? (
+                <>
+                  <Label htmlFor="checkout-due-date">Balance due date</Label>
+                  <Input
+                    id="checkout-due-date"
+                    type="date"
+                    min={today}
+                    value={checkoutDueDate}
+                    onChange={(e) => setCheckoutDueDate(e.target.value)}
+                  />
+                  <Label htmlFor="checkout-reason">Reason for remaining balance</Label>
+                  <Input
+                    id="checkout-reason"
+                    value={checkoutReason}
+                    onChange={(e) => setCheckoutReason(e.target.value)}
+                  />
+                </>
+              ) : (
+                <p className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
+                  A Manager or Admin must approve checkout with an unpaid balance.
+                </p>
+              )}
             </>
           )}
           <Button
             className="rounded-full"
             disabled={
-              !!outFor && checkoutBalance > 0 && (!checkoutDueDate || !checkoutReason.trim())
+              !!outFor &&
+              checkoutBalance > 0 &&
+              (!canOverrideCheckout || !checkoutDueDate || !checkoutReason.trim())
             }
             onClick={() => {
               try {
@@ -1257,11 +1510,17 @@ function FrontDesk() {
                   });
                   for (const { reservation, room } of roomsToCheckOut) {
                     const total = roomFolio(reservation, sales);
-                    checkOut(room, total > reservationPaid(reservation) ? "Unpaid" : "Paid", {
-                      total,
-                      payment_due_date: checkoutDueDate,
-                      payment_reason: checkoutReason,
-                    });
+                    checkOut(
+                      room,
+                      total > reservationPaid(reservation) + (reservation.company_amount_paid ?? 0)
+                        ? "Unpaid"
+                        : "Paid",
+                      {
+                        total,
+                        payment_due_date: checkoutDueDate,
+                        payment_reason: checkoutReason,
+                      },
+                    );
                   }
                   toast.success(
                     checkoutReservations.length > 1
@@ -1876,6 +2135,9 @@ function TeamCheckInDialog({
 function PaymentDialog({
   res,
   groupReservations,
+  correctionOnly,
+  reservations,
+  canCorrectPayments,
   sales,
   payments,
   propertyName,
@@ -1884,6 +2146,9 @@ function PaymentDialog({
 }: {
   res: Reservation | null;
   groupReservations: Reservation[];
+  correctionOnly: boolean;
+  reservations: Reservation[];
+  canCorrectPayments: boolean;
   sales: Sale[];
   payments: PaymentRecord[];
   propertyName: string;
@@ -1895,17 +2160,30 @@ function PaymentDialog({
   const [receipt, setReceipt] = useState("");
   const [dueDate, setDueDate] = useState("");
   const [reason, setReason] = useState("");
+  const [billingParty, setBillingParty] = useState<"Guest" | "Company">("Guest");
+  const [correctingPaymentId, setCorrectingPaymentId] = useState("");
+  const [correctionTargetId, setCorrectionTargetId] = useState("");
+  const [correctionReason, setCorrectionReason] = useState("");
   const stayGroup = res ? (groupReservations.length ? groupReservations : [res]) : [];
   const folioTotal = stayGroup.reduce((sum, reservation) => sum + roomFolio(reservation, sales), 0);
-  const due = Math.max(
+  const companyTotal = stayGroup.reduce(
+    (sum, reservation) => sum + (reservation.company_room_bill ? reservationTotal(reservation) : 0),
     0,
-    stayGroup.reduce(
-      (sum, reservation) => sum + roomFolio(reservation, sales) - reservationPaid(reservation),
-      0,
-    ),
   );
+  const companyPaid = stayGroup.reduce(
+    (sum, reservation) => sum + (reservation.company_amount_paid ?? 0),
+    0,
+  );
+  const guestTotal = Math.max(0, folioTotal - companyTotal);
   const alreadyPaid = stayGroup.reduce((sum, reservation) => sum + reservationPaid(reservation), 0);
-  const remaining = Math.max(0, due - (Number(amount) || 0));
+  const guestDue = Math.max(0, guestTotal - alreadyPaid);
+  const companyDue = Math.max(0, companyTotal - companyPaid);
+  const due = billingParty === "Company" ? companyDue : guestDue;
+  const overallBalance = Math.max(0, guestDue + companyDue);
+  const accommodationTotal = stayGroup.reduce(
+    (sum, reservation) => sum + reservationTotal(reservation),
+    0,
+  );
   const groupId = stayGroup[0]?.group_id;
   const paymentHistory = payments
     .filter((payment) =>
@@ -1925,32 +2203,40 @@ function PaymentDialog({
           setReceipt("");
           setDueDate("");
           setReason("");
+          setCorrectingPaymentId("");
+          setCorrectionTargetId("");
+          setCorrectionReason("");
         }
       }}
     >
       <DialogContent className="rounded-3xl">
         <DialogHeader>
           <DialogTitle>
-            Record {groupId ? "team payment" : "payment"} ·{" "}
-            {groupId ? (stayGroup[0]?.group_name ?? res?.guest_name) : res?.guest_name}
+            {correctionOnly
+              ? `Payment corrections · ${res?.guest_name ?? ""}`
+              : `Record ${groupId ? "team payment" : "payment"} · ${
+                  groupId ? (stayGroup[0]?.group_name ?? res?.guest_name) : res?.guest_name
+                }`}
           </DialogTitle>
         </DialogHeader>
-        {res && (
+        {correctionOnly && (
+          <p className="rounded-lg border bg-muted/40 p-3 text-sm text-muted-foreground">
+            Corrections keep the original entry and record a reversal and reallocation with your
+            reason. Group and company payments require separate management review.
+          </p>
+        )}
+        {res && !correctionOnly && (
           <div className="rounded-xl border bg-brand-soft p-3 text-sm">
             <p className="mb-2 font-semibold">Payment balance</p>
             {[
-              [
-                "Accommodation total",
-                stayGroup.reduce((sum, reservation) => sum + reservationTotal(reservation), 0),
-              ],
-              [
-                "Additional room charges",
-                folioTotal -
-                  stayGroup.reduce((sum, reservation) => sum + reservationTotal(reservation), 0),
-              ],
-              ["Already paid", alreadyPaid],
-              ["Balance before this payment", due],
-              ["Balance after this payment", remaining],
+              ["Accommodation total", accommodationTotal],
+              ["Company accommodation bill", companyTotal],
+              ["Guest-payable accommodation", accommodationTotal - companyTotal],
+              ["Guest-payable extras", folioTotal - accommodationTotal],
+              ["Guest payments received", alreadyPaid],
+              ["Company payments received", companyPaid],
+              ["Guest balance", guestDue],
+              ["Company balance", companyDue],
             ].map(([label, value]) => (
               <div
                 key={String(label)}
@@ -1971,145 +2257,313 @@ function PaymentDialog({
               </p>
             ) : (
               <ul className="max-h-48 space-y-2 overflow-y-auto">
-                {paymentHistory.map((payment) => (
-                  <li
-                    key={payment.id}
-                    className="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-3 text-sm"
-                  >
-                    <div>
-                      <p className="font-semibold">
-                        {money(payment.amount)} · {payment.method}
-                      </p>
-                      <p className="text-muted-foreground">
-                        {new Date(payment.date).toLocaleString()} · Invoice{" "}
-                        {payment.invoice_no ?? payment.reference ?? payment.id} · Balance{" "}
-                        {money(payment.balance_after ?? 0)}
-                      </p>
-                    </div>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      onClick={async () => {
-                        if (!res) return;
-                        try {
-                          const invoice = await generateGuestPaymentInvoicePdf(
-                            propertyName,
-                            res,
-                            payment,
-                          );
-                          invoice.doc.save(invoice.filename);
-                        } catch (error) {
-                          toast.error(
-                            error instanceof Error
-                              ? error.message
-                              : "Could not generate the invoice.",
-                          );
-                        }
-                      }}
-                    >
-                      <Download className="h-4 w-4" /> Invoice
-                    </Button>
-                  </li>
-                ))}
+                {paymentHistory.map((payment) => {
+                  const wasCorrected = payments.some((entry) => entry.correction_of === payment.id);
+                  const canCorrect =
+                    canCorrectPayments &&
+                    !res?.group_id &&
+                    !payment.correction_type &&
+                    !payment.correction_of &&
+                    !wasCorrected &&
+                    payment.amount > 0 &&
+                    payment.billing_party !== "Company" &&
+                    !payment.group_id &&
+                    !(payment.reservation_ids?.length ?? 0);
+                  const correctionTargets = reservations
+                    .filter(
+                      (reservation) =>
+                        reservation.id !== (payment.reservation_id ?? payment.guest_id) &&
+                        reservation.property_code === payment.property_code &&
+                        !reservation.group_id &&
+                        reservation.status !== "Cancelled" &&
+                        reservation.status !== "No-Show",
+                    )
+                    .sort((left, right) => left.guest_name.localeCompare(right.guest_name));
+                  return (
+                    <li key={payment.id} className="space-y-3 rounded-lg border p-3 text-sm">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <p className="font-semibold">
+                            {money(payment.amount)} · {payment.method} ·{" "}
+                            {payment.billing_party ?? "Guest"}
+                          </p>
+                          <p className="text-muted-foreground">
+                            {new Date(payment.date).toLocaleString()} ·{" "}
+                            {payment.correction_type
+                              ? `Correction ${payment.correction_id?.slice(0, 8) ?? ""} · ${
+                                  payment.correction_type === "reversal"
+                                    ? "reversed from guest"
+                                    : "reallocated to guest"
+                                }`
+                              : `Invoice ${payment.invoice_no ?? payment.reference ?? payment.id}`}
+                            {!payment.correction_type && (
+                              <> · Balance {money(payment.balance_after ?? 0)}</>
+                            )}
+                            {wasCorrected ? " · Corrected" : ""}
+                          </p>
+                          {payment.correction_reason && (
+                            <p className="text-muted-foreground">
+                              Correction reason: {payment.correction_reason}
+                            </p>
+                          )}
+                        </div>
+                        {!payment.correction_type && !wasCorrected && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={async () => {
+                              if (!res) return;
+                              try {
+                                const invoice = await generateGuestPaymentInvoicePdf(
+                                  propertyName,
+                                  res,
+                                  payment,
+                                );
+                                invoice.doc.save(invoice.filename);
+                              } catch (error) {
+                                toast.error(
+                                  error instanceof Error
+                                    ? error.message
+                                    : "Could not generate the invoice.",
+                                );
+                              }
+                            }}
+                          >
+                            <Download className="h-4 w-4" /> Invoice
+                          </Button>
+                        )}
+                      </div>
+                      {canCorrect && (
+                        <div className="space-y-2 border-t pt-3">
+                          {correctingPaymentId !== payment.id ? (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              onClick={() => {
+                                setCorrectingPaymentId(payment.id);
+                                setCorrectionTargetId("");
+                                setCorrectionReason("");
+                              }}
+                            >
+                              Correct misapplied payment
+                            </Button>
+                          ) : (
+                            <>
+                              <Label htmlFor={`payment-correction-target-${payment.id}`}>
+                                Move this payment to the correct guest
+                              </Label>
+                              <select
+                                id={`payment-correction-target-${payment.id}`}
+                                className={field}
+                                value={correctionTargetId}
+                                onChange={(event) => setCorrectionTargetId(event.target.value)}
+                              >
+                                <option value="">Select guest and stay</option>
+                                {correctionTargets.map((reservation) => (
+                                  <option key={reservation.id} value={reservation.id}>
+                                    {reservation.guest_name} · Room{" "}
+                                    {roomLabel(
+                                      reservation.room_number ?? reservation.preferred_room ?? "-",
+                                    )}{" "}
+                                    · {reservation.check_in_date} to {reservation.check_out_date}
+                                  </option>
+                                ))}
+                              </select>
+                              {!correctionTargets.length && (
+                                <p className="text-muted-foreground">
+                                  No eligible individual stays are available.
+                                </p>
+                              )}
+                              <Label htmlFor={`payment-correction-reason-${payment.id}`}>
+                                Reason for correction
+                              </Label>
+                              <Textarea
+                                id={`payment-correction-reason-${payment.id}`}
+                                rows={2}
+                                value={correctionReason}
+                                onChange={(event) => setCorrectionReason(event.target.value)}
+                                placeholder="Explain why this payment was assigned to the wrong guest"
+                              />
+                              <div className="flex gap-2">
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  disabled={
+                                    !correctionTargetId || correctionReason.trim().length < 5
+                                  }
+                                  onClick={() => {
+                                    try {
+                                      const result = correctMisappliedPayment(
+                                        payment.id,
+                                        correctionTargetId,
+                                        correctionReason,
+                                      );
+                                      toast.success(
+                                        `Payment corrected · reference ${result.correctionId.slice(0, 8)}`,
+                                      );
+                                      setCorrectingPaymentId("");
+                                      setCorrectionTargetId("");
+                                      setCorrectionReason("");
+                                    } catch (error) {
+                                      toast.error(
+                                        error instanceof Error
+                                          ? error.message
+                                          : "Could not correct this payment.",
+                                      );
+                                    }
+                                  }}
+                                >
+                                  Apply correction
+                                </Button>
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  onClick={() => {
+                                    setCorrectingPaymentId("");
+                                    setCorrectionTargetId("");
+                                    setCorrectionReason("");
+                                  }}
+                                >
+                                  Cancel
+                                </Button>
+                              </div>
+                            </>
+                          )}
+                        </div>
+                      )}
+                    </li>
+                  );
+                })}
               </ul>
             )}
           </section>
         )}
-        <Label htmlFor="pay-amt">Payment amount (K)</Label>
-        <Input
-          id="pay-amt"
-          type="number"
-          min="0"
-          max={due}
-          step="0.01"
-          value={amount}
-          onChange={(e) => setAmount(e.target.value)}
-        />
-        <Label htmlFor="pay-m">Payment method</Label>
-        <select
-          id="pay-m"
-          className={field}
-          value={method}
-          onChange={(e) => setMethod(e.target.value)}
-        >
-          {PAYMENT_METHODS.filter((m) => m !== "Complimentary").map((m) => (
-            <option key={m}>{m}</option>
-          ))}
-        </select>
-        <Label htmlFor="pay-r">Receipt number</Label>
-        <div className="flex gap-2">
-          <Input id="pay-r" value={receipt} onChange={(e) => setReceipt(e.target.value)} />
-          <Button variant="outline" onClick={() => setReceipt(suggest())}>
-            Suggest
-          </Button>
-        </div>
-        {remaining > 0 && (
+        {!correctionOnly && (
           <>
-            <Label htmlFor="payment-due-date">Remaining balance due date</Label>
+            {companyDue > 0 && (
+              <>
+                <Label htmlFor="payment-billing-party">Payer</Label>
+                <select
+                  id="payment-billing-party"
+                  className={field}
+                  value={billingParty}
+                  onChange={(event) =>
+                    setBillingParty(event.target.value === "Company" ? "Company" : "Guest")
+                  }
+                >
+                  <option value="Guest">Guest · room extras / guest balance</option>
+                  <option value="Company">Company · accommodation</option>
+                </select>
+              </>
+            )}
+            <Label htmlFor="pay-amt">Payment amount (K)</Label>
             <Input
-              id="payment-due-date"
-              type="date"
-              min={iso(new Date())}
-              value={dueDate}
-              onChange={(e) => setDueDate(e.target.value)}
+              id="pay-amt"
+              type="number"
+              min="0"
+              max={due}
+              step="0.01"
+              value={amount}
+              onChange={(e) => setAmount(e.target.value)}
             />
-            <Label htmlFor="payment-reason">Reason for remaining balance</Label>
-            <Input id="payment-reason" value={reason} onChange={(e) => setReason(e.target.value)} />
+            <Label htmlFor="pay-m">Payment method</Label>
+            <select
+              id="pay-m"
+              className={field}
+              value={method}
+              onChange={(e) => setMethod(e.target.value)}
+            >
+              {PAYMENT_METHODS.filter((m) => m !== "Complimentary").map((m) => (
+                <option key={m}>{m}</option>
+              ))}
+            </select>
+            <Label htmlFor="pay-r">Receipt number</Label>
+            <div className="flex gap-2">
+              <Input id="pay-r" value={receipt} onChange={(e) => setReceipt(e.target.value)} />
+              <Button variant="outline" onClick={() => setReceipt(suggest())}>
+                Suggest
+              </Button>
+            </div>
+            {overallBalance - (Number(amount) || 0) > 0 && (
+              <>
+                <Label htmlFor="payment-due-date">Remaining balance due date</Label>
+                <Input
+                  id="payment-due-date"
+                  type="date"
+                  min={iso(new Date())}
+                  value={dueDate}
+                  onChange={(e) => setDueDate(e.target.value)}
+                />
+                <Label htmlFor="payment-reason">Reason for remaining balance</Label>
+                <Input
+                  id="payment-reason"
+                  value={reason}
+                  onChange={(e) => setReason(e.target.value)}
+                />
+              </>
+            )}
+            <Button
+              className="rounded-full"
+              disabled={
+                !res ||
+                !(Number(amount) > 0) ||
+                Number(amount) > due ||
+                !receipt.trim() ||
+                (overallBalance - (Number(amount) || 0) > 0 && (!dueDate || !reason.trim()))
+              }
+              onClick={async () => {
+                if (!res) return;
+                let payment: PaymentRecord;
+                try {
+                  payment =
+                    billingParty === "Company"
+                      ? recordCompanyPayment(stayGroup, Number(amount), method, receipt.trim(), {
+                          payment_due_date: dueDate,
+                          payment_reason: reason,
+                        })
+                      : stayGroup.length > 1
+                        ? recordGroupPayment(stayGroup, Number(amount), method, receipt.trim(), {
+                            totals: stayGroup.map((reservation) => ({
+                              reservation_id: reservation.id,
+                              total: roomFolio(reservation, sales),
+                            })),
+                            payment_due_date: dueDate,
+                            payment_reason: reason,
+                          })
+                        : recordPayment(res, Number(amount), method, receipt.trim(), {
+                            total: folioTotal,
+                            payment_due_date: dueDate,
+                            payment_reason: reason,
+                          });
+                } catch (error) {
+                  toast.error(error instanceof Error ? error.message : "Could not record payment.");
+                  return;
+                }
+                onClose();
+                setAmount("");
+                setReceipt("");
+                setDueDate("");
+                setReason("");
+                try {
+                  const invoice = await generateGuestPaymentInvoicePdf(propertyName, res, payment);
+                  invoice.doc.save(invoice.filename);
+                  toast.success(`Payment recorded · Invoice ${invoice.invoiceNumber}`);
+                } catch (error) {
+                  toast.error(
+                    error instanceof Error
+                      ? `Payment recorded, but invoice could not be generated: ${error.message}`
+                      : "Payment recorded, but invoice could not be generated.",
+                  );
+                }
+              }}
+            >
+              Save Payment
+            </Button>
           </>
         )}
-        <Button
-          className="rounded-full"
-          disabled={
-            !res ||
-            !(Number(amount) > 0) ||
-            Number(amount) > due ||
-            !receipt.trim() ||
-            (remaining > 0 && (!dueDate || !reason.trim()))
-          }
-          onClick={async () => {
-            if (!res) return;
-            let payment: PaymentRecord;
-            try {
-              payment =
-                stayGroup.length > 1
-                  ? recordGroupPayment(stayGroup, Number(amount), method, receipt.trim(), {
-                      totals: stayGroup.map((reservation) => ({
-                        reservation_id: reservation.id,
-                        total: roomFolio(reservation, sales),
-                      })),
-                      payment_due_date: dueDate,
-                      payment_reason: reason,
-                    })
-                  : recordPayment(res, Number(amount), method, receipt.trim(), {
-                      total: folioTotal,
-                      payment_due_date: dueDate,
-                      payment_reason: reason,
-                    });
-            } catch (error) {
-              toast.error(error instanceof Error ? error.message : "Could not record payment.");
-              return;
-            }
-            onClose();
-            setAmount("");
-            setReceipt("");
-            setDueDate("");
-            setReason("");
-            try {
-              const invoice = await generateGuestPaymentInvoicePdf(propertyName, res, payment);
-              invoice.doc.save(invoice.filename);
-              toast.success(`Payment recorded · Invoice ${invoice.invoiceNumber}`);
-            } catch (error) {
-              toast.error(
-                error instanceof Error
-                  ? `Payment recorded, but invoice could not be generated: ${error.message}`
-                  : "Payment recorded, but invoice could not be generated.",
-              );
-            }
-          }}
-        >
-          Save Payment
-        </Button>
       </DialogContent>
     </Dialog>
   );

@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useState, type ReactNode } from "react";
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import { toast } from "sonner";
 import { Capacitor } from "@capacitor/core";
@@ -178,6 +178,7 @@ type NavItem = {
     | "/my-properties/dashboard"
     | "/manager/dashboard"
     | "/super-admin/properties"
+    | "/properties"
     | "/onboarding/change-password"
     | "/onboarding/welcome"
     | "/onboarding/step-1"
@@ -188,6 +189,7 @@ type NavItem = {
   icon: typeof Home;
   allow?: Action;
   roles?: Role[];
+  section?: string;
 };
 const SIDEBAR: NavItem[] = [
   { to: "/dashboard", label: "Rooms Dashboard", icon: LayoutGrid, allow: "rooms" },
@@ -289,24 +291,109 @@ function AppShellContent({
         ]
       : role === "property_admin" || role === "Admin"
         ? [
-            { to: "/my-properties/dashboard", label: "My Dashboard", icon: LayoutGrid },
-            { to: "/properties", label: "My Properties", icon: Building2 },
-            { to: "/dashboard", label: "Rooms", icon: BedDouble },
-            { to: "/reservations", label: "Bookings & Calendar", icon: CalendarCheck },
+            {
+              to: "/my-properties/dashboard",
+              label: "My Dashboard",
+              icon: LayoutGrid,
+              section: "Operations & Rooms",
+            },
+            {
+              to: "/properties",
+              label: "My Properties",
+              icon: Building2,
+              section: "Operations & Rooms",
+            },
+            { to: "/dashboard", label: "Rooms", icon: BedDouble, section: "Operations & Rooms" },
+            {
+              to: "/frontdesk",
+              label: "Front Desk",
+              icon: ConciergeBell,
+              section: "Operations & Rooms",
+            },
+            {
+              to: "/housekeeping",
+              label: "Housekeeping",
+              icon: Brush,
+              section: "Operations & Rooms",
+            },
+            {
+              to: "/maintenance",
+              label: "Maintenance",
+              icon: ShieldAlert,
+              section: "Operations & Rooms",
+            },
+            {
+              to: "/reservations",
+              label: "Bookings & Calendar",
+              icon: CalendarCheck,
+              section: "Bookings & Guest Service",
+            },
+            {
+              to: "/guests",
+              label: "Guest Memory",
+              icon: Users,
+              section: "Bookings & Guest Service",
+            },
             {
               to: "/whatsapp",
               label: "WhatsApp",
               icon: MessageCircle,
               allow: "frontdesk",
               roles: ["Admin"],
+              section: "Bookings & Guest Service",
             },
-            { to: "/restaurant", label: "Restaurant", icon: UtensilsCrossed },
-            { to: "/stock-check", label: "Stock Check", icon: Package },
-            { to: "/payment", label: "Payments", icon: CreditCard },
-            { to: "/staff", label: "Staff", icon: Users },
-            { to: "/attendance", label: "Staff Attendance", icon: CalendarCheck },
-            { to: "/reports", label: "Reports", icon: BarChart3 },
-            { to: "/settings", label: "Settings", icon: Settings },
+            {
+              to: "/restaurant",
+              label: "Restaurant / POS",
+              icon: UtensilsCrossed,
+              section: "F&B & Inventory",
+            },
+            { to: "/bar", label: "Bar POS", icon: UtensilsCrossed, section: "F&B & Inventory" },
+            { to: "/stock-check", label: "Stock Check", icon: Package, section: "F&B & Inventory" },
+            { to: "/payment", label: "Payments", icon: CreditCard, section: "Finance & Audit" },
+            { to: "/reports", label: "Reports", icon: BarChart3, section: "Finance & Audit" },
+            {
+              to: "/night-audit",
+              label: "Night Audit",
+              icon: CreditCard,
+              section: "Finance & Audit",
+            },
+            {
+              to: "/activity",
+              label: "Tasks & Activity",
+              icon: BookOpen,
+              section: "Finance & Audit",
+            },
+            {
+              to: "/staff",
+              label: "Staff",
+              icon: Users,
+              section: "People, Security & Integrations",
+            },
+            {
+              to: "/attendance",
+              label: "Staff Attendance",
+              icon: CalendarCheck,
+              section: "People, Security & Integrations",
+            },
+            {
+              to: "/security",
+              label: "Gate Security",
+              icon: ShieldCheck,
+              section: "People, Security & Integrations",
+            },
+            {
+              to: "/channel-manager",
+              label: "Channel Manager",
+              icon: ShieldCheck,
+              section: "People, Security & Integrations",
+            },
+            {
+              to: "/settings",
+              label: "Settings",
+              icon: Settings,
+              section: "People, Security & Integrations",
+            },
           ]
         : role === "property_manager"
           ? [
@@ -354,6 +441,11 @@ function AppShellContent({
                   return { ...item, label: "Staff Attendance Log" };
                 return item;
               });
+  const visibleSidebarItems = sidebarItems.filter(
+    (item) =>
+      (!item.allow || can(role, item.allow)) &&
+      (!item.roles || (!!role && item.roles.includes(role))),
+  );
 
   const signInAgain = async () => {
     try {
@@ -513,15 +605,14 @@ function AppShellContent({
           Operations
         </p>
         <nav className="min-h-0 flex-1 space-y-1 overflow-y-auto overscroll-contain pr-1">
-          {sidebarItems
-            .filter(
-              (n) =>
-                (!n.allow || can(session.role, n.allow)) &&
-                (!n.roles || n.roles.includes(session.role)),
-            )
-            .map((n) => (
+          {visibleSidebarItems.map((n, index) => (
+            <Fragment key={n.to}>
+              {n.section && n.section !== visibleSidebarItems[index - 1]?.section && (
+                <p className="mb-1 mt-4 px-3 text-[10px] font-semibold uppercase tracking-wider text-sidebar-foreground/50">
+                  {n.section}
+                </p>
+              )}
               <Link
-                key={n.to}
                 to={n.to}
                 onClick={() => setDesktopSidebarOpen(false)}
                 className={cn(
@@ -539,7 +630,8 @@ function AppShellContent({
                   <span className="ml-auto h-2 w-2 rounded-full bg-brand-amber" />
                 )}
               </Link>
-            ))}
+            </Fragment>
+          ))}
         </nav>
         <div className="mt-auto text-[11px] text-sidebar-foreground/70">
           <InstallAppButton className="mb-4 w-full" />
@@ -785,15 +877,14 @@ function AppShellContent({
             All operations
           </p>
           <nav className="min-h-0 flex-1 space-y-1 overflow-y-auto overscroll-contain pr-1">
-            {sidebarItems
-              .filter(
-                (item) =>
-                  (!item.allow || can(session.role, item.allow)) &&
-                  (!item.roles || item.roles.includes(session.role)),
-              )
-              .map((item) => (
+            {visibleSidebarItems.map((item, index) => (
+              <Fragment key={item.to}>
+                {item.section && item.section !== visibleSidebarItems[index - 1]?.section && (
+                  <p className="mb-1 mt-4 px-2 text-[10px] font-semibold uppercase tracking-wider text-sidebar-foreground/50">
+                    {item.section}
+                  </p>
+                )}
                 <Link
-                  key={item.to}
                   to={item.to}
                   onClick={() => setMobileMenuOpen(false)}
                   className={cn(
@@ -813,7 +904,8 @@ function AppShellContent({
                     <span className="h-2 w-2 rounded-full bg-brand-amber" />
                   )}
                 </Link>
-              ))}
+              </Fragment>
+            ))}
           </nav>
           <div className="border-t border-sidebar-border pt-3">
             <InstallAppButton className="w-full" />

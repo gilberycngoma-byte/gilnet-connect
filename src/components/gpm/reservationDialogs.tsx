@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
@@ -12,7 +13,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { cancelReservation, confirmCheckIn, markNoShow } from "@/lib/actions";
+import { cancelReservation, confirmCheckIn, markNoShow, swapReservationRooms } from "@/lib/actions";
 import { useSession } from "@/lib/auth";
 import { keys, useStored } from "@/lib/db";
 import { APP_NAME } from "@/lib/version";
@@ -87,6 +88,94 @@ export function ConfirmCheckInDialog({
         >
           Confirm
         </Button>
+        <ViaFooter />
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+export function RoomSwapDialog({ res, onClose }: { res: Reservation | null; onClose: () => void }) {
+  const session = useSession();
+  const reservations = useStored<Reservation[]>(
+    keys.reservations(session?.property_code ?? ""),
+    [],
+  );
+  const [otherReservationId, setOtherReservationId] = useState("");
+  useEffect(() => setOtherReservationId(""), [res?.id]);
+
+  const candidates = res
+    ? reservations.filter(
+        (candidate) =>
+          candidate.id !== res.id &&
+          (candidate.status === "Reserved" || candidate.status === "Confirmed Check-In") &&
+          (candidate.room_number ?? candidate.preferred_room),
+      )
+    : [];
+  const selected = candidates.find((candidate) => candidate.id === otherReservationId);
+
+  return (
+    <Dialog
+      open={!!res}
+      onOpenChange={(open) => {
+        if (!open) {
+          setOtherReservationId("");
+          onClose();
+        }
+      }}
+    >
+      <DialogContent className="rounded-3xl">
+        <DialogHeader>
+          <DialogTitle>Swap Room Assignments</DialogTitle>
+        </DialogHeader>
+        {res && (
+          <div className="space-y-4">
+            <p className="text-sm">
+              <b>{res.guest_name}</b> · Room {res.room_number ?? res.preferred_room ?? "unassigned"}
+            </p>
+            <p className="text-sm text-muted-foreground">
+              Choose another reserved booking or checked-in guest. Stay conflicts and room
+              availability are checked before either assignment changes.
+            </p>
+            <div>
+              <Label htmlFor="room-swap-reservation">Swap with</Label>
+              <Select value={otherReservationId} onValueChange={setOtherReservationId}>
+                <SelectTrigger id="room-swap-reservation" className="mt-1">
+                  <SelectValue placeholder="Choose a booking or guest" />
+                </SelectTrigger>
+                <SelectContent>
+                  {candidates.map((candidate) => (
+                    <SelectItem key={candidate.id} value={candidate.id}>
+                      Room {candidate.room_number ?? candidate.preferred_room} ·{" "}
+                      {candidate.guest_name} · {candidate.status}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            {candidates.length === 0 && (
+              <p className="text-sm text-muted-foreground">
+                No other assigned bookings or checked-in guests are available to swap.
+              </p>
+            )}
+            <Button
+              className="w-full rounded-full"
+              disabled={!selected}
+              onClick={() => {
+                if (!res || !selected) return;
+                try {
+                  swapReservationRooms(res, selected);
+                  toast.success(`${res.guest_name} and ${selected.guest_name} swapped rooms.`);
+                  setOtherReservationId("");
+                  onClose();
+                } catch (error) {
+                  toast.error(error instanceof Error ? error.message : "Could not swap rooms.");
+                }
+              }}
+            >
+              Confirm Room Swap
+            </Button>
+          </div>
+        )}
         <ViaFooter />
       </DialogContent>
     </Dialog>

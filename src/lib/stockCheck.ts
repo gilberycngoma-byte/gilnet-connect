@@ -71,7 +71,9 @@ export function restaurantStockReport(
   const monthSales = sales.filter((sale) => propertySaleDate(sale).startsWith(month));
   const salesSinceMonthStart = sales.filter((sale) => propertySaleDate(sale) >= monthStart);
   const trackedItems = menu.filter(
-    (item) => (section === "Beverage") === (stockDepartment(item.category) === "Bar"),
+    (item) =>
+      (item.is_ingredient || !item.recipe?.length) &&
+      (section === "Beverage") === (stockDepartment(item.category) === "Bar"),
   );
 
   return trackedItems.map((item) => {
@@ -80,18 +82,31 @@ export function restaurantStockReport(
       (!saleItem.menu_item_id &&
         saleItem.name.trim().toLowerCase() === item.name.trim().toLowerCase());
     const quantityIn = (sale: Sale) =>
-      sale.items.filter(matchesItem).reduce((sum, saleItem) => sum + saleItem.quantity, 0);
+      item.is_ingredient
+        ? sale.items.reduce(
+            (sum, saleItem) =>
+              sum +
+              saleItem.quantity *
+                (saleItem.stock_deductions
+                  ?.filter((deduction) => deduction.item_id === item.id)
+                  .reduce((deductionTotal, deduction) => deductionTotal + deduction.quantity, 0) ??
+                  0),
+            0,
+          )
+        : sale.items.filter(matchesItem).reduce((sum, saleItem) => sum + saleItem.quantity, 0);
     const soldThisMonth = monthSales.reduce((sum, sale) => sum + quantityIn(sale), 0);
-    const revenueThisMonth = monthSales.reduce(
-      (sum, sale) =>
-        sum +
-        (sale.method === "Complimentary" || sale.method === "Pending"
-          ? 0
-          : sale.items
-              .filter(matchesItem)
-              .reduce((itemSum, saleItem) => itemSum + saleItem.price * saleItem.quantity, 0)),
-      0,
-    );
+    const revenueThisMonth = item.is_ingredient
+      ? 0
+      : monthSales.reduce(
+          (sum, sale) =>
+            sum +
+            (sale.method === "Complimentary" || sale.method === "Pending"
+              ? 0
+              : sale.items
+                  .filter(matchesItem)
+                  .reduce((itemSum, saleItem) => itemSum + saleItem.price * saleItem.quantity, 0)),
+          0,
+        );
     const receivedThisMonth = movements
       .filter(
         (movement) =>
@@ -146,6 +161,21 @@ export function stockLedger(
       const menuItem =
         (saleItem.menu_item_id && menuById.get(saleItem.menu_item_id)) ??
         menu.find((item) => item.name.trim().toLowerCase() === saleItem.name.trim().toLowerCase());
+      if (saleItem.stock_deductions?.length) {
+        return saleItem.stock_deductions.map((deduction, deductionIndex) => {
+          const ingredient = menuById.get(deduction.item_id);
+          return {
+            id: `sale-${sale.id}-${index}-${deductionIndex}`,
+            date: sale.created_at,
+            department: deduction.department,
+            item: deduction.item_name || ingredient?.name || "Removed ingredient",
+            quantity: -saleItem.quantity * deduction.quantity,
+            action: "Sold" as const,
+            staff: sale.staff || "Staff",
+            receipt: sale.receipt_no || "—",
+          };
+        });
+      }
       const tracked =
         saleItem.stock_tracked === true ||
         (saleItem.stock_tracked === undefined && menuItem?.stock != null);

@@ -1,5 +1,5 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import {
   AlertTriangle,
@@ -17,6 +17,7 @@ import {
   CancelDialog,
   ConfirmCheckInDialog,
   NoShowDialog,
+  RoomSwapDialog,
 } from "@/components/gpm/reservationDialogs";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -34,10 +35,13 @@ import {
   addReservationGroup,
   confirmCheckInGroup,
   getRooms,
+  moveReservation,
+  reservationOverlaps,
   undoNoShow,
 } from "@/lib/actions";
 import { can, useSession } from "@/lib/auth";
 import { keys, read, useStored } from "@/lib/db";
+import { businessDate } from "@/lib/financialLedger";
 import { generateGuestPaymentInvoicePdf } from "@/lib/guestPaymentInvoice";
 import { APP_NAME } from "@/lib/version";
 import { PAYMENT_METHODS, money, paymentPlanFor } from "@/lib/payments";
@@ -108,6 +112,8 @@ function ReservationsPage() {
   const [showPotentialOnly, setShowPotentialOnly] = useState(false);
   const [addOpen, setAddOpen] = useState(addFromPageLink);
   const [checkIn, setCheckIn] = useState<Reservation | null>(null);
+  const [moving, setMoving] = useState<Reservation | null>(null);
+  const [swapping, setSwapping] = useState<Reservation | null>(null);
   const [cancel, setCancel] = useState<Reservation | null>(null);
   const [noShow, setNoShow] = useState<Reservation | null>(null);
   const role = session?.role;
@@ -467,6 +473,16 @@ function ReservationsPage() {
                   <div className="flex flex-wrap gap-2">
                     {r.status === "Reserved" && can(role, "checkin") && (
                       <>
+                        {r.check_in_date >= businessDate() && (
+                          <Button size="sm" variant="outline" onClick={() => setMoving(r)}>
+                            {(r.room_number ?? r.preferred_room) ? "Move Booking" : "Assign Room"}
+                          </Button>
+                        )}
+                        {(r.room_number ?? r.preferred_room) && (
+                          <Button size="sm" variant="outline" onClick={() => setSwapping(r)}>
+                            Swap Room
+                          </Button>
+                        )}
                         {r.group_id ? (
                           isGroupLead && (
                             <Button
@@ -506,6 +522,11 @@ function ReservationsPage() {
                     )}
                     {r.status === "Confirmed Check-In" && (
                       <>
+                        {can(role, "checkin") && (
+                          <Button size="sm" variant="outline" onClick={() => setSwapping(r)}>
+                            Swap Room
+                          </Button>
+                        )}
                         <Button size="sm" variant="outline" asChild>
                           <Link to="/dashboard">View Room</Link>
                         </Button>
@@ -561,10 +582,101 @@ function ReservationsPage() {
             void navigate({ to: "/reservations", search: { add: false }, replace: true });
         }}
       />
+      <MoveReservationDialog reservation={moving} rooms={rooms} onClose={() => setMoving(null)} />
+      <RoomSwapDialog res={swapping} onClose={() => setSwapping(null)} />
       <ConfirmCheckInDialog res={checkIn} onClose={() => setCheckIn(null)} />
       <CancelDialog res={cancel} onClose={() => setCancel(null)} />
       <NoShowDialog res={noShow} onClose={() => setNoShow(null)} />
     </AppShell>
+  );
+}
+
+function MoveReservationDialog({
+  reservation,
+  rooms,
+  onClose,
+}: {
+  reservation: Reservation | null;
+  rooms: Room[];
+  onClose: () => void;
+}) {
+  const [destinationRoom, setDestinationRoom] = useState("");
+  useEffect(() => setDestinationRoom(""), [reservation?.id]);
+
+  const currentRoom = reservation?.room_number ?? reservation?.preferred_room;
+  const availableRooms = reservation
+    ? rooms.filter(
+        (room) =>
+          room.number !== currentRoom &&
+          room.status !== "Out of Order" &&
+          (reservation.check_in_date !== businessDate() || room.status === "Available") &&
+          !reservationOverlaps(
+            room.number,
+            reservation.check_in_date,
+            reservation.check_out_date,
+            reservation.id,
+          ),
+      )
+    : [];
+
+  return (
+    <Dialog
+      open={!!reservation}
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
+    >
+      <DialogContent className="rounded-3xl">
+        <DialogHeader>
+          <DialogTitle>Move Booking to Another Room</DialogTitle>
+        </DialogHeader>
+        {reservation && (
+          <div className="space-y-4">
+            <p className="text-sm text-muted-foreground">
+              {reservation.guest_name} · {reservation.check_in_date} to {reservation.check_out_date}
+              . The stay dates will remain unchanged.
+            </p>
+            <div>
+              <Label htmlFor="move-booking-room">New room</Label>
+              <Select value={destinationRoom} onValueChange={setDestinationRoom}>
+                <SelectTrigger id="move-booking-room" className="mt-1">
+                  <SelectValue placeholder="Choose a room" />
+                </SelectTrigger>
+                <SelectContent>
+                  {availableRooms.map((room) => (
+                    <SelectItem key={room.number} value={room.number}>
+                      Room {room.number} · {room.type}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            {availableRooms.length === 0 && (
+              <p className="text-sm text-muted-foreground">
+                No rooms are available for this booking&apos;s dates.
+              </p>
+            )}
+            <Button
+              className="w-full rounded-full"
+              disabled={!destinationRoom}
+              onClick={() => {
+                try {
+                  moveReservation(reservation, destinationRoom, reservation.check_in_date);
+                  toast.success(`${reservation.guest_name} moved to Room ${destinationRoom}.`);
+                  onClose();
+                } catch (error) {
+                  toast.error(
+                    error instanceof Error ? error.message : "Could not move the booking.",
+                  );
+                }
+              }}
+            >
+              Save New Room
+            </Button>
+          </div>
+        )}
+      </DialogContent>
+    </Dialog>
   );
 }
 
@@ -589,6 +701,11 @@ function AddReservationDialog({
   const [amountPaid, setAmountPaid] = useState("0");
   const [paymentMethod, setPaymentMethod] = useState<string>("Cash");
   const [bookingSource, setBookingSource] = useState<BookingSource>("Phone");
+  const [ratePlan, setRatePlan] =
+    useState<NonNullable<Reservation["rate_plan"]>>("Standard Nightly");
+  const [companyName, setCompanyName] = useState("");
+  const [companyRoomBill, setCompanyRoomBill] = useState(false);
+  const [breakfastIncluded, setBreakfastIncluded] = useState(false);
   const [dueDate, setDueDate] = useState("");
   const [reason, setReason] = useState("");
   const [selectedRooms, setSelectedRooms] = useState<string[]>([]);
@@ -620,11 +737,26 @@ function AddReservationDialog({
           <div className="grid grid-cols-2 gap-3">
             <div>
               <Label htmlFor="ci">Check-in</Label>
-              <Input id="ci" type="date" value={inD} onChange={(e) => setIn(e.target.value)} />
+              <Input
+                id="ci"
+                type="date"
+                value={inD}
+                onChange={(e) => {
+                  setIn(e.target.value);
+                  if (ratePlan === "Day Rest") setOut(e.target.value);
+                  else if (e.target.value >= outD) setOut(shiftDate(e.target.value, 1));
+                }}
+              />
             </div>
             <div>
               <Label htmlFor="co">Check-out</Label>
-              <Input id="co" type="date" value={outD} onChange={(e) => setOut(e.target.value)} />
+              <Input
+                id="co"
+                type="date"
+                min={ratePlan === "Day Rest" ? inD : shiftDate(inD, 1)}
+                value={outD}
+                onChange={(e) => setOut(e.target.value)}
+              />
             </div>
             <div>
               <Label htmlFor="co-time">Scheduled check-out time</Label>
@@ -654,6 +786,40 @@ function AddReservationDialog({
                 value={amount}
                 onChange={(e) => setAmount(e.target.value)}
               />
+            </div>
+            <div>
+              <Label htmlFor="rate-plan">Rate plan</Label>
+              <Select
+                value={ratePlan}
+                onValueChange={(value) => {
+                  if (
+                    value === "Standard Nightly" ||
+                    value === "Corporate" ||
+                    value === "Group" ||
+                    value === "Day Rest"
+                  ) {
+                    setRatePlan(value);
+                    if (value === "Day Rest") {
+                      setOut(inD);
+                      setOutTime("18:00");
+                    } else if (outD <= inD) {
+                      setOut(shiftDate(inD, 1));
+                      setOutTime("11:00");
+                    }
+                  }
+                }}
+              >
+                <SelectTrigger id="rate-plan">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {["Standard Nightly", "Corporate", "Group", "Day Rest"].map((plan) => (
+                    <SelectItem key={plan} value={plan}>
+                      {plan}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
             </div>
             <div>
               <Label htmlFor="amount-paid">Amount paid</Label>
@@ -707,6 +873,32 @@ function AddReservationDialog({
                 </SelectContent>
               </Select>
             </div>
+            <label className="col-span-2 flex items-center gap-2 rounded-lg border p-3 text-sm">
+              <input
+                type="checkbox"
+                checked={companyRoomBill}
+                onChange={(event) => setCompanyRoomBill(event.target.checked)}
+              />
+              Bill accommodation to a company; guest remains responsible for extras
+            </label>
+            {companyRoomBill && (
+              <div className="col-span-2">
+                <Label htmlFor="company-name">Company name</Label>
+                <Input
+                  id="company-name"
+                  value={companyName}
+                  onChange={(event) => setCompanyName(event.target.value)}
+                />
+              </div>
+            )}
+            <label className="col-span-2 flex items-center gap-2 rounded-lg border p-3 text-sm">
+              <input
+                type="checkbox"
+                checked={breakfastIncluded}
+                onChange={(event) => setBreakfastIncluded(event.target.checked)}
+              />
+              Breakfast included for this stay
+            </label>
             {balance > 0 && (
               <>
                 <div>
@@ -764,8 +956,11 @@ function AddReservationDialog({
             disabled={
               !guest.trim() ||
               (selectedRooms.length > 1 && (!phone.trim() || Number(n) < selectedRooms.length)) ||
-              outD <= inD ||
+              outD < inD ||
+              (outD === inD && ratePlan !== "Day Rest") ||
+              (ratePlan === "Day Rest" && outD !== inD) ||
               paid > groupTotal ||
+              (companyRoomBill && !companyName.trim()) ||
               (balance > 0 && (!dueDate || !reason.trim()))
             }
             onClick={async () => {
@@ -785,6 +980,10 @@ function AddReservationDialog({
                           room_number,
                           total_amount: total,
                         })),
+                        rate_plan: ratePlan,
+                        company_name: companyName,
+                        company_room_bill: companyRoomBill,
+                        breakfast_included: breakfastIncluded,
                         amount_paid: paid,
                         payment_method: paymentMethod,
                         payment_due_date: dueDate,
@@ -800,6 +999,10 @@ function AddReservationDialog({
                           check_out_time: outTime,
                           num_guests: Number(n) || 1,
                           total_amount: total,
+                          rate_plan: ratePlan,
+                          company_name: companyName,
+                          company_room_bill: companyRoomBill,
+                          breakfast_included: breakfastIncluded,
                           amount_paid: paid,
                           payment_plan: paymentPlanFor(paid, total),
                           payment_method: paymentMethod,
@@ -855,6 +1058,10 @@ function AddReservationDialog({
               setReason("");
               setSelectedRooms([]);
               setBookingSource("Phone");
+              setRatePlan("Standard Nightly");
+              setCompanyName("");
+              setCompanyRoomBill(false);
+              setBreakfastIncluded(false);
               onOpenChange(false);
             }}
           >

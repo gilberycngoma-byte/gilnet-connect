@@ -1,0 +1,17 @@
+node_modules/
+dist/
+dist-ssr/
+release/
+android/
+.netlify/
+.output/
+.vercel/
+.env
+.env.*
+*.local
+*.apk
+*.aab
+*.exe
+*.blockmap
+*.keystore
+*.jks

@@ -28,6 +28,7 @@ import {
   canViewStockCheck,
   completeSetup,
   createAdmin,
+  getPendingAdminSignup,
   getPendingPropertySetup,
   getRemembered,
   getQuickSwitchUsers,
@@ -160,6 +161,13 @@ const input = {
 };
 
 describe("createAdmin", () => {
+  it("requires a property code before creating an Auth account", async () => {
+    await expect(createAdmin({ ...input, code: "  " })).rejects.toThrow(
+      "Enter a property code before creating the administrator account.",
+    );
+    expect(signUp).not.toHaveBeenCalled();
+  });
+
   it("clears pending setup data when sign-up fails", async () => {
     signUp.mockResolvedValue({
       data: { session: null },
@@ -169,6 +177,7 @@ describe("createAdmin", () => {
     await expect(createAdmin(input)).rejects.toThrow("Too many requests");
     expect(sessionStorage.getItem("gilnet_pending_setup")).toBeNull();
     expect(sessionStorage.getItem("gilnet_pending_code")).toBeNull();
+    expect(sessionStorage.getItem("gilnet_pending_admin_signup")).toBeNull();
   });
 
   it("preserves pending setup when the confirmation email cannot be sent", async () => {
@@ -180,6 +189,10 @@ describe("createAdmin", () => {
     await expect(createAdmin(input)).rejects.toThrow("Error sending confirmation email");
     expect(sessionStorage.getItem("gilnet_pending_setup")).toBe(JSON.stringify(property));
     expect(sessionStorage.getItem("gilnet_pending_code")).toBe("TEST001");
+    expect(getPendingAdminSignup()).toEqual({
+      email: "admin@example.com",
+      emailDeliveryFailed: true,
+    });
   });
 
   it("preserves setup data while email confirmation is pending", async () => {
@@ -191,6 +204,10 @@ describe("createAdmin", () => {
     await expect(createAdmin(input)).resolves.toEqual({ signedIn: false, confirmation: "email" });
     expect(sessionStorage.getItem("gilnet_pending_setup")).toBe(JSON.stringify(property));
     expect(sessionStorage.getItem("gilnet_pending_code")).toBe("TEST001");
+    expect(getPendingAdminSignup()).toEqual({
+      email: "admin@example.com",
+      emailDeliveryFailed: false,
+    });
   });
 
   it("restores pending property setup after confirmation", async () => {
@@ -222,6 +239,10 @@ describe("createAdmin", () => {
 describe("property billing contact setup", () => {
   it("creates a property's billing contact separately from the admin login email", async () => {
     rpc.mockResolvedValue({ error: null });
+    sessionStorage.setItem(
+      "gilnet_pending_admin_signup",
+      JSON.stringify({ email: "admin@example.com", emailDeliveryFailed: false }),
+    );
 
     await completeSetup("test001", {
       ...property,
@@ -237,6 +258,7 @@ describe("property billing contact setup", () => {
       p_billing_email: "billing@test-property.example",
       p_property_type: "Apartments",
     });
+    expect(sessionStorage.getItem("gilnet_pending_admin_signup")).toBeNull();
   });
 
   it("defaults the property type for legacy setup data", async () => {

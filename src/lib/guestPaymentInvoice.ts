@@ -32,19 +32,25 @@ export async function generateGuestPaymentInvoicePdf(
     payment.accommodation_total ??
     Math.min(payment.folio_total ?? reservation.total_amount, reservation.total_amount);
   const additionalCharges = Math.max(0, (payment.folio_total ?? accommodation) - accommodation);
+  const companyPayment = payment.billing_party === "Company";
 
   doc.setFont("helvetica", "bold");
   doc.setFontSize(15);
   doc.text(propertyName, pageWidth / 2, 16, { align: "center", maxWidth: pageWidth - 24 });
   doc.setFontSize(12);
-  doc.text("GUEST PAYMENT INVOICE", pageWidth / 2, 25, { align: "center" });
+  doc.text(
+    companyPayment ? "COMPANY ACCOMMODATION INVOICE" : "GUEST PAYMENT INVOICE",
+    pageWidth / 2,
+    25,
+    { align: "center" },
+  );
 
   doc.setFont("helvetica", "normal");
   doc.setFontSize(9);
   doc.text(`Invoice No: ${invoiceNo}`, 12, 35);
   doc.text(`Paid on: ${new Date(payment.date).toLocaleString()}`, 12, 41);
   doc.text(
-    `${payment.group_id ? "Group" : "Guest"}: ${payment.group_name ?? payment.guest_name ?? reservation.guest_name}`,
+    `${companyPayment ? "Company" : payment.group_id ? "Group" : "Guest"}: ${payment.company_name ?? payment.group_name ?? payment.guest_name ?? reservation.guest_name}`,
     12,
     47,
   );
@@ -63,7 +69,7 @@ export async function generateGuestPaymentInvoicePdf(
       ...(additionalCharges > 0
         ? [["Restaurant and other room charges", money(additionalCharges)]]
         : []),
-      ["Payment received", money(payment.amount)],
+      [companyPayment ? "Company payment received" : "Payment received", money(payment.amount)],
       ["Balance after payment", money(payment.balance_after ?? 0)],
     ],
     theme: "grid",
@@ -86,6 +92,6 @@ export async function generateGuestPaymentInvoicePdf(
   return {
     doc,
     invoiceNumber: invoiceNo,
-    filename: `${invoiceNo.replace(/[^\w-]+/g, "_")}_Guest_Payment_Invoice.pdf`,
+    filename: `${invoiceNo.replace(/[^\w-]+/g, "_")}_${companyPayment ? "Company_Invoice" : "Guest_Payment_Invoice"}.pdf`,
   };
 }

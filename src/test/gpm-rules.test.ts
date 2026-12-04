@@ -5,8 +5,14 @@ import {
   addRoom,
   addReservation,
   addReservationGroup,
+  confirmCheckIn,
   confirmCheckInGroup,
+  correctMisappliedPayment,
   nextRoomNumber,
+  moveReservation,
+  relocateCheckedInGuest,
+  swapReservationRooms,
+  recordCompanyPayment,
   recordGroupPayment,
   recordPayment,
   reservationDateRangesOverlap,
@@ -20,10 +26,13 @@ import {
   createMenuItem,
   deleteSale,
   orderTotal,
+  postHousekeepingMinibar,
   roomFolio,
   saleRevenue,
   settleTableBill,
+  settleTableOrders,
   settleOrder,
+  transferTableOrders,
   SERVICES,
   type Sale,
   updateMenuItem,
@@ -51,6 +60,7 @@ describe("GPM operational rules", () => {
     write(keys.sales("TEST"), []);
     write(keys.reservations("TEST"), []);
     write(keys.payments("TEST"), []);
+    write(keys.nightAuditReports("TEST"), []);
     write(keys.teamRosters("TEST"), []);
     write(keys.property("TEST"), {
       name: "Test Lodge",
@@ -65,6 +75,345 @@ describe("GPM operational rules", () => {
     expect(
       reservationDateRangesOverlap("2026-11-21", "2026-11-23", "2026-11-23", "2026-11-25"),
     ).toBe(false);
+  });
+  it("allows same-day Day Rest reservations and blocks same-day room conflicts", () => {
+    const dayRest = addReservation({
+      guest_name: "Day guest",
+      check_in_date: "2030-07-12",
+      check_out_date: "2030-07-12",
+      num_guests: 1,
+      total_amount: 30,
+      preferred_room: "1",
+      payment_plan: "Full",
+      amount_paid: 30,
+      payment_method: "Cash",
+      rate_plan: "Day Rest",
+    });
+
+    expect(dayRest.rate_plan).toBe("Day Rest");
+    expect(() =>
+      addReservation({
+        guest_name: "Conflicting guest",
+        check_in_date: "2030-07-12",
+        check_out_date: "2030-07-13",
+        num_guests: 1,
+        total_amount: 40,
+        preferred_room: "1",
+        payment_plan: "Full",
+        amount_paid: 40,
+      }),
+    ).toThrow("already has a booking");
+    expect(() =>
+      addReservation({
+        guest_name: "Invalid day guest",
+        check_in_date: "2030-07-12",
+        check_out_date: "2030-07-13",
+        num_guests: 1,
+        total_amount: 30,
+        preferred_room: null,
+        payment_plan: "Full",
+        amount_paid: 30,
+        rate_plan: "Day Rest",
+      }),
+    ).toThrow("Day Rest bookings must be same-day");
+  });
+  it("moves only reserved bookings into conflict-free rooms and dates", () => {
+    write(keys.rooms("TEST"), [
+      { number: "1", status: "Available" },
+      { number: "2", status: "Available" },
+    ]);
+    const reservation = addReservation({
+      guest_name: "Move guest",
+      check_in_date: "2030-08-01",
+      check_out_date: "2030-08-03",
+      num_guests: 1,
+      total_amount: 100,
+      preferred_room: "1",
+      payment_plan: "Full",
+      amount_paid: 100,
+    });
+    const moved = moveReservation(reservation, "2", "2030-08-10");
+    expect(moved).toMatchObject({
+      preferred_room: "2",
+      check_in_date: "2030-08-10",
+      check_out_date: "2030-08-12",
+    });
+  });
+  it("moves a reserved booking to another room without changing its dates", () => {
+    write(keys.rooms("TEST"), [
+      { number: "1", status: "Available" },
+      { number: "2", status: "Available" },
+    ]);
+    const reservation = addReservation({
+      guest_name: "Room move guest",
+      check_in_date: "2030-08-01",
+      check_out_date: "2030-08-03",
+      num_guests: 1,
+      total_amount: 100,
+      preferred_room: "1",
+      payment_plan: "Full",
+      amount_paid: 100,
+    });
+
+    const moved = moveReservation(reservation, "2", reservation.check_in_date);
+
+    expect(moved).toMatchObject({
+      preferred_room: "2",
+      check_in_date: "2030-08-01",
+      check_out_date: "2030-08-03",
+    });
+  });
+  it("relocates an in-house guest and marks the vacated room dirty", () => {
+    write(keys.rooms("TEST"), [
+      { number: "1", status: "Available" },
+      { number: "2", status: "Available" },
+    ]);
+    const reservation = addReservation({
+      guest_name: "In-house guest",
+      check_in_date: "2030-08-01",
+      check_out_date: "2030-08-03",
+      num_guests: 2,
+      total_amount: 100,
+      preferred_room: "1",
+      payment_plan: "Full",
+      amount_paid: 100,
+    });
+    confirmCheckIn(reservation, "1");
+    const checkedIn = (
+      JSON.parse(localStorage.getItem(keys.reservations("TEST")) ?? "[]") as Reservation[]
+    ).find((item) => item.id === reservation.id);
+    if (!checkedIn) throw new Error("Checked-in reservation was not saved.");
+
+    const moved = relocateCheckedInGuest(checkedIn, "2");
+    const rooms = JSON.parse(localStorage.getItem(keys.rooms("TEST")) ?? "[]") as Array<
+      Record<string, unknown>
+    >;
+
+    expect(moved).toMatchObject({
+      status: "Confirmed Check-In",
+      room_number: "2",
+      preferred_room: "2",
+    });
+    expect(rooms.find((room) => room["number"] === "1")).toMatchObject({
+      status: "Dirty",
+      reservationId: null,
+      guestName: null,
+    });
+    expect(rooms.find((room) => room["number"] === "2")).toMatchObject({
+      status: "Occupied",
+      reservationId: reservation.id,
+      guestName: "In-house guest",
+      pax: 2,
+    });
+  });
+  it("blocks guest relocation when the destination has an overlapping booking", () => {
+    write(keys.rooms("TEST"), [
+      { number: "1", status: "Available" },
+      { number: "2", status: "Available" },
+    ]);
+    const reservation = addReservation({
+      guest_name: "In-house guest",
+      check_in_date: "2030-08-01",
+      check_out_date: "2030-08-03",
+      num_guests: 1,
+      total_amount: 100,
+      preferred_room: "1",
+      payment_plan: "Full",
+      amount_paid: 100,
+    });
+    confirmCheckIn(reservation, "1");
+    const checkedIn = (
+      JSON.parse(localStorage.getItem(keys.reservations("TEST")) ?? "[]") as Reservation[]
+    ).find((item) => item.id === reservation.id);
+    if (!checkedIn) throw new Error("Checked-in reservation was not saved.");
+    addReservation({
+      guest_name: "Next guest",
+      check_in_date: "2030-08-02",
+      check_out_date: "2030-08-04",
+      num_guests: 1,
+      total_amount: 100,
+      preferred_room: "2",
+      payment_plan: "Full",
+      amount_paid: 100,
+    });
+
+    expect(() => relocateCheckedInGuest(checkedIn, "2")).toThrow(
+      "has another booking during the remaining stay",
+    );
+  });
+  it("swaps a checked-in guest with a reserved booking", () => {
+    write(keys.rooms("TEST"), [
+      { number: "1", status: "Available" },
+      { number: "2", status: "Available" },
+    ]);
+    const checkedInReservation = addReservation({
+      guest_name: "In-house guest",
+      check_in_date: "2030-08-01",
+      check_out_date: "2030-08-03",
+      num_guests: 1,
+      total_amount: 100,
+      preferred_room: "1",
+      payment_plan: "Full",
+      amount_paid: 100,
+    });
+    const reservedBooking = addReservation({
+      guest_name: "Arriving guest",
+      check_in_date: "2030-08-02",
+      check_out_date: "2030-08-04",
+      num_guests: 2,
+      total_amount: 100,
+      preferred_room: "2",
+      payment_plan: "Full",
+      amount_paid: 100,
+    });
+    confirmCheckIn(checkedInReservation, "1");
+    const checkedIn = (
+      JSON.parse(localStorage.getItem(keys.reservations("TEST")) ?? "[]") as Reservation[]
+    ).find((item) => item.id === checkedInReservation.id);
+    if (!checkedIn) throw new Error("Checked-in reservation was not saved.");
+
+    const swapped = swapReservationRooms(checkedIn, reservedBooking);
+    const reservations = JSON.parse(
+      localStorage.getItem(keys.reservations("TEST")) ?? "[]",
+    ) as Reservation[];
+    const rooms = JSON.parse(localStorage.getItem(keys.rooms("TEST")) ?? "[]") as Array<
+      Record<string, unknown>
+    >;
+
+    expect(swapped.first).toMatchObject({ room_number: "2", preferred_room: "2" });
+    expect(swapped.second).toMatchObject({ room_number: null, preferred_room: "1" });
+    expect(reservations.find((item) => item.id === reservedBooking.id)).toMatchObject({
+      status: "Reserved",
+      preferred_room: "1",
+    });
+    expect(rooms.find((room) => room["number"] === "1")).toMatchObject({
+      status: "Dirty",
+      reservationId: null,
+    });
+    expect(rooms.find((room) => room["number"] === "2")).toMatchObject({
+      status: "Occupied",
+      reservationId: checkedInReservation.id,
+      guestName: "In-house guest",
+    });
+  });
+  it("swaps the rooms of two checked-in guests", () => {
+    write(keys.rooms("TEST"), [
+      { number: "1", status: "Available" },
+      { number: "2", status: "Available" },
+    ]);
+    const first = addReservation({
+      guest_name: "Guest One",
+      check_in_date: "2030-08-01",
+      check_out_date: "2030-08-04",
+      num_guests: 1,
+      total_amount: 100,
+      preferred_room: "1",
+      payment_plan: "Full",
+      amount_paid: 100,
+    });
+    const second = addReservation({
+      guest_name: "Guest Two",
+      check_in_date: "2030-08-02",
+      check_out_date: "2030-08-05",
+      num_guests: 1,
+      total_amount: 100,
+      preferred_room: "2",
+      payment_plan: "Full",
+      amount_paid: 100,
+    });
+    confirmCheckIn(first, "1");
+    confirmCheckIn(second, "2");
+    const checkedIn = JSON.parse(
+      localStorage.getItem(keys.reservations("TEST")) ?? "[]",
+    ) as Reservation[];
+
+    swapReservationRooms(checkedIn[0]!, checkedIn[1]!);
+
+    const rooms = JSON.parse(localStorage.getItem(keys.rooms("TEST")) ?? "[]") as Array<
+      Record<string, unknown>
+    >;
+    expect(rooms.find((room) => room["number"] === "1")).toMatchObject({
+      status: "Occupied",
+      reservationId: second.id,
+      guestName: "Guest Two",
+    });
+    expect(rooms.find((room) => room["number"] === "2")).toMatchObject({
+      status: "Occupied",
+      reservationId: first.id,
+      guestName: "Guest One",
+    });
+  });
+  it("blocks room swaps that would conflict with another booking", () => {
+    write(keys.rooms("TEST"), [
+      { number: "1", status: "Available" },
+      { number: "2", status: "Available" },
+    ]);
+    const checkedInReservation = addReservation({
+      guest_name: "In-house guest",
+      check_in_date: "2030-08-01",
+      check_out_date: "2030-08-06",
+      num_guests: 1,
+      total_amount: 100,
+      preferred_room: "1",
+      payment_plan: "Full",
+      amount_paid: 100,
+    });
+    const reservedBooking = addReservation({
+      guest_name: "Arriving guest",
+      check_in_date: "2030-08-06",
+      check_out_date: "2030-08-08",
+      num_guests: 1,
+      total_amount: 100,
+      preferred_room: "2",
+      payment_plan: "Full",
+      amount_paid: 100,
+    });
+    addReservation({
+      guest_name: "Earlier guest",
+      check_in_date: "2030-08-01",
+      check_out_date: "2030-08-06",
+      num_guests: 1,
+      total_amount: 100,
+      preferred_room: "2",
+      payment_plan: "Full",
+      amount_paid: 100,
+    });
+    confirmCheckIn(checkedInReservation, "1");
+    const checkedIn = (
+      JSON.parse(localStorage.getItem(keys.reservations("TEST")) ?? "[]") as Reservation[]
+    ).find((item) => item.id === checkedInReservation.id);
+    if (!checkedIn) throw new Error("Checked-in reservation was not saved.");
+
+    expect(() => swapReservationRooms(checkedIn, reservedBooking)).toThrow(
+      "has another booking during the first stay",
+    );
+  });
+  it("tracks company accommodation payments separately from guest balances", () => {
+    const reservation = addReservation({
+      guest_name: "Company guest",
+      check_in_date: "2030-09-01",
+      check_out_date: "2030-09-02",
+      num_guests: 1,
+      total_amount: 100,
+      preferred_room: null,
+      payment_plan: "Pay Later",
+      amount_paid: 0,
+      payment_due_date: "2030-09-30",
+      payment_reason: "Company invoice",
+      company_room_bill: true,
+      company_name: "Example Corp",
+    });
+    expect(reservationBalance(reservation)).toBe(100);
+    recordCompanyPayment([reservation], 100, "Bank", "");
+    const updated = JSON.parse(
+      localStorage.getItem(keys.reservations("TEST")) ?? "[]",
+    )[0] as Reservation;
+    expect(updated.company_amount_paid).toBe(100);
+    expect(updated.amount_paid).toBe(0);
+    expect(reservationBalance(updated)).toBe(0);
+    expect(() => recordCompanyPayment([updated], 1, "Bank", "")).toThrow(
+      "cannot exceed the outstanding company bill",
+    );
   });
   it("saves the booking source on a new reservation", () => {
     const reservation = addReservation({
@@ -233,6 +582,128 @@ describe("GPM operational rules", () => {
       { amount: 75, invoice_no: "TEST-002", balance_after: 75 },
       { amount: 50, invoice_no: "TEST-001", balance_after: 150 },
     ]);
+  });
+  it("reverses and reapplies a misapplied payment with an auditable reason", () => {
+    const source = addReservation({
+      guest_name: "Wrong guest",
+      check_in_date: "2030-10-01",
+      check_out_date: "2030-10-02",
+      num_guests: 1,
+      total_amount: 100,
+      preferred_room: null,
+      payment_plan: "Pay Later",
+      amount_paid: 0,
+      payment_due_date: "2030-10-02",
+      payment_reason: "Balance on arrival",
+    });
+    const target = addReservation({
+      guest_name: "Correct guest",
+      check_in_date: "2030-10-03",
+      check_out_date: "2030-10-04",
+      num_guests: 1,
+      total_amount: 120,
+      preferred_room: null,
+      payment_plan: "Pay Later",
+      amount_paid: 0,
+      payment_due_date: "2030-10-04",
+      payment_reason: "Balance on arrival",
+    });
+    const original = recordPayment(source, 40, "Cash", "TEST-CORRECTION-001", {
+      total: 100,
+      payment_due_date: "2030-10-02",
+      payment_reason: "Balance on arrival",
+    });
+
+    const result = correctMisappliedPayment(
+      original.id,
+      target.id,
+      "Payment recorded under the wrong guest",
+    );
+    const savedReservations = JSON.parse(
+      localStorage.getItem(keys.reservations("TEST")) ?? "[]",
+    ) as Reservation[];
+    const savedPayments = JSON.parse(localStorage.getItem(keys.payments("TEST")) ?? "[]") as Array<{
+      amount: number;
+      correction_id?: string;
+      correction_of?: string;
+      correction_reason?: string;
+      correction_type?: string;
+      guest_id: string;
+    }>;
+
+    expect(savedReservations.find((reservation) => reservation.id === source.id)?.amount_paid).toBe(
+      0,
+    );
+    expect(savedReservations.find((reservation) => reservation.id === target.id)?.amount_paid).toBe(
+      40,
+    );
+    expect(
+      savedPayments.filter((payment) => payment.correction_id === result.correctionId),
+    ).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          amount: -40,
+          correction_of: original.id,
+          correction_reason: "Payment recorded under the wrong guest",
+          correction_type: "reversal",
+          guest_id: source.id,
+        }),
+        expect.objectContaining({
+          amount: 40,
+          correction_of: original.id,
+          correction_reason: "Payment recorded under the wrong guest",
+          correction_type: "reallocation",
+          guest_id: target.id,
+        }),
+      ]),
+    );
+    expect(() => correctMisappliedPayment(original.id, target.id, "Duplicate correction")).toThrow(
+      "already been corrected",
+    );
+  });
+  it("rejects a payment correction that exceeds the destination guest balance", () => {
+    const source = addReservation({
+      guest_name: "Source guest",
+      check_in_date: "2030-10-05",
+      check_out_date: "2030-10-06",
+      num_guests: 1,
+      total_amount: 100,
+      preferred_room: null,
+      payment_plan: "Pay Later",
+      amount_paid: 0,
+      payment_due_date: "2030-10-06",
+      payment_reason: "Balance on arrival",
+    });
+    const target = addReservation({
+      guest_name: "Destination guest",
+      check_in_date: "2030-10-07",
+      check_out_date: "2030-10-08",
+      num_guests: 1,
+      total_amount: 30,
+      preferred_room: null,
+      payment_plan: "Pay Later",
+      amount_paid: 0,
+      payment_due_date: "2030-10-08",
+      payment_reason: "Balance on arrival",
+    });
+    const original = recordPayment(source, 40, "Cash", "TEST-CORRECTION-002", {
+      total: 100,
+      payment_due_date: "2030-10-06",
+      payment_reason: "Balance on arrival",
+    });
+
+    expect(() => correctMisappliedPayment(original.id, target.id, "Wrong guest selected")).toThrow(
+      "exceeds the destination guest's outstanding balance",
+    );
+    const savedReservations = JSON.parse(
+      localStorage.getItem(keys.reservations("TEST")) ?? "[]",
+    ) as Reservation[];
+    expect(savedReservations.find((reservation) => reservation.id === source.id)?.amount_paid).toBe(
+      40,
+    );
+    expect(savedReservations.find((reservation) => reservation.id === target.id)?.amount_paid).toBe(
+      0,
+    );
   });
   it("records the initial partial reservation payment with its invoice number", () => {
     const reservation = addReservation({
@@ -412,9 +883,15 @@ describe("GPM operational rules", () => {
         reservationId: reservation.id,
       },
     ]);
-    const roomReservation = { ...reservation, room_number: "1" };
+    const roomReservation = {
+      ...reservation,
+      room_number: "1",
+      status: "Confirmed Check-In" as const,
+    };
     write(keys.reservations("TEST"), [roomReservation]);
-    const charge = settleOrder([{ name: "Meal", price: 50, quantity: 1 }], "Room Charge", "1");
+    const charge = settleOrder([{ name: "Meal", price: 50, quantity: 1 }], "Room Charge", "1", {
+      confirmed_guest_name: roomReservation.guest_name,
+    });
 
     recordPayment(roomReservation, 225, "Cash", "ROOM-PAY-1", {
       total: 250,
@@ -473,6 +950,13 @@ describe("GPM operational rules", () => {
   it("does not allow Front Desk to manage users", () =>
     expect(can("Front Desk", "users")).toBe(false));
   it("allows Admin to manage users", () => expect(can("Admin", "users")).toBe(true));
+  it("limits unpaid checkout overrides to management roles", () => {
+    expect(can("Front Desk", "checkout_override")).toBe(false);
+    expect(can("Housekeeping", "checkout_override")).toBe(false);
+    expect(can("Supervisor", "checkout_override")).toBe(false);
+    expect(can("Manager", "checkout_override")).toBe(true);
+    expect(can("Admin", "checkout_override")).toBe(true);
+  });
   it("calculates restaurant quantities", () =>
     expect(orderTotal([{ name: "Meal", price: 25, quantity: 3 }])).toBe(75));
   it("assigns sequential receipt numbers to recorded sales", () => {
@@ -513,6 +997,28 @@ describe("GPM operational rules", () => {
     });
     write(keys.rooms("TEST"), [
       { number: "1", type: "Standard", status: "Occupied", reservationId: "r1" },
+    ]);
+    write(keys.reservations("TEST"), [
+      {
+        id: "r1",
+        property_code: "TEST",
+        guest_name: "Laundry guest",
+        room_number: "1",
+        preferred_room: null,
+        check_in_date: "2030-01-01",
+        check_out_date: "2030-01-02",
+        num_guests: 1,
+        status: "Confirmed Check-In",
+        payment_status: "Paid",
+        total_amount: 0,
+        confirmed_by: "Desk",
+        confirmed_at: "2030-01-01",
+        cancellation_reason: null,
+        noShowReason: null,
+        noShowFee: null,
+        noShowAt: null,
+        created_at: "2030-01-01",
+      },
     ]);
     expect(() =>
       settleOrder([{ name: "Laundry", price: 25, quantity: 1 }], "Room Charge", "1", {
@@ -566,10 +1072,36 @@ describe("GPM operational rules", () => {
       settleOrder([{ name: "Meal", price: 25, quantity: 1 }], "Room Charge", "1"),
     ).toThrow("occupied"));
   it("adds restaurant room charges to the guest folio", () => {
+    const reservation: Reservation = {
+      id: "r1",
+      property_code: "TEST",
+      guest_name: "In-house Guest",
+      room_number: "1",
+      preferred_room: null,
+      check_in_date: "2030-01-01",
+      check_out_date: "2030-01-02",
+      num_guests: 1,
+      status: "Confirmed Check-In",
+      payment_status: "Paid",
+      total_amount: 100,
+      confirmed_by: "Desk",
+      confirmed_at: "2030-01-01",
+      cancellation_reason: null,
+      noShowReason: null,
+      noShowFee: null,
+      noShowAt: null,
+      created_at: "2030-01-01",
+    };
     write(keys.rooms("TEST"), [
       { number: "1", type: "Standard", status: "Occupied", reservationId: "r1" },
     ]);
-    const sale = settleOrder([{ name: "Meal", price: 25, quantity: 2 }], "Room Charge", "1");
+    write(keys.reservations("TEST"), [reservation]);
+    expect(() =>
+      settleOrder([{ name: "Meal", price: 25, quantity: 1 }], "Room Charge", "1"),
+    ).toThrow("Confirm the active guest");
+    const sale = settleOrder([{ name: "Meal", price: 25, quantity: 2 }], "Room Charge", "1", {
+      confirmed_guest_name: reservation.guest_name,
+    });
     expect(roomFolio({ id: "r1", total_amount: 100 } as Reservation, [sale])).toBe(150);
   });
   it("creates table orders and deducts menu stock", () => {
@@ -588,6 +1120,41 @@ describe("GPM operational rules", () => {
       items: [{ stock_tracked: true, stock_department: "Restaurant" }],
     });
     expect(JSON.parse(localStorage.getItem(keys.menu("TEST")) ?? "[]")[0].stock).toBe(3);
+  });
+  it("requires the active guest name before settling a table to a room", () => {
+    const reservation: Reservation = {
+      id: "room-stay",
+      property_code: "TEST",
+      guest_name: "Table Guest",
+      room_number: "8",
+      preferred_room: null,
+      check_in_date: "2030-01-01",
+      check_out_date: "2030-01-02",
+      num_guests: 1,
+      status: "Confirmed Check-In",
+      payment_status: "Paid",
+      total_amount: 0,
+      confirmed_by: "Desk",
+      confirmed_at: "2030-01-01",
+      cancellation_reason: null,
+      noShowReason: null,
+      noShowFee: null,
+      noShowAt: null,
+      created_at: "2030-01-01",
+    };
+    write(keys.reservations("TEST"), [reservation]);
+    write(keys.rooms("TEST"), [
+      { number: "8", type: "Standard", status: "Occupied", reservationId: reservation.id },
+    ]);
+    const order = settleOrder([{ name: "Meal", price: 40, quantity: 1 }], "Pending", "8", {
+      service: "Restaurant",
+      table_number: "2",
+    });
+
+    expect(() => settleTableOrders([order.id], "Room Charge")).toThrow("Confirm the active guest");
+    expect(settleTableOrders([order.id], "Room Charge", reservation.guest_name).method).toBe(
+      "Room Charge",
+    );
   });
   it("keeps Restaurant and Bar items on one unpaid table bill until settlement", () => {
     write(keys.session, {
@@ -650,6 +1217,37 @@ describe("GPM operational rules", () => {
       "Pending orders must belong to a Restaurant or Bar table.",
     );
   });
+  it("supports settling part of a table bill and transferring its remaining orders", () => {
+    const first = settleOrder([{ name: "Meal", price: 80, quantity: 1 }], "Pending", "", {
+      service: "Restaurant",
+      table_number: "4",
+    });
+    const second = settleOrder([{ name: "Drink", price: 20, quantity: 1 }], "Pending", "", {
+      service: "Bar",
+      table_number: "4",
+    });
+
+    expect(settleTableOrders([first.id], "Cash").total).toBe(80);
+    expect(
+      activeTableBills(JSON.parse(localStorage.getItem(keys.sales("TEST")) ?? "[]")),
+    ).toMatchObject([{ table_number: "4", total: 20 }]);
+    expect(transferTableOrders("4", "5").orders).toBe(1);
+    expect(
+      activeTableBills(JSON.parse(localStorage.getItem(keys.sales("TEST")) ?? "[]")),
+    ).toMatchObject([{ table_number: "5", total: 20 }]);
+    expect(second.table_number).toBe("4");
+  });
+  it("blocks local POS sales for a day already closed by Night Audit", () => {
+    write(keys.nightAuditReports("TEST"), [
+      { id: "close-1", date: "2026-11-27", status: "Closed" },
+    ]);
+
+    expect(() =>
+      settleOrder([{ name: "Meal", price: 80, quantity: 1 }], "Cash", "", {
+        date: "2026-11-27",
+      }),
+    ).toThrow("locked by Night Audit");
+  });
   it("adds stock to existing items and edits menu details", () => {
     const item = createMenuItem({ name: "Water", category: "Bar", price: 10, stock: 2 });
     addMenuStock(item.id, 5);
@@ -709,6 +1307,102 @@ describe("GPM operational rules", () => {
     deleteSale(sale.id);
     expect(JSON.parse(localStorage.getItem(keys.menu("TEST")) ?? "[]")[0].stock).toBe(5);
   });
+  it("deducts recipe ingredients per sold quantity and restores them when a sale is voided", () => {
+    const steak = createMenuItem({
+      name: "T-bone steak",
+      category: "Restaurant",
+      price: 0,
+      stock: 4,
+      is_ingredient: true,
+    });
+    const oil = createMenuItem({
+      name: "Cooking oil (ml)",
+      category: "Restaurant",
+      price: 0,
+      stock: 100,
+      is_ingredient: true,
+    });
+    const plate = createMenuItem({
+      name: "T-bone plate",
+      category: "Restaurant",
+      price: 300,
+      stock: 0,
+    });
+    updateMenuItem(plate.id, {
+      name: plate.name,
+      category: plate.category,
+      price: plate.price,
+      recipe: [
+        { ingredient_id: steak.id, quantity: 1 },
+        { ingredient_id: oil.id, quantity: 20 },
+      ],
+    });
+
+    const sale = settleOrder(
+      [{ name: plate.name, menu_item_id: plate.id, price: plate.price, quantity: 2 }],
+      "Cash",
+      "",
+    );
+    const menuAfterSale = JSON.parse(localStorage.getItem(keys.menu("TEST")) ?? "[]") as Array<{
+      id: string;
+      stock: number;
+    }>;
+    expect(menuAfterSale.find((item) => item.id === steak.id)?.stock).toBe(2);
+    expect(menuAfterSale.find((item) => item.id === oil.id)?.stock).toBe(60);
+
+    deleteSale(sale.id);
+    const menuAfterVoid = JSON.parse(localStorage.getItem(keys.menu("TEST")) ?? "[]") as Array<{
+      id: string;
+      stock: number;
+    }>;
+    expect(menuAfterVoid.find((item) => item.id === steak.id)?.stock).toBe(4);
+    expect(menuAfterVoid.find((item) => item.id === oil.id)?.stock).toBe(100);
+  });
+  it("does not partially deduct recipe stock when an ingredient is insufficient", () => {
+    const first = createMenuItem({
+      name: "First ingredient",
+      category: "Restaurant",
+      price: 0,
+      stock: 1,
+      is_ingredient: true,
+    });
+    const missing = createMenuItem({
+      name: "Missing ingredient",
+      category: "Restaurant",
+      price: 0,
+      stock: 0,
+      is_ingredient: true,
+    });
+    const dish = createMenuItem({
+      name: "Recipe dish",
+      category: "Restaurant",
+      price: 50,
+      stock: 0,
+    });
+    updateMenuItem(dish.id, {
+      name: dish.name,
+      category: dish.category,
+      price: dish.price,
+      recipe: [
+        { ingredient_id: first.id, quantity: 1 },
+        { ingredient_id: missing.id, quantity: 1 },
+      ],
+    });
+
+    expect(() =>
+      settleOrder(
+        [{ name: dish.name, menu_item_id: dish.id, price: dish.price, quantity: 1 }],
+        "Cash",
+        "",
+      ),
+    ).toThrow("Not enough stock");
+    const menu = JSON.parse(localStorage.getItem(keys.menu("TEST")) ?? "[]") as Array<{
+      id: string;
+      stock: number;
+    }>;
+    expect(menu.find((item) => item.id === first.id)?.stock).toBe(1);
+    expect(menu.find((item) => item.id === missing.id)?.stock).toBe(0);
+  });
   it("rejects a sale when tracked stock is insufficient", () => {
     write(keys.menu("TEST"), [
       { id: "m1", name: "Chicken", category: "Restaurant", price: 120, stock: 1 },
@@ -718,5 +1412,78 @@ describe("GPM operational rules", () => {
     ).toThrow("Not enough stock");
     expect(JSON.parse(localStorage.getItem(keys.sales("TEST")) ?? "[]")).toHaveLength(0);
     expect(JSON.parse(localStorage.getItem(keys.menu("TEST")) ?? "[]")[0].stock).toBe(1);
+  });
+  it("verifies and posts a housekeeping minibar report once to the active guest folio", () => {
+    const today = new Date().toISOString().slice(0, 10);
+    write(keys.rooms("TEST"), [{ number: "12", status: "Occupied", reservationId: "stay-1" }]);
+    write(keys.reservations("TEST"), [
+      {
+        id: "stay-1",
+        property_code: "TEST",
+        guest_name: "Taylor Guest",
+        room_number: "12",
+        preferred_room: null,
+        check_in_date: today,
+        check_out_date: today,
+        num_guests: 1,
+        status: "Confirmed Check-In",
+        payment_status: "Paid",
+        total_amount: 0,
+        confirmed_by: "Tester",
+        confirmed_at: today,
+        cancellation_reason: null,
+        noShowReason: null,
+        noShowFee: null,
+        noShowAt: null,
+        created_at: today,
+      },
+    ]);
+    write(keys.menu("TEST"), [
+      {
+        id: "water",
+        name: "Bottled water",
+        category: "Minibar",
+        price: 15,
+        stock: 5,
+        is_minibar: true,
+      },
+    ]);
+    write(keys.housekeepingReports("TEST"), [
+      {
+        id: "hk-1",
+        property_code: "TEST",
+        room_number: "12",
+        work_date: today,
+        shift: "Morning",
+        stay_type: "Service",
+        assigned_to: "Alex",
+        worked_by: "Alex",
+        completed_tasks: ["Check minibar"],
+        amenities: {},
+        room_issues: [],
+        minibar_consumed: [
+          { menu_item_id: "water", item_name: "Bottled water", quantity: 2, unit_price: 15 },
+        ],
+        recorded_at: today,
+      },
+    ]);
+
+    expect(() => postHousekeepingMinibar("hk-1", "12", "Wrong Guest")).toThrow(
+      "active guest or group name",
+    );
+    expect(() => postHousekeepingMinibar("hk-1", "12", "Taylor Guest")).not.toThrow();
+    const sale = JSON.parse(localStorage.getItem(keys.sales("TEST")) ?? "[]")[0] as Sale;
+    expect(sale).toMatchObject({
+      service: "Minibar",
+      method: "Room Charge",
+      room_number: "12",
+      source_housekeeping_report_id: "hk-1",
+      total: 30,
+    });
+    expect(JSON.parse(localStorage.getItem(keys.menu("TEST")) ?? "[]")[0].stock).toBe(3);
+
+    postHousekeepingMinibar("hk-1", "12", "Taylor Guest");
+    expect(JSON.parse(localStorage.getItem(keys.sales("TEST")) ?? "[]")).toHaveLength(1);
+    expect(JSON.parse(localStorage.getItem(keys.menu("TEST")) ?? "[]")[0].stock).toBe(3);
   });
 });

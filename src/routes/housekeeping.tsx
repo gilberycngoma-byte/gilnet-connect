@@ -8,6 +8,8 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useSession } from "@/lib/auth";
 import { keys, uid, useStored, write } from "@/lib/db";
+import { money } from "@/lib/payments";
+import type { MenuItem } from "@/lib/restaurant";
 import type {
   HousekeepingTask,
   HousekeepingShiftReport,
@@ -108,6 +110,7 @@ function Housekeeping() {
   const tasks = useStored<HousekeepingTask[]>(keys.housekeepingTasks(code), []);
   const shiftReports = useStored<HousekeepingShiftReport[]>(keys.housekeepingReports(code), []);
   const lostFound = useStored<LostFoundItem[]>(keys.lostFound(code), []);
+  const menu = useStored<MenuItem[]>(keys.menu(code), []);
   const [search, setSearch] = useState("");
   const [taskRoom, setTaskRoom] = useState("");
   const [taskText, setTaskText] = useState<HousekeepingTask["task"]>("Clean Room");
@@ -124,6 +127,7 @@ function Housekeeping() {
   const [workedBy, setWorkedBy] = useState(session?.user_name ?? "");
   const [completedTasks, setCompletedTasks] = useState<string[]>([]);
   const [amenityQuantities, setAmenityQuantities] = useState<Record<string, number>>({});
+  const [minibarQuantities, setMinibarQuantities] = useState<Record<string, number>>({});
   const [otherIssueName, setOtherIssueName] = useState("");
   const [roomIssueStatuses, setRoomIssueStatuses] = useState<
     Record<string, "" | "Damaged" | "Missing">
@@ -247,6 +251,19 @@ function Housekeeping() {
           item: item === "Other item" && otherIssueName.trim() ? otherIssueName.trim() : item,
           condition,
         })),
+      minibar_consumed: menu.flatMap((item) => {
+        const quantity = minibarQuantities[item.id] ?? 0;
+        return item.is_minibar && quantity > 0
+          ? [
+              {
+                menu_item_id: item.id,
+                item_name: item.name,
+                quantity,
+                unit_price: item.price,
+              },
+            ]
+          : [];
+      }),
       recorded_at: new Date().toISOString(),
     };
     write(keys.housekeepingReports(code), [report, ...shiftReports]);
@@ -258,6 +275,7 @@ function Housekeeping() {
     }
     setCompletedTasks([]);
     setAmenityQuantities({});
+    setMinibarQuantities({});
     setRoomIssueStatuses({});
     setOtherIssueName("");
     toast.success(`Room ${workRoom} shift report saved`);
@@ -335,14 +353,9 @@ function Housekeeping() {
                       </Button>
                     )}
                     {room.status === "Out of Order" && (
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        className="mt-3 w-full"
-                        onClick={() => setRoomStatus(room.number, "Available")}
-                      >
-                        Back to Vacant
-                      </Button>
+                      <p className="mt-3 text-xs text-muted-foreground">
+                        Maintenance must release this room before cleaning.
+                      </p>
                     )}
                   </article>
                 ))}
@@ -515,6 +528,46 @@ function Housekeeping() {
                   </label>
                 ))}
               </div>
+            </fieldset>
+            <fieldset>
+              <legend className="mb-2 text-sm font-medium">
+                Minibar check (items to review at Front Desk)
+              </legend>
+              {!menu.some((item) => item.is_minibar) ? (
+                <p className="text-sm text-muted-foreground">
+                  No minibar items are configured in menu and stock.
+                </p>
+              ) : (
+                <div className="grid gap-2 sm:grid-cols-2">
+                  {menu
+                    .filter((item) => item.is_minibar)
+                    .map((item) => (
+                      <label
+                        key={item.id}
+                        className="flex items-center justify-between gap-2 text-sm"
+                      >
+                        <span>
+                          {item.name} · {money(item.price)}
+                          {item.stock != null ? ` · stock ${item.stock}` : ""}
+                        </span>
+                        <Input
+                          aria-label={`${item.name} consumed quantity`}
+                          className="h-8 w-20"
+                          type="number"
+                          min="0"
+                          step="1"
+                          value={minibarQuantities[item.id] ?? 0}
+                          onChange={(event) =>
+                            setMinibarQuantities((current) => ({
+                              ...current,
+                              [item.id]: Math.max(0, Math.floor(Number(event.target.value) || 0)),
+                            }))
+                          }
+                        />
+                      </label>
+                    ))}
+                </div>
+              )}
             </fieldset>
             <fieldset>
               <legend className="mb-2 text-sm font-medium">Missing or damaged room items</legend>

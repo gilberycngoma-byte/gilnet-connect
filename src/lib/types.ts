@@ -111,6 +111,8 @@ export type GuestProfile = {
   full_name: string;
   phone: string;
   id_number?: string | null;
+  id_type?: "NRC" | "Passport" | "Other" | null;
+  company_name?: string | null;
   email?: string | null;
   address?: string | null;
   total_stays: number;
@@ -121,6 +123,7 @@ export type GuestProfile = {
   blacklist: boolean;
   vip: boolean;
   document_url?: string | null;
+  document_path?: string | null;
   created_at: string;
 };
 
@@ -153,6 +156,51 @@ export type PaymentRecord = {
   reservation_ids?: string[];
   room_numbers?: string[];
   accommodation_total?: number;
+  billing_party?: "Guest" | "Company";
+  company_name?: string | null;
+  correction_id?: string;
+  correction_of?: string;
+  correction_type?: "reversal" | "reallocation";
+  correction_reason?: string;
+};
+
+export type TenderTotals = {
+  Cash: number;
+  Mobile: number;
+  Card: number;
+  Bank: number;
+};
+
+export type CashHandover = {
+  id: string;
+  property_code?: string;
+  date: string;
+  shift?: "Morning" | "Afternoon" | "Night";
+  staff?: string;
+  expected?: TenderTotals;
+  actual?: TenderTotals;
+  variance?: TenderTotals;
+  status: string;
+  notes?: string;
+  created_at?: string;
+  cash_total?: number;
+};
+
+export type NightAuditReport = {
+  id: string;
+  property_code?: string;
+  date: string;
+  rooms_sold: number;
+  occupancy: number;
+  revenue: number;
+  check_ins: number;
+  check_outs: number;
+  expected?: TenderTotals;
+  actual?: TenderTotals;
+  variance?: TenderTotals;
+  status?: "Closed";
+  closed_at?: string;
+  closed_by?: string;
 };
 
 export type TeamMember = {
@@ -206,6 +254,15 @@ export type HousekeepingShiftReport = {
   completed_tasks: string[];
   amenities: Record<string, number>;
   room_issues: Array<{ item: string; condition: "Damaged" | "Missing" }>;
+  minibar_consumed?: Array<{
+    menu_item_id: string;
+    item_name: string;
+    quantity: number;
+    unit_price: number;
+  }>;
+  minibar_sale_id?: string | null;
+  minibar_posted_at?: string | null;
+  minibar_posted_by?: string | null;
   recorded_at: string;
 };
 
@@ -290,6 +347,7 @@ export type ReservationStatus =
 export const BOOKING_SOURCES = ["Phone", "Booking.com", "WhatsApp", "Walk-in", "Other"] as const;
 export type BookingSource = (typeof BOOKING_SOURCES)[number];
 export type PaymentPlan = "Full" | "Partial" | "Pay Later";
+export type RatePlan = "Standard Nightly" | "Corporate" | "Group" | "Day Rest";
 export type StayExtension = {
   from_date: string;
   from_time: string | null;
@@ -329,6 +387,12 @@ export type Reservation = {
   created_at: string;
   // Front-desk walk-in details (optional for older records).
   booking_source?: BookingSource;
+  rate_plan?: RatePlan;
+  company_name?: string | null;
+  company_room_bill?: boolean;
+  company_amount_paid?: number;
+  breakfast_included?: boolean;
+  check_in_time?: string | null;
   phone?: string | null;
   rate?: number | null;
   amount_paid?: number | null;
