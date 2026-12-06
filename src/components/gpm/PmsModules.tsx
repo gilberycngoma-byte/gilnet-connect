@@ -26,6 +26,7 @@ import {
 } from "@/components/ui/select";
 import { can, canManageStock, useSession } from "@/lib/auth";
 import { keys, uid, useStored, write } from "@/lib/db";
+import { manageStaff } from "@/lib/staff.functions";
 import {
   expectedTenderTotals,
   parseTenderTotals,
@@ -44,6 +45,7 @@ import {
   type PaymentRecord,
   type Reservation,
   type Room,
+  type User,
 } from "@/lib/types";
 import { saleRevenue, settleOrder, type MenuItem, type Sale } from "@/lib/restaurant";
 import {
@@ -1814,6 +1816,14 @@ export function NightAuditModule() {
   const sales = useStored<Sale[]>(keys.sales(code), []);
   const payments = useStored<PaymentRecord[]>(keys.payments(code), []);
   const reports = useStored<NightAuditReport[]>(keys.nightAuditReports(code), []);
+  const canAssignNightAudit = ["Admin", "property_admin", "super_admin"].includes(
+    session?.role ?? "",
+  );
+  const [nightAuditStaff, setNightAuditStaff] = useState<User[]>([]);
+  const [assignedStaffIds, setAssignedStaffIds] = useState<[string, string]>(["none", "none"]);
+  const [loadingAssignments, setLoadingAssignments] = useState(false);
+  const [savingAssignments, setSavingAssignments] = useState(false);
+  const [assignmentError, setAssignmentError] = useState("");
   const auditDate = propertyLocalDate(new Date());
   const [actualInputs, setActualInputs] = useState<Record<TenderChannel, string>>({
     Cash: "",
@@ -1838,6 +1848,89 @@ export function NightAuditModule() {
       ? propertyLocalDate(new Date(reservation.checked_out_at)) === auditDate
       : reservation.status === "Checked-Out" && reservation.check_out_date === auditDate,
   ).length;
+
+  useEffect(() => {
+    if (!canAssignNightAudit || !code) return;
+    let active = true;
+    const loadAssignments = async () => {
+      setLoadingAssignments(true);
+      setAssignmentError("");
+      try {
+        const [staff, assignments] = await Promise.all([
+          manageStaff({ data: { action: "list" } }),
+          supabase
+            .from("night_audit_assignees")
+            .select("user_id")
+            .eq("property_code", code)
+            .order("assigned_at"),
+        ]);
+        if (assignments.error) throw assignments.error;
+        if (!active) return;
+        const eligibleStaff = staff.filter(
+          (member) =>
+            member.isStaffMember &&
+            ![
+              "Admin",
+              "Manager",
+              "Supervisor",
+              "super_admin",
+              "property_admin",
+              "property_manager",
+            ].includes(member.role),
+        );
+        setNightAuditStaff(eligibleStaff);
+        const eligibleIds = new Set(eligibleStaff.map((member) => member.id));
+        const assignedIds = assignments.data
+          .map((assignment) => assignment.user_id)
+          .filter((userId) => eligibleIds.has(userId))
+          .slice(0, 2);
+        setAssignedStaffIds([assignedIds[0] ?? "none", assignedIds[1] ?? "none"]);
+      } catch (error) {
+        if (!active) return;
+        setAssignmentError(
+          error instanceof Error ? error.message : "Could not load Night Audit assignments.",
+        );
+      } finally {
+        if (active) setLoadingAssignments(false);
+      }
+    };
+    void loadAssignments();
+    return () => {
+      active = false;
+    };
+  }, [canAssignNightAudit, code]);
+
+  const saveNightAuditAssignments = async () => {
+    setSavingAssignments(true);
+    setAssignmentError("");
+    try {
+      const { error } = await supabase.rpc("gpm_set_night_audit_assignees", {
+        p_user_ids: assignedStaffIds.filter((id) => id !== "none"),
+      });
+      if (error) throw error;
+      toast.success("Night Audit assignments saved.");
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : "Could not save Night Audit assignments.";
+      setAssignmentError(message);
+      toast.error(message);
+    } finally {
+      setSavingAssignments(false);
+    }
+  };
+
+  const changeNightAuditAssignee = (index: 0 | 1, userId: string) => {
+    const otherIndex = index === 0 ? 1 : 0;
+    if (userId !== "none" && assignedStaffIds[otherIndex] === userId) {
+      toast.error("Choose a different staff member for each assignment.");
+      return;
+    }
+    setAssignedStaffIds((current) => {
+      const next: [string, string] = [...current];
+      next[index] = userId;
+      return next;
+    });
+  };
 
   const runAudit = () => {
     if (reports.some((report) => report.date === auditDate)) {
@@ -1879,6 +1972,63 @@ export function NightAuditModule() {
         <h1 className="mt-2 text-3xl font-semibold">Night Audit</h1>
       </div>
       <section className="rounded-2xl border bg-card p-6">
+        {canAssignNightAudit && (
+          <section className="mb-6 rounded-xl border p-4">
+            <h2 className="font-semibold">Night Audit staff assignments</h2>
+            <p className="mt-1 text-sm text-muted-foreground">
+              Assign up to two active staff members as primary and backup. Either may close the
+              Night Audit; closed reports remain immutable.
+            </p>
+            {assignmentError && (
+              <p role="alert" className="mt-3 text-sm text-destructive">
+                {assignmentError}
+              </p>
+            )}
+            {loadingAssignments ? (
+              <p className="mt-3 text-sm text-muted-foreground">Loading assignments…</p>
+            ) : (
+              <div className="mt-4 grid gap-3 sm:grid-cols-2">
+                {(["Primary staff member", "Backup staff member"] as const).map((label, index) => {
+                  const slot = index as 0 | 1;
+                  const otherId = assignedStaffIds[slot === 0 ? 1 : 0];
+                  return (
+                    <div key={label} className="space-y-1">
+                      <Label>{label}</Label>
+                      <Select
+                        value={assignedStaffIds[slot]}
+                        onValueChange={(value) => changeNightAuditAssignee(slot, value)}
+                      >
+                        <SelectTrigger aria-label={label}>
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="none">Not assigned</SelectItem>
+                          {nightAuditStaff
+                            .filter(
+                              (member) =>
+                                member.id === assignedStaffIds[slot] || member.id !== otherId,
+                            )
+                            .map((member) => (
+                              <SelectItem key={member.id} value={member.id}>
+                                {member.name} · {member.role}
+                              </SelectItem>
+                            ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+            <Button
+              className="mt-4"
+              onClick={() => void saveNightAuditAssignments()}
+              disabled={loadingAssignments || savingAssignments || !!assignmentError}
+            >
+              {savingAssignments ? "Saving assignments…" : "Save Night Audit assignments"}
+            </Button>
+          </section>
+        )}
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
           {[
             ["Rooms sold", occupied],

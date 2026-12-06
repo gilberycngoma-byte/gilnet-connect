@@ -5,6 +5,7 @@ import { tanstackStart } from "@tanstack/react-start/plugin/vite";
 import netlify from "@netlify/vite-plugin-tanstack-start";
 import { nitro } from "nitro/vite";
 import { writeFile } from "node:fs/promises";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, URL } from "node:url";
 import type { Plugin as PostCSSPlugin } from "postcss";
@@ -21,17 +22,25 @@ const flattenCascadeLayers: PostCSSPlugin = {
   },
 };
 
-function offlinePrecachePlugin(supabaseConfig: { url?: string; publishableKey?: string }): Plugin {
+function offlinePrecachePlugin(
+  supabaseConfig: { url?: string; publishableKey?: string },
+  appVersion: string,
+  buildId: string,
+): Plugin {
   return {
     name: "gilnet-offline-precache",
     apply: "build",
     async writeBundle(options, bundle) {
-      if (
-        !options.dir ||
-        path.resolve(options.dir).toLowerCase() !== path.resolve("dist/client").toLowerCase()
-      ) {
+      if (!options.dir) {
         return;
       }
+      const outputDirectory = path.resolve(options.dir).toLowerCase();
+      const desktopOutputDirectory = path.resolve("dist/client").toLowerCase();
+      const vercelOutputDirectory = path.resolve(".vercel/output/static").toLowerCase();
+      if (outputDirectory !== desktopOutputDirectory && outputDirectory !== vercelOutputDirectory) {
+        return;
+      }
+      const isDesktopOutput = outputDirectory === desktopOutputDirectory;
       const assets = Object.keys(bundle)
         .filter((file) => file.startsWith("assets/") && !file.endsWith(".map"))
         .map((file) => `/${file}`);
@@ -40,21 +49,32 @@ function offlinePrecachePlugin(supabaseConfig: { url?: string; publishableKey?: 
         JSON.stringify(assets),
         "utf8",
       );
-      if (!supabaseConfig.url || !supabaseConfig.publishableKey) {
-        throw new Error(
-          "VITE_SUPABASE_URL and a Supabase publishable key are required for the packaged Electron app.",
-        );
-      }
-      if (isServiceRoleKey(supabaseConfig.publishableKey)) {
-        throw new Error(
-          "A service-role key cannot be used as the bundled Supabase publishable key.",
-        );
-      }
       await writeFile(
-        path.join(options.dir, "desktop-supabase-config.json"),
-        JSON.stringify(supabaseConfig),
+        path.join(options.dir, "deployment-version.json"),
+        JSON.stringify({
+          latestStable: appVersion,
+          releaseNotes: "",
+          buildId,
+        }),
         "utf8",
       );
+      if (isDesktopOutput) {
+        if (!supabaseConfig.url || !supabaseConfig.publishableKey) {
+          throw new Error(
+            "VITE_SUPABASE_URL and a Supabase publishable key are required for the packaged Electron app.",
+          );
+        }
+        if (isServiceRoleKey(supabaseConfig.publishableKey)) {
+          throw new Error(
+            "A service-role key cannot be used as the bundled Supabase publishable key.",
+          );
+        }
+        await writeFile(
+          path.join(options.dir, "desktop-supabase-config.json"),
+          JSON.stringify(supabaseConfig),
+          "utf8",
+        );
+      }
     },
   };
 }
@@ -73,6 +93,13 @@ function isServiceRoleKey(value: string) {
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), "VITE_");
   const serverEnv = loadEnv(mode, process.cwd(), "SUPABASE_");
+  const packageJson = JSON.parse(
+    readFileSync(fileURLToPath(new URL("./package.json", import.meta.url)), "utf8"),
+  ) as { version: string };
+  const buildId =
+    process.env["VERCEL_GIT_COMMIT_SHA"] ||
+    process.env["VERCEL_DEPLOYMENT_ID"] ||
+    `local-${packageJson.version}`;
   const isVercelBuild = process.env["VERCEL"] === "1";
   const disableNetlifyDev =
     mode === "development" && process.env["GILNET_DISABLE_NETLIFY_DEV"] === "1";
@@ -89,22 +116,25 @@ export default defineConfig(({ mode }) => {
   }
 
   return {
-    ...(publishableKey
-      ? {
-          define: {
-            "import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY": JSON.stringify(publishableKey),
-          },
-        }
-      : {}),
+    define: {
+      __GPM_BUILD_ID__: JSON.stringify(buildId),
+      ...(publishableKey
+        ? { "import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY": JSON.stringify(publishableKey) }
+        : {}),
+    },
     plugins: [
       tanstackStart(),
       ...(isVercelBuild ? [nitro()] : !disableNetlifyDev ? [netlify()] : []),
       tailwindcss(),
       react(),
-      offlinePrecachePlugin({
-        ...(supabaseUrl ? { url: supabaseUrl } : {}),
-        ...(publishableKey ? { publishableKey } : {}),
-      }),
+      offlinePrecachePlugin(
+        {
+          ...(supabaseUrl ? { url: supabaseUrl } : {}),
+          ...(publishableKey ? { publishableKey } : {}),
+        },
+        packageJson.version,
+        buildId,
+      ),
     ],
     ...(androidCompatibilityBuild
       ? {

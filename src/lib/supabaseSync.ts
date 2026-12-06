@@ -111,9 +111,20 @@ const SYNC_KINDS: Kind[] = [
   "night_audit_reports",
   "cash_handovers",
 ];
+
+function isRoleRestrictedSyncError(message: string) {
+  return (
+    message.startsWith("Permission denied") ||
+    message.startsWith("Night audit records are") ||
+    message.startsWith("Only Maintenance or management can close") ||
+    message === "Only message participants can update this message"
+  );
+}
 const directKeyPrefix = (c: string) => `gilnet_cloud250_direct_messages_${c}_`;
 const SYNC_FALLBACK_INTERVAL_MS = 60_000;
-const SYNC_METADATA_CACHE_MS = 5 * 60_000;
+const SYNC_METADATA_CACHE_MS = SYNC_FALLBACK_INTERVAL_MS;
+const INITIAL_SYNC_RETRY_DELAY_MS = 2_000;
+const MAX_SYNC_RETRY_DELAY_MS = 60_000;
 const remoteIndexKey = (c: string) => `gilnet_cloud250_remote_index_${c}`;
 const remotePullAtKey = (c: string) => `gilnet_cloud250_remote_pull_at_${c}`;
 const remoteChangeSequenceKey = (c: string) => `gilnet_cloud250_remote_change_sequence_${c}`;
@@ -154,9 +165,68 @@ let activeStaffId = "";
 let nativeNetworkConnected: boolean | null = null;
 let nativeNetworkMonitoring = false;
 let nativeResumeMonitoring = false;
+let syncRetryTimer: number | null = null;
+let syncRetryDelay = INITIAL_SYNC_RETRY_DELAY_MS;
 
 function status(text: string) {
   write("gilnet_sync_status", text, false);
+}
+
+function syncErrorMessage(error: unknown) {
+  if (error instanceof Error && error.message.trim()) return error.message;
+  if (typeof error === "string" && error.trim()) return error;
+  if (typeof error === "object" && error !== null) {
+    const message = Reflect.get(error, "message");
+    if (typeof message === "string" && message.trim()) return message;
+  }
+  return "Cloud sync failed.";
+}
+
+function isTransientSyncError(error: unknown) {
+  const message = syncErrorMessage(error).toLowerCase();
+  return (
+    error instanceof TypeError ||
+    /failed to fetch|network|fetch failed|timeout|timed out|temporarily unavailable|econnreset|connection reset|connection refused|502|503|504/.test(
+      message,
+    )
+  );
+}
+
+function clearSyncRetry(resetDelay = false) {
+  if (syncRetryTimer !== null) {
+    window.clearTimeout(syncRetryTimer);
+    syncRetryTimer = null;
+  }
+  if (resetDelay) syncRetryDelay = INITIAL_SYNC_RETRY_DELAY_MS;
+}
+
+function scheduleSyncRetry() {
+  if (
+    stopped ||
+    syncRetryTimer !== null ||
+    !(Capacitor.isNativePlatform() && nativeNetworkConnected !== null
+      ? nativeNetworkConnected
+      : navigator.onLine) ||
+    document.visibilityState === "hidden"
+  ) {
+    return;
+  }
+
+  const delay = syncRetryDelay;
+  syncRetryDelay = Math.min(syncRetryDelay * 2, MAX_SYNC_RETRY_DELAY_MS);
+  syncRetryTimer = window.setTimeout(() => {
+    syncRetryTimer = null;
+    void synchronize();
+  }, delay);
+}
+
+function reportSyncError(error: unknown) {
+  if (isTransientSyncError(error)) {
+    status("Cloud unavailable · retrying automatically; changes remain on this device");
+    scheduleSyncRetry();
+    return;
+  }
+  status(syncErrorMessage(error));
 }
 
 function updateNativeNetworkStatus(connected: boolean) {
@@ -396,14 +466,21 @@ export function startSyncLoop() {
     if (code) markRemoteIndexDirty(code);
     void synchronize();
   });
-  window.addEventListener("focus", () => void synchronize());
+  const refreshOnActive = () => {
+    const code = getCurrentUser()?.property_code;
+    if (code) markRemoteIndexDirty(code);
+    void synchronize();
+  };
+  window.addEventListener("focus", refreshOnActive);
   document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "visible") void synchronize();
+    if (document.visibilityState === "visible") refreshOnActive();
   });
   window.setInterval(() => {
-    if (document.visibilityState === "visible") void synchronize();
+    if (document.visibilityState === "visible") refreshOnActive();
   }, SYNC_FALLBACK_INTERVAL_MS);
   connectRealtime();
+  const code = getCurrentUser()?.property_code;
+  if (code) markRemoteIndexDirty(code);
   void synchronize();
 }
 
@@ -412,7 +489,7 @@ function rowId(kind: Kind, row: Row) {
 }
 
 export function normalizeMessageReceiverForSync(payload: Row): Row {
-  const receiverType = payload.receiver_type ?? payload.recipient_type;
+  const receiverType = payload["receiver_type"] ?? payload["recipient_type"];
   if (receiverType === "department" || receiverType === "all_staffs" || receiverType === "all") {
     return { ...payload, receiver_type: "all" };
   }
@@ -564,6 +641,7 @@ export async function synchronize() {
     return;
   }
 
+  clearSyncRetry();
   busy = true;
   syncRequested = false;
   try {
@@ -590,6 +668,25 @@ export async function synchronize() {
       return;
     }
 
+    const isManager = [
+      "Admin",
+      "Manager",
+      "Supervisor",
+      "super_admin",
+      "property_admin",
+      "property_manager",
+    ].includes(session.role);
+    let canPushNightAudit = isManager;
+    if (!canPushNightAudit) {
+      const assignment = await supabase
+        .from("night_audit_assignees")
+        .select("user_id")
+        .eq("property_code", session.property_code)
+        .eq("user_id", authSession.user.id)
+        .maybeSingle();
+      if (assignment.error) throw assignment.error;
+      canPushNightAudit = !!assignment.data;
+    }
     connectRealtime();
     const code = session.property_code;
     const queue = read<Outbox>(keys.outbox(code), {});
@@ -666,7 +763,12 @@ export async function synchronize() {
       write(keys.revisions(code), revisions, false);
     }
 
+    let deferredRoleRestrictedChanges = 0;
     for (const [key, change] of Object.entries(queue)) {
+      if (change.kind === "night_audit_reports" && !canPushNightAudit) {
+        deferredRoleRestrictedChanges += 1;
+        continue;
+      }
       const conflict = conflicts[key];
       if (conflict) {
         let currentConflict = conflict;
@@ -842,14 +944,13 @@ export async function synchronize() {
             continue;
           }
 
-          status("Sync conflict · review required");
-          return;
+          continue;
         }
-        status(
-          result.error.message.includes("Only message participants can update this message")
-            ? "Messages stay local for this account"
-            : result.error.message,
-        );
+        if (isRoleRestrictedSyncError(result.error.message)) {
+          deferredRoleRestrictedChanges += 1;
+          continue;
+        }
+        reportSyncError(result.error);
         return;
       }
       if (
@@ -930,6 +1031,7 @@ export async function synchronize() {
     }
     cloudIndex = [...cloudIndexByKey.values()];
 
+    let discoveredLocalChange = false;
     const existingCloudPaymentIds = new Set(
       cloudIndex.filter((row) => row.kind === "payments").map((row) => row.id),
     );
@@ -947,6 +1049,7 @@ export async function synchronize() {
           localKey: paymentKey,
           basePayload: null,
         };
+        discoveredLocalChange = true;
       }
     }
     write(keys.outbox(code), queuedPayments, false);
@@ -971,30 +1074,33 @@ export async function synchronize() {
           localKey: stockMovementKey,
           basePayload: null,
         };
+        discoveredLocalChange = true;
       }
     }
     write(keys.outbox(code), queuedStockMovements, false);
     const role = session.role;
-    const isManager = [
-      "Admin",
-      "Manager",
-      "Supervisor",
-      "super_admin",
-      "property_admin",
-      "property_manager",
-    ].includes(role);
-    const isFrontDesk = role === "Front Desk";
-    const isHousekeeping = role === "Housekeeping" || isFrontDesk || isManager;
-    const isMaintenance = role === "Maintenance" || isManager;
-    const newKinds: Kind[] = [
-      ...(isFrontDesk ? ["guest_profiles" as const] : []),
-      ...(isHousekeeping
-        ? (["housekeeping_tasks", "housekeeping_reports", "lost_found"] as const)
-        : []),
-      ...(isMaintenance ? (["maintenance_requests", "preventive_maintenance"] as const) : []),
-      ...(isManager ? (["night_audit_reports", "cash_handovers"] as const) : []),
-      ...(role === "Restaurant" || isManager ? (["cash_handovers"] as const) : []),
-    ];
+    const newKinds: Kind[] = isManager
+      ? SYNC_KINDS.filter((kind) => kind !== "messages")
+      : role === "Front Desk"
+        ? SYNC_KINDS.filter((kind) => kind !== "messages" && kind !== "night_audit_reports")
+        : role === "Housekeeping"
+          ? [
+              "housekeeping_tasks",
+              "housekeeping_reports",
+              "lost_found",
+              "maintenance_requests",
+              "preventive_maintenance",
+            ]
+          : role === "Maintenance"
+            ? ["maintenance_requests", "preventive_maintenance"]
+            : role === "Restaurant"
+              ? ["menu", "sales", "stock_movements", "cash_handovers"]
+              : role === "staff"
+                ? ["reservations", "sales", "service_bookings"]
+                : [];
+    if (canPushNightAudit && !newKinds.includes("night_audit_reports")) {
+      newKinds.push("night_audit_reports");
+    }
     const localOperationalQueue = read<Outbox>(keys.outbox(code), {});
     for (const kind of newKinds) {
       const cloudIds = new Set(cloudIndex.filter((row) => row.kind === kind).map((row) => row.id));
@@ -1002,7 +1108,7 @@ export async function synchronize() {
       for (const row of read<Row[]>(localKey, [])) {
         const id = rowId(kind, row);
         const key = `${kind}:${id}`;
-        if (typeof row.property_code === "string" && row.property_code !== code) continue;
+        if (typeof row["property_code"] === "string" && row["property_code"] !== code) continue;
         if (id && !cloudIds.has(id) && !localOperationalQueue[key]) {
           localOperationalQueue[key] = {
             kind,
@@ -1012,10 +1118,12 @@ export async function synchronize() {
             localKey,
             basePayload: null,
           };
+          discoveredLocalChange = true;
         }
       }
     }
     write(keys.outbox(code), localOperationalQueue, false);
+    if (discoveredLocalChange) syncRequested = true;
     const pending = read<Outbox>(keys.outbox(code), {});
     for (const kind of SYNC_KINDS) {
       const groups = kind === "messages" ? [...DEPARTMENTS] : [undefined];
@@ -1087,28 +1195,50 @@ export async function synchronize() {
     const hasPendingChanges = Object.keys(read<Outbox>(keys.outbox(code), {})).length > 0;
     const hasSyncConflicts =
       Object.keys(read<SyncConflicts>(keys.syncConflicts(code), {})).length > 0;
+    const hasNightAuditPending =
+      !canPushNightAudit &&
+      Object.values(read<Outbox>(keys.outbox(code), {})).some(
+        (change) => change.kind === "night_audit_reports",
+      );
+    const hasRoleRestrictedPending = deferredRoleRestrictedChanges > 0;
+    clearSyncRetry(true);
     status(
       hasSyncConflicts
         ? "Sync conflict · review required"
         : hasPendingChanges
-          ? "Pending sync"
+          ? hasNightAuditPending
+            ? "Pending sync · Night Audit requires management or assignment"
+            : hasRoleRestrictedPending
+              ? "Pending sync · some changes require role access"
+              : "Pending sync"
           : "Cloud synced",
     );
   } catch (error) {
-    const message =
-      error instanceof Error
-        ? error.message.includes("Only message participants can update this message")
-          ? "Messages stay local for this account"
-          : error.message
-        : "Cloud unavailable · changes remain on this device";
-    status(message);
+    const message = syncErrorMessage(error);
+    if (message.includes("Only message participants can update this message")) {
+      status("Messages stay local for this account");
+    } else {
+      reportSyncError(error);
+    }
   } finally {
     busy = false;
-    if (syncRequested && !stopped && document.visibilityState !== "hidden") {
+    if (syncRequested && !stopped && document.visibilityState === "visible") {
       syncRequested = false;
       void synchronize();
     }
   }
+}
+
+export async function synchronizeNow() {
+  if (busy) syncRequested = true;
+  else void synchronize();
+
+  while (busy || syncRequested) {
+    if (stopped) return read<string>("gilnet_sync_status", "Sync stopped.");
+    await new Promise<void>((resolve) => window.setTimeout(resolve, 25));
+  }
+
+  return read<string>("gilnet_sync_status", "Cloud sync did not run.");
 }
 
 export function resolveSyncConflict(key: string, keep: "local" | "cloud") {
@@ -1138,6 +1268,7 @@ export function resolveSyncConflict(key: string, keep: "local" | "cloud") {
 
 export function stopSync() {
   stopped = true;
+  clearSyncRetry(true);
 
   if (activeChannel) void supabase.removeChannel(activeChannel);
   activeChannel = null;

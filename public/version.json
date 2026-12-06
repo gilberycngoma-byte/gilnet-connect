@@ -1,7 +1,7 @@
 {
-  "latestStable": "2.5.6",
-  "releaseNotes": "Gate security, housekeeping shift records, guest memory, staff notices, and corrected stay/sales reports.",
+  "latestStable": "2.6.2",
+  "releaseNotes": "Night Audit can be assigned to up to two staff members; authorized staff can close and sync audit records.",
   "forced": false,
   "apkUrl": "https://qyawsbiipskhpstnemno.supabase.co/storage/v1/object/public/installers/GILNET-GPM-CONNECT.apk",
-  "publicUrl": "https://qyawsbiipskhpstnemno.supabase.co/storage/v1/object/public/installers/GILNET-GPM-CONNECT-2.5.6-Setup.exe"
+  "publicUrl": "https://qyawsbiipskhpstnemno.supabase.co/storage/v1/object/public/installers/GILNET-GPM-CONNECT-2.6.2-Setup.exe"
 }

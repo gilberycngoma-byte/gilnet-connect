@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Capacitor } from "@capacitor/core";
 import { App } from "@capacitor/app";
 import { SplashScreen } from "@capacitor/splash-screen";
+import { CapacitorUpdater } from "@capgo/capacitor-updater";
 import {
   Outlet,
   Link,
@@ -27,6 +28,10 @@ import { keys, remove } from "@/lib/db";
 import { isPasswordRecoveryCallback } from "@/lib/auth-recovery";
 import { FloatingActionBubbles } from "@/components/gpm/FloatingActionBubbles";
 import { FLOATING_BUBBLES } from "@/lib/floating-bubbles";
+
+if (Capacitor.isNativePlatform() && Capacitor.getPlatform() === "android") {
+  void CapacitorUpdater.notifyAppReady();
+}
 
 function NotFoundComponent() {
   return (

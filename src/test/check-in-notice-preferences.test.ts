@@ -67,6 +67,30 @@ afterEach(() => {
 describe("check-in notice preferences", () => {
   const now = Date.parse("2026-11-16T12:00:00.000Z") + 1000;
 
+  it("shows staff only their department notices and notices addressed to all staff", () => {
+    const departmentNotices = [
+      ...notices,
+      ...(["Housekeeping", "Maintenance", "Front Desk", "Restaurant", "Management"] as const).map(
+        (department, index) => ({
+          ...noticeById("general"),
+          id: `department-${index}`,
+          to_department: department,
+        }),
+      ),
+    ];
+
+    expect(
+      visibleNoticesFor(departmentNotices, "Housekeeping", true, now).map((notice) => notice.id),
+    ).toEqual(["check-in", "general", "department-0"]);
+    expect(
+      visibleNoticesFor(departmentNotices, "Restaurant", true, now).map((notice) => notice.id),
+    ).toEqual(["check-in", "general", "department-3"]);
+    expect(
+      visibleNoticesFor(departmentNotices, "Admin", true, now).map((notice) => notice.id),
+    ).toEqual(["check-in", "general", "department-4"]);
+    expect(visibleNoticesFor(departmentNotices, undefined, true, now)).toEqual([]);
+  });
+
   it("defaults reception and management roles on, and other roles off", () => {
     for (const role of ["Front Desk", "Admin", "Manager", "Supervisor"] as const) {
       expect(getDefaultAppPreferences(role).checkInNotices).toBe(true);

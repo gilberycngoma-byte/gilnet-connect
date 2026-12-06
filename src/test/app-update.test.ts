@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { applyWebUpdate } from "@/lib/app-update";
 import { read, write } from "@/lib/db";
-import { fetchLatestVersion } from "@/lib/version";
+import { fetchDeploymentVersion, fetchLatestVersion, getVersionStatus } from "@/lib/version";
 
 const { maybeSingle } = vi.hoisted(() => ({ maybeSingle: vi.fn() }));
 
@@ -23,6 +23,98 @@ beforeEach(() => {
   maybeSingle.mockReset();
 });
 describe("Manual release updates", () => {
+  it("reports when the installed build is newer than the listed stable release", () => {
+    expect(getVersionStatus("2.5.4", "2.5.7")).toBe("installed-newer");
+    expect(getVersionStatus("2.5.8", "2.5.7")).toBe("update-available");
+    expect(getVersionStatus("2.5.7", "2.5.7")).toBe("up-to-date");
+    expect(getVersionStatus("2.5.7", "2.5.7", "commit-new", "commit-old")).toBe("update-available");
+  });
+  it("reads a valid, uncached deployment manifest from the current origin", async () => {
+    const fetch = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ latestStable: "2.5.7", buildId: "commit-new" }), {
+        status: 200,
+      }),
+    );
+    vi.stubGlobal("fetch", fetch);
+
+    await expect(fetchDeploymentVersion()).resolves.toMatchObject({
+      latestStable: "2.5.7",
+      buildId: "commit-new",
+      forced: false,
+    });
+    expect(fetch).toHaveBeenCalledWith(
+      new URL("/deployment-version.json", window.location.origin),
+      { cache: "no-store" },
+    );
+  });
+  it("resolves Android bundle paths only on the Vercel manifest origin", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            latestStable: "2.5.8",
+            buildId: "commit-new",
+            androidBundleUrl: "/ota/android.zip",
+            androidBundleVersion: "2.5.8-commit-new",
+            androidBundleChecksum: "a".repeat(64),
+          }),
+          { status: 200 },
+        ),
+      ),
+    );
+
+    await expect(
+      fetchDeploymentVersion("https://gilnet-gpm-connect.vercel.app"),
+    ).resolves.toMatchObject({
+      androidBundleUrl: "https://gilnet-gpm-connect.vercel.app/ota/android.zip",
+      androidBundleVersion: "2.5.8-commit-new",
+      androidBundleChecksum: "a".repeat(64),
+    });
+  });
+  it("does not advertise Android bundles without a SHA-256 checksum", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            latestStable: "2.5.8",
+            buildId: "commit-new",
+            androidBundleUrl: "/ota/android.zip",
+            androidBundleVersion: "2.5.8-commit-new",
+          }),
+          { status: 200 },
+        ),
+      ),
+    );
+
+    const deployment = await fetchDeploymentVersion("https://gilnet-gpm-connect.vercel.app");
+    expect(deployment).toMatchObject({ latestStable: "2.5.8" });
+    expect(deployment).not.toHaveProperty("androidBundleUrl");
+  });
+  it("rejects Android bundles hosted outside the deployment origin", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            latestStable: "2.5.8",
+            buildId: "commit-new",
+            androidBundleUrl: "https://untrusted.example/android.zip",
+            androidBundleVersion: "2.5.8-commit-new",
+            androidBundleChecksum: "a".repeat(64),
+          }),
+          { status: 200 },
+        ),
+      ),
+    );
+
+    const deployment = await fetchDeploymentVersion("https://gilnet-gpm-connect.vercel.app");
+    expect(deployment).toMatchObject({ latestStable: "2.5.8" });
+    expect(deployment).not.toHaveProperty("androidBundleUrl");
+  });
   it("treats unavailable browser storage as an empty store", () => {
     vi.stubGlobal("window", undefined);
     expect(write("gilnet_cloud250_session", { user: "tester" })).toBeUndefined();

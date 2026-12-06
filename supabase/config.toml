@@ -21,6 +21,9 @@ verify_jwt = true
 [functions.gpm-property-backup-worker]
 verify_jwt = false
 
+[functions.auto-sync]
+verify_jwt = false
+
 [functions.gpm-security-dashboard]
 verify_jwt = true
 

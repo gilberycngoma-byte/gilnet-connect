@@ -17,9 +17,10 @@ import {
   recordGroupPayment,
   recordPayment,
   reservationDateRangesOverlap,
+  updateRoomDetails,
   updateReservationGuestDetails,
 } from "@/lib/actions";
-import { keys, write } from "@/lib/db";
+import { keys, read, write } from "@/lib/db";
 import { reservationBalance } from "@/lib/payments";
 import {
   activeTableBills,
@@ -40,7 +41,7 @@ import {
   updateSale,
   updateTableOrderStatus,
 } from "@/lib/restaurant";
-import type { Reservation } from "@/lib/types";
+import type { GuestProfile, Reservation } from "@/lib/types";
 
 vi.mock("@/lib/activity", () => ({ savePropertyActivity: vi.fn() }));
 
@@ -473,6 +474,63 @@ describe("GPM operational rules", () => {
     ).toBe("WhatsApp");
   });
 
+  it("saves a registered guest's National ID to their guest profile", () => {
+    write(keys.guestProfiles("TEST"), []);
+    const reservation = addReservation({
+      guest_name: "ID Guest",
+      id_number: "NRC-12345",
+      phone: "0977000000",
+      check_in_date: "2026-11-25",
+      check_out_date: "2026-11-26",
+      num_guests: 1,
+      total_amount: 0,
+      preferred_room: null,
+      payment_plan: "Full",
+    });
+
+    expect(reservation).not.toHaveProperty("id_number");
+    const profiles = read<GuestProfile[]>(keys.guestProfiles("TEST"), []);
+    expect(profiles).toHaveLength(1);
+    expect(profiles[0]).toMatchObject({
+      full_name: "ID Guest",
+      phone: "0977000000",
+      id_number: "NRC-12345",
+    });
+  });
+
+  it("saves a group registration's lead guest ID once in guest details", () => {
+    write(keys.guestProfiles("TEST"), []);
+    write(keys.rooms("TEST"), [
+      { number: "1", type: "Standard", status: "Available" },
+      { number: "2", type: "Standard", status: "Available" },
+    ]);
+
+    const reservations = addReservationGroup({
+      group_name: "Falcons",
+      phone: "0977000000",
+      id_number: "NRC-67890",
+      check_in_date: "2026-11-25",
+      check_out_date: "2026-11-26",
+      num_guests: 2,
+      rooms: [
+        { room_number: "1", total_amount: 100 },
+        { room_number: "2", total_amount: 100 },
+      ],
+      amount_paid: 200,
+      payment_method: "Cash",
+    });
+
+    expect(reservations).toHaveLength(2);
+    expect(reservations.every((reservation) => !("id_number" in reservation))).toBe(true);
+    const profiles = read<GuestProfile[]>(keys.guestProfiles("TEST"), []);
+    expect(profiles).toHaveLength(1);
+    expect(profiles[0]).toMatchObject({
+      full_name: "Falcons",
+      phone: "0977000000",
+      id_number: "NRC-67890",
+    });
+  });
+
   it("preserves the property's room inventory during local migration", () => {
     write(keys.rooms("TEST"), [
       { number: "1", type: "Standard", status: "Available" },
@@ -522,6 +580,21 @@ describe("GPM operational rules", () => {
       status: "Available",
     });
     expect(JSON.parse(localStorage.getItem(keys.rooms("TEST")) ?? "[]")).toHaveLength(16);
+  });
+  it("lets Admins update a room's type, floor, and default rate", () => {
+    write(keys.rooms("TEST"), [
+      { number: "4", type: "Standard", floor: "1", price: 100, status: "Available" },
+    ]);
+
+    updateRoomDetails("4", { type: "Deluxe", floor: "2", price: 175.5 });
+
+    expect(JSON.parse(localStorage.getItem(keys.rooms("TEST")) ?? "[]")[0]).toMatchObject({
+      number: "4",
+      type: "Deluxe",
+      floor: "2",
+      price: 175.5,
+      status: "Available",
+    });
   });
   it("corrects an in-house guest and updates the linked room record", () => {
     const reservation: Reservation = {

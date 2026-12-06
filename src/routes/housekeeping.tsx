@@ -1,5 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { CheckCircle2, ClipboardCheck, Search } from "lucide-react";
 import { toast } from "sonner";
 import { AppShell } from "@/components/gpm/AppShell";
@@ -8,7 +8,16 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useSession } from "@/lib/auth";
 import { keys, uid, useStored, write } from "@/lib/db";
+import {
+  ASSIGNABLE_TASKS,
+  inspectRoomCleaningTasks,
+  partitionHousekeepingTasks,
+  ROOM_TASKS,
+} from "@/lib/housekeepingTaskState";
 import { money } from "@/lib/payments";
+import { roomsWithActiveReservations } from "@/lib/room-occupancy";
+import { listStaffRecipients } from "@/lib/staff.functions";
+import type { StaffRecipient } from "@/lib/staffRecipients";
 import type { MenuItem } from "@/lib/restaurant";
 import type {
   HousekeepingTask,
@@ -43,19 +52,6 @@ const COLUMNS: KanbanColumn[] = [
   { title: "Maintenance", status: "Out of Order", tone: "bg-red-50 border-red-200" },
 ];
 
-const ROOM_TASKS = [
-  "Clean bedroom",
-  "Clean bathroom",
-  "Change bed linen",
-  "Replace used towels",
-  "Empty bins",
-  "Sweep and mop floor",
-  "Dust surfaces",
-  "Sanitize high-touch surfaces",
-  "Check coffee station",
-  "Inspect lights, TV and remote",
-  "Report damage or missing items",
-];
 const ROOM_AMENITIES = [
   "Soap",
   "Shampoo",
@@ -116,6 +112,8 @@ function Housekeeping() {
   const [taskText, setTaskText] = useState<HousekeepingTask["task"]>("Clean Room");
   const [assignedTo, setAssignedTo] = useState("");
   const [priority, setPriority] = useState<Priority>("Medium");
+  const [staffRecipients, setStaffRecipients] = useState<StaffRecipient[]>([]);
+  const [staffLoadError, setStaffLoadError] = useState("");
   const [lostItem, setLostItem] = useState("");
   const [lostOtherItem, setLostOtherItem] = useState("");
   const [lostRoom, setLostRoom] = useState("");
@@ -124,7 +122,9 @@ function Housekeeping() {
   const [workDate, setWorkDate] = useState(localDate());
   const [shift, setShift] = useState<HousekeepingShiftReport["shift"]>("Morning");
   const [assignedHousekeeper, setAssignedHousekeeper] = useState("");
-  const [workedBy, setWorkedBy] = useState(session?.user_name ?? "");
+  const [workedBy, setWorkedBy] = useState(
+    session?.role === "Housekeeping" ? (session.user_name ?? "") : "",
+  );
   const [completedTasks, setCompletedTasks] = useState<string[]>([]);
   const [amenityQuantities, setAmenityQuantities] = useState<Record<string, number>>({});
   const [minibarQuantities, setMinibarQuantities] = useState<Record<string, number>>({});
@@ -133,13 +133,46 @@ function Housekeeping() {
     Record<string, "" | "Damaged" | "Missing">
   >({});
 
+  useEffect(() => {
+    let active = true;
+    if (!code) return;
+
+    void listStaffRecipients()
+      .then((recipients) => {
+        if (active) setStaffRecipients(recipients);
+      })
+      .catch((cause: unknown) => {
+        console.error("Could not load housekeeping staff.", cause);
+        if (active) {
+          setStaffLoadError(
+            cause instanceof Error ? cause.message : "Could not load housekeeping staff.",
+          );
+        }
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [code]);
+
+  const housekeeperNames = [
+    ...staffRecipients
+      .filter((recipient) => recipient.department.toLowerCase().includes("housekeeping"))
+      .map((recipient) => recipient.name),
+    ...(session?.role === "Housekeeping" && session.user_name ? [session.user_name] : []),
+  ].filter((name, index, names) => names.indexOf(name) === index);
+  const { active: activeTasks, archived: archivedTasks } = partitionHousekeepingTasks(tasks);
+  const displayRooms = useMemo(
+    () => roomsWithActiveReservations(rooms, reservations),
+    [rooms, reservations],
+  );
   const filteredRooms = useMemo(
-    () => rooms.filter((room) => room.number.includes(search.trim())),
-    [rooms, search],
+    () => displayRooms.filter((room) => room.number.includes(search.trim())),
+    [displayRooms, search],
   );
   const occupiedRooms = useMemo(
     () =>
-      rooms
+      displayRooms
         .filter((room) => room.status === "Occupied")
         .map((room) => {
           const reservation = reservations.find((item) => item.id === room.reservationId);
@@ -150,7 +183,7 @@ function Housekeeping() {
               checkOut && checkOut <= localDate() ? ("Check-out" as const) : ("Service" as const),
           };
         }),
-    [rooms, reservations],
+    [displayRooms, reservations],
   );
   const selectedWorkRoom = occupiedRooms.find((entry) => entry.room.number === workRoom);
 
@@ -159,6 +192,13 @@ function Housekeeping() {
       keys.rooms(code),
       rooms.map((room) => (room.number === roomNumber ? { ...room, status } : room)),
     );
+    if (status === "Available") {
+      const completedAt = new Date().toISOString();
+      const updatedTasks = inspectRoomCleaningTasks(tasks, roomNumber, completedAt);
+      if (updatedTasks.some((task, index) => task !== tasks[index])) {
+        write(keys.housekeepingTasks(code), updatedTasks);
+      }
+    }
   };
 
   const addTask = () => {
@@ -428,6 +468,8 @@ function Housekeeping() {
                 <Input
                   id="assigned-housekeeper"
                   className="mt-1"
+                  list="housekeeping-staff-list"
+                  placeholder="Select or enter a housekeeper"
                   value={assignedHousekeeper}
                   onChange={(event) => setAssignedHousekeeper(event.target.value)}
                 />
@@ -437,10 +479,17 @@ function Housekeeping() {
                 <Input
                   id="work-staff"
                   className="mt-1"
+                  list="housekeeping-staff-list"
+                  placeholder="Select or enter the person who cleaned"
                   value={workedBy}
                   onChange={(event) => setWorkedBy(event.target.value)}
                 />
               </div>
+              <datalist id="housekeeping-staff-list">
+                {housekeeperNames.map((name) => (
+                  <option key={name} value={name} />
+                ))}
+              </datalist>
               <div>
                 <Label htmlFor="work-date">Work date</Label>
                 <Input
@@ -644,6 +693,14 @@ function Housekeeping() {
       <div className="mt-8 grid gap-5 lg:grid-cols-2">
         <section className="rounded-2xl border bg-card p-5">
           <h2 className="font-bold">Assign housekeeping task</h2>
+          <p className="mt-1 text-xs text-muted-foreground">
+            Inspected tasks clear from the daily list; completed records stay saved below.
+          </p>
+          {staffLoadError && (
+            <p role="alert" className="mt-2 text-sm text-destructive">
+              Could not load staff names: {staffLoadError}
+            </p>
+          )}
           <div className="mt-4 grid gap-3 sm:grid-cols-2">
             <div>
               <Label htmlFor="task-room">Room</Label>
@@ -671,7 +728,7 @@ function Housekeeping() {
                 value={taskText}
                 onChange={(event) => setTaskText(event.target.value as HousekeepingTask["task"])}
               >
-                {["Clean Room", "Change Linen", "Fix Tap", "General Task"].map((item) => (
+                {ASSIGNABLE_TASKS.map((item) => (
                   <option key={item}>{item}</option>
                 ))}
               </select>
@@ -694,7 +751,7 @@ function Housekeeping() {
             Assign task
           </Button>
           <div className="mt-5 space-y-2">
-            {tasks.map((task) => (
+            {activeTasks.map((task) => (
               <article
                 key={task.id}
                 className="flex flex-wrap items-center justify-between gap-2 rounded-xl border p-3 text-sm"
@@ -724,10 +781,24 @@ function Housekeeping() {
                 )}
               </article>
             ))}
-            {!tasks.length && (
-              <p className="text-sm text-muted-foreground">No housekeeping tasks.</p>
+            {!activeTasks.length && (
+              <p className="text-sm text-muted-foreground">No open housekeeping tasks.</p>
             )}
           </div>
+          {!!archivedTasks.length && (
+            <details className="mt-4 rounded-lg border p-3">
+              <summary className="cursor-pointer text-sm font-medium">
+                Completed task history ({archivedTasks.length})
+              </summary>
+              <div className="mt-3 space-y-2">
+                {archivedTasks.map((task) => (
+                  <p key={task.id} className="text-xs text-muted-foreground">
+                    Room {task.room_number} · {task.task} · {task.assigned_to}
+                  </p>
+                ))}
+              </div>
+            </details>
+          )}
         </section>
 
         <section className="rounded-2xl border bg-card p-5">

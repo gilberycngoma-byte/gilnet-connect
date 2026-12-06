@@ -53,24 +53,77 @@ describe("attendance rules", () => {
     const previousNight = {
       user_id: "staff-1",
       shift_date: "2026-11-24",
+      shift_pattern: "Night",
       check_in: "2026-11-24T17:00:00.000Z",
       check_out: null,
     };
-    const todayRow = {
-      user_id: "staff-1",
-      shift_date: "2026-11-25",
-      check_in: "2026-11-25T07:00:00.000Z",
-      check_out: "2026-11-25T15:00:00.000Z",
-    };
 
-    expect(attendanceForDateOrOpenShift([todayRow, previousNight], "staff-1", "2026-11-25")).toBe(
-      previousNight,
-    );
+    expect(
+      attendanceForDateOrOpenShift(
+        [previousNight],
+        "staff-1",
+        "2026-11-25",
+        "2026-11-25T04:30:00.000Z",
+      ),
+    ).toBe(previousNight);
     expect(previousNight).toMatchObject({
       shift_date: "2026-11-24",
       check_in: "2026-11-24T17:00:00.000Z",
       check_out: null,
     });
+  });
+
+  it("does not let a stale open shift block attendance for the current day", () => {
+    const staleNight = {
+      user_id: "staff-1",
+      shift_date: "2026-11-21",
+      shift_pattern: "Night",
+      check_in: "2026-11-21T17:00:00.000Z",
+      check_out: null,
+    };
+    const todayRow = {
+      user_id: "staff-1",
+      shift_date: "2026-12-05",
+      shift_pattern: "Morning",
+      check_in: "2026-12-05T05:30:00.000Z",
+      check_out: null,
+    };
+
+    expect(
+      attendanceForDateOrOpenShift(
+        [staleNight],
+        "staff-1",
+        "2026-12-05",
+        "2026-12-05T05:00:00.000Z",
+      ),
+    ).toBeUndefined();
+    expect(
+      attendanceForDateOrOpenShift(
+        [staleNight, todayRow],
+        "staff-1",
+        "2026-12-05",
+        "2026-12-05T05:00:00.000Z",
+      ),
+    ).toBe(todayRow);
+  });
+
+  it("stops treating the previous night shift as active after 07:00 in Lusaka", () => {
+    const previousNight = {
+      user_id: "staff-1",
+      shift_date: "2026-12-04",
+      shift_pattern: "Night",
+      check_in: "2026-12-04T17:00:00.000Z",
+      check_out: null,
+    };
+
+    expect(
+      attendanceForDateOrOpenShift(
+        [previousNight],
+        "staff-1",
+        "2026-12-05",
+        "2026-12-05T05:00:00.000Z",
+      ),
+    ).toBeUndefined();
   });
 
   it("maps roles to a reporting department when no department is assigned", () => {

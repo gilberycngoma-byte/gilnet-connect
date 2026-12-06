@@ -415,14 +415,33 @@ function requestClientIp(request: Request) {
 }
 
 function currentLusakaDate(date = new Date()) {
+  return lusakaDateTime(date).date;
+}
+
+function lusakaDateTime(date = new Date()) {
   const parts = new Intl.DateTimeFormat("en-GB", {
     timeZone: "Africa/Lusaka",
     year: "numeric",
     month: "2-digit",
     day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
   }).formatToParts(date);
   const local = Object.fromEntries(parts.map(({ type, value }) => [type, value]));
-  return `${local["year"]}-${local["month"]}-${local["day"]}`;
+  return {
+    date: `${local["year"]}-${local["month"]}-${local["day"]}`,
+    minutes: Number(local["hour"]) * 60 + Number(local["minute"]),
+  };
+}
+
+function attendanceDateFilter(date: string, localMinutes: number) {
+  if (localMinutes >= 7 * 60) return `shift_date.eq.${date}`;
+  const previousDate = new Date(`${date}T00:00:00.000Z`);
+  previousDate.setUTCDate(previousDate.getUTCDate() - 1);
+  return `shift_date.eq.${date},and(check_out.is.null,shift_date.eq.${previousDate
+    .toISOString()
+    .slice(0, 10)},shift_pattern.eq.Night)`;
 }
 
 function requiredRequestClientIp(request: Request) {
@@ -527,11 +546,10 @@ async function loadAttendanceBoard(
     .order("check_in");
   if (!canManage) {
     attendanceQuery = attendanceQuery.eq("user_id", caller.id);
-    if (input.date === currentLusakaDate()) {
-      attendanceQuery = attendanceQuery.or(`shift_date.eq.${input.date},check_out.is.null`);
-    } else {
-      attendanceQuery = attendanceQuery.eq("shift_date", input.date);
-    }
+  }
+  const now = lusakaDateTime();
+  if (input.date === now.date) {
+    attendanceQuery = attendanceQuery.or(attendanceDateFilter(input.date, now.minutes));
   } else {
     attendanceQuery = attendanceQuery.eq("shift_date", input.date);
   }
@@ -605,18 +623,7 @@ async function checkAttendanceIn(
   request: Request,
 ) {
   const now = new Date();
-  const parts = new Intl.DateTimeFormat("en-GB", {
-    timeZone: "Africa/Lusaka",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    hourCycle: "h23",
-  }).formatToParts(now);
-  const local = Object.fromEntries(parts.map(({ type, value }) => [type, value]));
-  const shiftDate = `${local["year"]}-${local["month"]}-${local["day"]}`;
-  const localMinutes = Number(local["hour"]) * 60 + Number(local["minute"]);
+  const { date: shiftDate, minutes: localMinutes } = lusakaDateTime(now);
 
   const attendanceQuery = () =>
     admin
@@ -631,6 +638,7 @@ async function checkAttendanceIn(
     .eq("property_code", caller.propertyCode)
     .eq("user_id", caller.id)
     .is("check_out", null)
+    .or(attendanceDateFilter(shiftDate, localMinutes))
     .order("shift_date", { ascending: false })
     .order("check_in", { ascending: false })
     .limit(1)
@@ -735,12 +743,14 @@ async function checkAttendanceIn(
 }
 
 async function checkAttendanceOut(admin: ReturnType<typeof createClient>, caller: Caller) {
+  const now = lusakaDateTime();
   const { data: latest, error: latestError } = await admin
     .from("staff_attendance")
     .select("id")
     .eq("property_code", caller.propertyCode)
     .eq("user_id", caller.id)
     .is("check_out", null)
+    .or(attendanceDateFilter(now.date, now.minutes))
     .order("shift_date", { ascending: false })
     .order("check_in", { ascending: false })
     .limit(1)

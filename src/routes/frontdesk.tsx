@@ -1,4 +1,4 @@
-import { createFileRoute, Link } from "@tanstack/react-router";
+import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useMemo, useState, type ComponentProps } from "react";
 import { toast } from "sonner";
 import { BedDouble, Download, History, LogIn, LogOut, Phone, Users } from "lucide-react";
@@ -18,6 +18,7 @@ import {
   cancelReservation,
   checkOut,
   correctMisappliedPayment,
+  getReservations,
   getRooms,
   recordPayment,
   recordGroupPayment,
@@ -53,6 +54,7 @@ import {
   type SaleMethod,
 } from "@/lib/restaurant";
 import { searchGuestStayHistory } from "@/lib/guestStayHistory";
+import { roomsWithActiveReservations } from "@/lib/room-occupancy";
 import { APP_NAME } from "@/lib/version";
 import type {
   GuestProfile,
@@ -129,8 +131,10 @@ function FrontDesk() {
   const canOverrideCheckout = can(session?.role, "checkout_override");
   const { room: preset } = Route.useSearch();
   const property = useStored<Property | null>(keys.property(code), null);
-  const rooms = sortRooms(useStored<Room[]>(keys.rooms(code), []));
   const reservations = useStored<Reservation[]>(keys.reservations(code), []);
+  const rooms = sortRooms(
+    roomsWithActiveReservations(useStored<Room[]>(keys.rooms(code), []), reservations),
+  );
   const profiles = useStored<GuestProfile[]>(keys.guestProfiles(code), []);
   const sales = useStored<Sale[]>(keys.sales(code), []);
   const payments = useStored<PaymentRecord[]>(keys.payments(code), []);
@@ -1102,13 +1106,6 @@ function FrontDesk() {
               </p>
             </div>
           </div>
-          <Link
-            to="/attendance"
-            className="inline-flex items-center gap-2 rounded-md border px-3 py-2 text-sm font-medium hover:bg-accent"
-          >
-            <Users className="h-4 w-4" aria-hidden="true" />
-            Staff check-in/out log
-          </Link>
         </div>
         <div className="mb-4 grid gap-3 md:grid-cols-[minmax(0,1fr)_auto_auto]">
           <Input
@@ -1237,6 +1234,24 @@ function FrontDesk() {
                               }}
                             >
                               Payment corrections
+                            </Button>
+                          )}
+                        {reservation.status === "Checked-Out" &&
+                          !reservation.group_id &&
+                          can(session?.role, "frontdesk") &&
+                          roomFolio(reservation, sales) >
+                            reservationPaid(reservation) +
+                              (reservation.company_amount_paid ?? 0) && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() => {
+                                setPaymentCorrectionOnly(false);
+                                setPaymentGroup([]);
+                                setPayFor(reservation);
+                              }}
+                            >
+                              Record payment
                             </Button>
                           )}
                         {reservation.status === "Checked-Out" && (
@@ -1499,7 +1514,7 @@ function FrontDesk() {
             onClick={() => {
               try {
                 if (outFor) {
-                  const currentRooms = getRooms();
+                  const currentRooms = roomsWithActiveReservations(getRooms(), getReservations());
                   const roomsToCheckOut = checkoutReservations.map((reservation) => {
                     const room = currentRooms.find((item) => item.reservationId === reservation.id);
                     if (!room)

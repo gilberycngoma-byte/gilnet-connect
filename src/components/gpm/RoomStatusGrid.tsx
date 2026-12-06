@@ -35,6 +35,7 @@ import {
   reservationOverlaps,
   serviceRoom,
   setRoomStatus,
+  updateRoomDetails,
   type ServiceKind,
 } from "@/lib/actions";
 import { can, useSession } from "@/lib/auth";
@@ -61,6 +62,7 @@ import { ViaFooter } from "./AppShell";
 import { roomFolio, type Sale } from "@/lib/restaurant";
 import { cn } from "@/lib/utils";
 import { groupRoomsByBlock } from "@/lib/room-blocks";
+import { roomsWithActiveReservations } from "@/lib/room-occupancy";
 
 const ROOM_STYLE: Record<RoomStatus, string> = {
   Available: "border border-room-available bg-room-available text-white",
@@ -117,8 +119,10 @@ export function RoomStatusGrid({
   const property = useStored<Property | null>(keys.property(code), null);
   const isApartment = property?.property_type === "Apartments";
   const unitLabel = isApartment ? "Apartment" : "Room";
-  const rooms = sortRooms(useStored<Room[]>(keys.rooms(code), []));
   const reservations = useStored<Reservation[]>(keys.reservations(code), []);
+  const rooms = sortRooms(
+    roomsWithActiveReservations(useStored<Room[]>(keys.rooms(code), []), reservations),
+  );
   const sales = useStored<Sale[]>(keys.sales(code), []);
   const [active, setActive] = useState<Room | null>(null);
   const [search, setSearch] = useState("");
@@ -218,6 +222,7 @@ export function RoomStatusGrid({
         <span className="mt-2 text-xs font-medium opacity-90">
           {room.type} · Floor {room.floor ?? "1"}
         </span>
+        <span className="mt-1 text-xs font-semibold opacity-90">Rate {money(room.price ?? 0)}</span>
         <span className="mt-3 text-base font-bold">{ROOM_LABEL[room.status]}</span>
         {room.status === "Occupied" && (
           <>
@@ -445,10 +450,18 @@ function RoomActionDialog({
   const navigate = useNavigate();
   const sales = useStored<Sale[]>(keys.sales(session?.property_code ?? ""), []);
   const [view, setView] = useState<
-    "menu" | "checkout" | "extend" | "relocate" | ServiceKind | "issue"
+    "menu" | "edit" | "checkout" | "extend" | "relocate" | ServiceKind | "issue"
   >("menu");
   const [checkInRes, setCheckInRes] = useState<Reservation | null>(null);
   const [swapRes, setSwapRes] = useState<Reservation | null>(null);
+  const [editType, setEditType] = useState("");
+  const [editFloor, setEditFloor] = useState("1");
+  const [editPrice, setEditPrice] = useState("0");
+  useEffect(() => {
+    setEditType(room?.type ?? "");
+    setEditFloor(room?.floor ?? "1");
+    setEditPrice(String(room?.price ?? 0));
+  }, [room]);
   const close = () => {
     setView("menu");
     onClose();
@@ -459,6 +472,21 @@ function RoomActionDialog({
   const done = (fn: () => void) => () => {
     fn();
     close();
+  };
+  const saveRoomDetails = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!room) return;
+    try {
+      updateRoomDetails(room.number, {
+        type: editType,
+        floor: editFloor,
+        price: Number(editPrice),
+      });
+      toast.success(`${isApartment ? "Apartment" : "Room"} ${room.number} details updated.`);
+      close();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not update room details.");
+    }
   };
 
   return (
@@ -522,6 +550,15 @@ function RoomActionDialog({
 
               {view === "menu" && (
                 <div className="grid gap-2">
+                  {can(role, "room_admin") && (
+                    <Button
+                      variant="outline"
+                      className="rounded-full"
+                      onClick={() => setView("edit")}
+                    >
+                      Edit Room Details
+                    </Button>
+                  )}
                   {room.status === "Available" && can(role, "checkin") && (
                     <Button
                       className="rounded-full"
@@ -675,6 +712,49 @@ function RoomActionDialog({
                     </Button>
                   )}
                 </div>
+              )}
+              {view === "edit" && (
+                <form className="grid gap-4" onSubmit={saveRoomDetails}>
+                  <p className="text-sm text-muted-foreground">
+                    The default rate applies to future bookings. Existing reservation totals are
+                    unchanged.
+                  </p>
+                  <div className="grid gap-2">
+                    <Label htmlFor="edit-room-type">
+                      {isApartment ? "Apartment type" : "Room type"}
+                    </Label>
+                    <Input
+                      id="edit-room-type"
+                      value={editType}
+                      onChange={(event) => setEditType(event.target.value)}
+                      required
+                    />
+                  </div>
+                  <div className="grid gap-2">
+                    <Label htmlFor="edit-room-floor">Floor</Label>
+                    <Input
+                      id="edit-room-floor"
+                      value={editFloor}
+                      onChange={(event) => setEditFloor(event.target.value)}
+                      required
+                    />
+                  </div>
+                  <div className="grid gap-2">
+                    <Label htmlFor="edit-room-price">Default rate per night</Label>
+                    <Input
+                      id="edit-room-price"
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      value={editPrice}
+                      onChange={(event) => setEditPrice(event.target.value)}
+                      required
+                    />
+                  </div>
+                  <Button type="submit" className="rounded-full">
+                    Save Room Details
+                  </Button>
+                </form>
               )}
               {view === "checkout" && (
                 <CheckoutForm room={room} res={res} sales={sales} onDone={close} />

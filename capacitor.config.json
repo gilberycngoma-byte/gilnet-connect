@@ -4,6 +4,7 @@
   "webDir": "dist/client",
   "bundledWebRuntime": false,
   "plugins": {
+    "CapacitorUpdater": { "autoUpdate": false },
     "SplashScreen": { "launchShowDuration": 3000, "backgroundColor": "#ffffff" }
   }
 }

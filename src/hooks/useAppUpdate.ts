@@ -4,13 +4,19 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { fetchLatestAppUpdate, type AppUpdate } from "@/lib/app-updates";
 import { getElectronBridge } from "@/lib/electron";
 import { APP_VERSION } from "@/version.js";
+import { APP_BUILD_ID, fetchDeploymentVersion, getVersionStatus } from "@/lib/version";
+import { fetchNativeBundleRelease } from "@/lib/native-app-updates";
 
 export type UpdateNotice = {
   version: string;
   message: string;
   force_update: boolean;
-  target: "web" | "android" | "electron";
+  target: "web" | "android" | "android-bundle" | "electron";
   apk_url?: string;
+  bundle_url?: string;
+  bundle_version?: string;
+  bundle_checksum?: string;
+  updateId?: string;
 };
 
 export function useAppUpdate() {
@@ -37,13 +43,46 @@ export function useAppUpdate() {
               }
             : null;
       } else {
-        const appUpdate: AppUpdate | null = await fetchLatestAppUpdate();
-        latest = appUpdate
-          ? {
-              ...appUpdate,
-              target: Capacitor.isNativePlatform() ? "android" : "web",
-            }
-          : null;
+        if (Capacitor.isNativePlatform() && Capacitor.getPlatform() === "android") {
+          const bundleRelease = await fetchNativeBundleRelease();
+          if (bundleRelease) {
+            latest = bundleRelease.androidBundleAvailable
+              ? {
+                  version: bundleRelease.latestStable,
+                  message: bundleRelease.releaseNotes || "A new app update is ready.",
+                  force_update: false,
+                  target: "android-bundle",
+                  bundle_url: bundleRelease.androidBundleUrl,
+                  bundle_version: bundleRelease.androidBundleVersion,
+                  bundle_checksum: bundleRelease.androidBundleChecksum,
+                  updateId: bundleRelease.buildId,
+                }
+              : null;
+          } else {
+            const appUpdate: AppUpdate | null = await fetchLatestAppUpdate();
+            latest = appUpdate ? { ...appUpdate, target: "android" } : null;
+          }
+        } else if (Capacitor.isNativePlatform()) {
+          latest = null;
+        } else {
+          const deployment = await fetchDeploymentVersion();
+          latest =
+            deployment &&
+            getVersionStatus(
+              deployment.latestStable,
+              APP_VERSION,
+              deployment.buildId,
+              APP_BUILD_ID,
+            ) === "update-available"
+              ? {
+                  version: deployment.latestStable,
+                  message: deployment.releaseNotes || "A new web deployment is available.",
+                  force_update: false,
+                  target: "web",
+                  updateId: deployment.buildId,
+                }
+              : null;
+        }
       }
 
       if (!latest) {
@@ -54,7 +93,8 @@ export function useAppUpdate() {
       }
 
       setUpdate(latest);
-      if (dismissedVersion.current !== latest.version) setShowUpdate(true);
+      const updateId = `${latest.version}:${latest.updateId ?? ""}`;
+      if (dismissedVersion.current !== updateId) setShowUpdate(true);
     } catch (error) {
       console.error("Could not check for app updates.", error);
     } finally {
@@ -97,7 +137,7 @@ export function useAppUpdate() {
   }, [checkForUpdate]);
 
   const dismissUpdate = () => {
-    if (update) dismissedVersion.current = update.version;
+    if (update) dismissedVersion.current = `${update.version}:${update.updateId ?? ""}`;
     setShowUpdate(false);
   };
 

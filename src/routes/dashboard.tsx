@@ -16,6 +16,7 @@ import {
   isGpmAnnouncementWindow,
   type GpmAnnouncement,
 } from "@/lib/gpm-announcements";
+import { roomsWithActiveReservations } from "@/lib/room-occupancy";
 import type { GuestProfile, Reservation, Room } from "@/lib/types";
 
 export const Route = createFileRoute("/dashboard")({
@@ -67,8 +68,8 @@ function Dashboard() {
   const [announcement, setAnnouncement] = useState<GpmAnnouncement | null>(null);
   const [announcementError, setAnnouncementError] = useState("");
   const [announcementWindowOpen, setAnnouncementWindowOpen] = useState(false);
-  const rooms = useStored<Room[]>(keys.rooms(code), []);
   const res = useStored<Reservation[]>(keys.reservations(code), []);
+  const rooms = roomsWithActiveReservations(useStored<Room[]>(keys.rooms(code), []), res);
   const sales = useStored<Sale[]>(keys.sales(code), []);
   const guests = useStored<GuestProfile[]>(keys.guestProfiles(code), []);
   const today = new Date().toISOString().slice(0, 10);

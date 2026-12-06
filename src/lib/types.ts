@@ -229,11 +229,27 @@ export type ActivityLog = {
 };
 
 export type HousekeepingTaskStatus = "Reported" | "In Progress" | "Done" | "Inspected";
+export type HousekeepingTaskName =
+  | "Clean Room"
+  | "Change Linen"
+  | "Fix Tap"
+  | "General Task"
+  | "Clean bedroom"
+  | "Clean bathroom"
+  | "Change bed linen"
+  | "Replace used towels"
+  | "Empty bins"
+  | "Sweep and mop floor"
+  | "Dust surfaces"
+  | "Sanitize high-touch surfaces"
+  | "Check coffee station"
+  | "Inspect lights, TV and remote"
+  | "Report damage or missing items";
 export type HousekeepingTask = {
   id: string;
   property_code: string;
   room_number: string;
-  task: "Clean Room" | "Change Linen" | "Fix Tap" | "General Task";
+  task: HousekeepingTaskName;
   assigned_to: string;
   status: HousekeepingTaskStatus;
   priority: Priority;

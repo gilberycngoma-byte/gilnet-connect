@@ -22,6 +22,7 @@ import type {
 import { deptForRole } from "./types";
 import { processMessage, registerAddNotice, shouldEngageAssistant } from "./bot";
 import { savePropertyActivity } from "./activity";
+import { roomNumbersMatch } from "./room-occupancy";
 import {
   nightsBetween,
   nextReceiptNo,
@@ -256,6 +257,62 @@ function rememberCheckedInGuest(reservation: Reservation) {
     ...profiles,
   ]);
 }
+
+function saveRegisteredGuestId(
+  fullName: string,
+  phone: string,
+  idNumber: string | null | undefined,
+) {
+  const nationalId = idNumber?.trim();
+  if (!nationalId) return;
+
+  const propertyCode = code();
+  const name = fullName.trim();
+  const normalizedPhone = phone.trim().toLowerCase();
+  const profiles = read<GuestProfile[]>(keys.guestProfiles(propertyCode), []);
+  const profile = profiles.find(
+    (item) =>
+      (!!normalizedPhone &&
+        item.phone !== "Not recorded" &&
+        item.phone.trim().toLowerCase() === normalizedPhone) ||
+      item.full_name.trim().toLowerCase() === name.toLowerCase(),
+  );
+  if (profile) {
+    write(
+      keys.guestProfiles(propertyCode),
+      profiles.map((item) =>
+        item.id === profile.id
+          ? {
+              ...item,
+              full_name: name || item.full_name,
+              phone: phone.trim() || item.phone,
+              id_number: nationalId,
+            }
+          : item,
+      ),
+    );
+    return;
+  }
+
+  write(keys.guestProfiles(propertyCode), [
+    {
+      id: uid(),
+      property_code: propertyCode,
+      full_name: name,
+      phone: phone.trim() || "Not recorded",
+      id_number: nationalId,
+      total_stays: 0,
+      total_spent: 0,
+      preferences: [],
+      notes: [],
+      blacklist: false,
+      vip: false,
+      created_at: now(),
+    },
+    ...profiles,
+  ]);
+}
+
 const myDept = () => deptForRole(me()?.role);
 
 export function notify(title: string, body: string) {
@@ -315,6 +372,24 @@ function updateRoom(num: string, patch: Partial<Room>) {
   const rooms = getRooms().map((r) => (r.number === num ? { ...r, ...patch } : r));
   write(keys.rooms(code()), rooms);
   syncInBackground("rooms", { num, ...patch });
+}
+export function updateRoomDetails(
+  num: string,
+  input: { type: string; floor: string; price: number },
+) {
+  const session = me();
+  if (!can(session?.role, "room_admin")) throw new Error("Only Admins can edit room details.");
+
+  const type = input.type.trim();
+  const floor = input.floor.trim();
+  if (!type || !floor) throw new Error("Room type and floor are required.");
+  if (!Number.isFinite(input.price) || input.price < 0)
+    throw new Error("Room rate must be a valid non-negative amount.");
+  if (!getRooms().some((room) => room.number === num))
+    throw new Error(`Room ${num} was not found.`);
+
+  updateRoom(num, { type, floor, price: input.price });
+  recordActivity("Room details updated", { roomNumber: num });
 }
 export function setRoomStatus(num: string, status: RoomStatus) {
   const previousStatus = getRooms().find((room) => room.number === num)?.status;
@@ -582,7 +657,7 @@ export function reservationOverlaps(
       reservation.status !== "Cancelled" &&
       reservation.status !== "No-Show" &&
       reservation.status !== "Checked-Out" &&
-      (reservation.room_number ?? reservation.preferred_room) === roomNumber &&
+      roomNumbersMatch(reservation.room_number ?? reservation.preferred_room, roomNumber) &&
       reservationDateRangesOverlap(
         checkIn,
         checkOut,
@@ -937,6 +1012,7 @@ export function swapReservationRooms(
 
 export function addReservation(input: {
   guest_name: string;
+  id_number?: string | null;
   check_in_date: string;
   check_out_date: string;
   check_out_time?: string;
@@ -1034,6 +1110,7 @@ export function addReservation(input: {
     created_at: now(),
   };
   write(keys.reservations(code()), [r, ...getReservations()]);
+  saveRegisteredGuestId(r.guest_name, r.phone ?? "", input.id_number);
   if (amountPaid > 0 && receiptNo) {
     createPaymentRecord(
       r,
@@ -1167,6 +1244,7 @@ export function walkInCheckIn(input: {
 export function addReservationGroup(input: {
   group_name: string;
   guest_name?: string;
+  id_number?: string | null;
   phone: string;
   check_in_date: string;
   check_out_date: string;
@@ -1295,6 +1373,7 @@ export function addReservationGroup(input: {
     } satisfies Reservation;
   });
   write(keys.reservations(code()), [...created, ...getReservations()]);
+  saveRegisteredGuestId(guestName, input.phone, input.id_number);
   if (amountPaid > 0 && invoiceNo) {
     const firstReservation = created[0];
     if (!firstReservation) throw new Error("The group booking could not be created.");

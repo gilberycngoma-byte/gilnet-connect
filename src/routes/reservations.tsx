@@ -44,6 +44,7 @@ import { keys, read, useStored } from "@/lib/db";
 import { businessDate } from "@/lib/financialLedger";
 import { generateGuestPaymentInvoicePdf } from "@/lib/guestPaymentInvoice";
 import { APP_NAME } from "@/lib/version";
+import { roomNumbersMatch } from "@/lib/room-occupancy";
 import { PAYMENT_METHODS, money, paymentPlanFor } from "@/lib/payments";
 import {
   BOOKING_SOURCES,
@@ -416,8 +417,8 @@ function ReservationsPage() {
                           .filter(Boolean)
                           .join(", ")
                       : r.room_number
-                        ? (rooms.find((room) => room.number === r.room_number)?.type ??
-                          "Assigned room")
+                        ? (rooms.find((room) => roomNumbersMatch(room.number, r.room_number))
+                            ?.type ?? "Assigned room")
                         : r.preferred_room
                           ? "Preferred room"
                           : "Unassigned"}
@@ -736,6 +737,7 @@ function AddReservationDialog({
 }) {
   const [guest, setGuest] = useState("");
   const [phone, setPhone] = useState("");
+  const [nationalId, setNationalId] = useState("");
   const [inD, setIn] = useState(today());
   const [outD, setOut] = useState(new Date(Date.now() + 86400000).toISOString().slice(0, 10));
   const [outTime, setOutTime] = useState("11:00");
@@ -775,6 +777,15 @@ function AddReservationDialog({
               type="tel"
               value={phone}
               onChange={(event) => setPhone(event.target.value)}
+            />
+          </div>
+          <div>
+            <Label htmlFor="booking-national-id">National ID / NRC number</Label>
+            <Input
+              id="booking-national-id"
+              autoComplete="off"
+              value={nationalId}
+              onChange={(event) => setNationalId(event.target.value)}
             />
           </div>
           <div className="grid grid-cols-2 gap-3">
@@ -1015,6 +1026,7 @@ function AddReservationDialog({
                     ? addReservationGroup({
                         group_name: guest.trim(),
                         phone,
+                        id_number: nationalId.trim() || null,
                         check_in_date: inD,
                         check_out_date: outD,
                         check_out_time: outTime,
@@ -1036,6 +1048,7 @@ function AddReservationDialog({
                     : [
                         addReservation({
                           guest_name: guest.trim(),
+                          id_number: nationalId.trim() || null,
                           phone,
                           check_in_date: inD,
                           check_out_date: outD,
@@ -1094,6 +1107,7 @@ function AddReservationDialog({
               }
               setGuest("");
               setPhone("");
+              setNationalId("");
               setAmount("");
               setAmountPaid("0");
               setPaymentMethod("Cash");

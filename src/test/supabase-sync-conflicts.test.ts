@@ -8,6 +8,7 @@ const state = vi.hoisted(() => ({
   rpc: vi.fn(),
   channel: vi.fn(),
   isMessageSentByStaff: vi.fn(),
+  nightAuditAssignee: false,
 }));
 
 vi.mock("@/integrations/supabase/client", () => ({
@@ -91,9 +92,10 @@ describe("incremental cloud sync helpers", () => {
   it("refreshes the remote index after expiry, invalidation, or a clock rollback", () => {
     const now = 1_000_000;
 
-    expect(shouldRefreshRemoteIndex(now - 60_000, 3, 3, now)).toBe(false);
+    expect(shouldRefreshRemoteIndex(now - 30_000, 3, 3, now)).toBe(false);
+    expect(shouldRefreshRemoteIndex(now - 60_000, 3, 3, now)).toBe(true);
     expect(shouldRefreshRemoteIndex(now - 5 * 60_000, 3, 3, now)).toBe(true);
-    expect(shouldRefreshRemoteIndex(now - 60_000, 3, 4, now)).toBe(true);
+    expect(shouldRefreshRemoteIndex(now - 30_000, 3, 4, now)).toBe(true);
     expect(shouldRefreshRemoteIndex(now + 1, 3, 3, now)).toBe(true);
   });
 
@@ -138,6 +140,7 @@ describe("incremental cloud sync helpers", () => {
 beforeEach(() => {
   remoteRow = defaultRemoteRow;
   state.values.clear();
+  state.nightAuditAssignee = false;
   state.isMessageSentByStaff.mockReset().mockReturnValue(true);
   state.currentUser.mockReturnValue({
     property_code: propertyCode,
@@ -153,7 +156,7 @@ beforeEach(() => {
     data: null,
     error: { message: "Conflict: another device changed this record. Refresh and retry." },
   });
-  state.from.mockImplementation(() => {
+  state.from.mockImplementation((tableName: string) => {
     let columns = "";
     const builder: {
       select: (value: string) => typeof builder;
@@ -180,6 +183,12 @@ beforeEach(() => {
         return { data: columns === "id, revision" ? [] : [remoteRow], error: null };
       },
       async maybeSingle() {
+        if (tableName === "night_audit_assignees") {
+          return {
+            data: state.nightAuditAssignee ? { user_id: "staff-1" } : null,
+            error: null,
+          };
+        }
         return { data: remoteRow, error: null };
       },
     };
@@ -224,6 +233,33 @@ describe("sync revision conflicts", () => {
     expect(state.rpc).not.toHaveBeenCalled();
   });
 
+  it("retries transient cloud failures automatically without dropping queued changes", async () => {
+    vi.useFakeTimers();
+    state.getSession.mockRejectedValueOnce({ message: "TypeError: Failed to fetch" });
+    state.rpc.mockResolvedValue({ data: 2, error: null });
+    state.values.set(`gilnet_cloud250_remote_index_${propertyCode}`, []);
+    state.values.set(`gilnet_cloud250_remote_pull_at_${propertyCode}`, Date.now());
+    state.values.set(`gilnet_cloud250_remote_change_sequence_${propertyCode}`, 0);
+    state.values.set(`gilnet_cloud250_remote_synced_sequence_${propertyCode}`, 0);
+
+    try {
+      await synchronize();
+
+      expect(state.values.get("gilnet_sync_status")).toBe(
+        "Cloud unavailable · retrying automatically; changes remain on this device",
+      );
+      expect(state.values.get(keys.outbox(propertyCode))).toEqual({ "rooms:1": localChange });
+
+      await vi.advanceTimersByTimeAsync(2_000);
+
+      expect(state.values.get("gilnet_sync_status")).toBe("Cloud synced");
+      expect(state.values.get(keys.outbox(propertyCode))).toEqual({});
+    } finally {
+      vi.clearAllTimers();
+      vi.useRealTimers();
+    }
+  });
+
   it("uploads pending local changes even when the remote index is cached", async () => {
     state.values.set(`gilnet_cloud250_remote_index_${propertyCode}`, []);
     state.values.set(`gilnet_cloud250_remote_pull_at_${propertyCode}`, Date.now());
@@ -241,6 +277,206 @@ describe("sync revision conflicts", () => {
     });
     expect(state.values.get(keys.outbox(propertyCode))).toEqual({});
     expect(state.from).not.toHaveBeenCalled();
+  });
+
+  it("lets Front Desk sync permitted changes while deferring queued Night Audit records", async () => {
+    const auditChange = {
+      kind: "night_audit_reports" as const,
+      id: "audit-1",
+      payload: { id: "audit-1", property_code: propertyCode, status: "Closed" },
+      deleted: false,
+      localKey: keys.nightAuditReports(propertyCode),
+      basePayload: null,
+    };
+    state.currentUser.mockReturnValue({
+      property_code: propertyCode,
+      staff_id: "staff-1",
+      remember: false,
+      role: "Front Desk",
+    });
+    state.values.set(keys.outbox(propertyCode), {
+      "night_audit_reports:audit-1": auditChange,
+      "rooms:1": localChange,
+    });
+    state.values.set(keys.revisions(propertyCode), { "rooms:1": 1 });
+    state.values.set(`gilnet_cloud250_remote_index_${propertyCode}`, []);
+    state.values.set(`gilnet_cloud250_remote_pull_at_${propertyCode}`, Date.now());
+    state.values.set(`gilnet_cloud250_remote_change_sequence_${propertyCode}`, 0);
+    state.values.set(`gilnet_cloud250_remote_synced_sequence_${propertyCode}`, 0);
+    state.rpc.mockResolvedValue({ data: 2, error: null });
+
+    await synchronize();
+
+    expect(state.rpc).toHaveBeenCalledTimes(1);
+    expect(state.rpc).toHaveBeenCalledWith("gpm_mutate_room", {
+      p_id: "1",
+      p_payload: localChange.payload,
+      p_revision: 1,
+      p_deleted: false,
+    });
+    expect(state.values.get(keys.outbox(propertyCode))).toEqual({
+      "night_audit_reports:audit-1": auditChange,
+    });
+    expect(state.values.get("gilnet_sync_status")).toBe(
+      "Pending sync · Night Audit requires management or assignment",
+    );
+  });
+
+  it("allows an assigned staff member to push a Night Audit report", async () => {
+    const auditChange = {
+      kind: "night_audit_reports" as const,
+      id: "audit-1",
+      payload: {
+        id: "audit-1",
+        property_code: propertyCode,
+        date: "2026-12-06",
+        status: "Closed",
+      },
+      deleted: false,
+      localKey: keys.nightAuditReports(propertyCode),
+      basePayload: null,
+    };
+    state.currentUser.mockReturnValue({
+      property_code: propertyCode,
+      staff_id: "staff-1",
+      remember: false,
+      role: "Housekeeping",
+    });
+    state.nightAuditAssignee = true;
+    state.values.set(keys.outbox(propertyCode), { "night_audit_reports:audit-1": auditChange });
+    state.values.set(keys.revisions(propertyCode), { "night_audit_reports:audit-1": 0 });
+    state.values.set(`gilnet_cloud250_remote_index_${propertyCode}`, []);
+    state.values.set(`gilnet_cloud250_remote_pull_at_${propertyCode}`, Date.now());
+    state.values.set(`gilnet_cloud250_remote_change_sequence_${propertyCode}`, 0);
+    state.values.set(`gilnet_cloud250_remote_synced_sequence_${propertyCode}`, 0);
+    state.rpc.mockResolvedValue({ data: 1, error: null });
+
+    await synchronize();
+
+    expect(state.rpc).toHaveBeenCalledWith("gpm_mutate", {
+      p_kind: "night_audit_reports",
+      p_id: "audit-1",
+      p_payload: auditChange.payload,
+      p_revision: 0,
+      p_deleted: false,
+    });
+    expect(state.values.get(keys.outbox(propertyCode))).toEqual({});
+  });
+
+  it("lets Front Desk discover and push another department's local records", async () => {
+    const maintenanceRequest = {
+      id: "maintenance-1",
+      property_code: propertyCode,
+      room_number: "1",
+      status: "Open",
+    };
+    state.currentUser.mockReturnValue({
+      property_code: propertyCode,
+      staff_id: "staff-1",
+      remember: false,
+      role: "Front Desk",
+    });
+    state.values.set(keys.outbox(propertyCode), {});
+    state.values.set(keys.maintenanceRequests(propertyCode), [maintenanceRequest]);
+    state.values.set(keys.revisions(propertyCode), {});
+    state.values.set(`gilnet_cloud250_remote_index_${propertyCode}`, []);
+    state.values.set(`gilnet_cloud250_remote_pull_at_${propertyCode}`, Date.now());
+    state.values.set(`gilnet_cloud250_remote_change_sequence_${propertyCode}`, 0);
+    state.values.set(`gilnet_cloud250_remote_synced_sequence_${propertyCode}`, 0);
+    state.rpc.mockResolvedValue({ data: 1, error: null });
+
+    await synchronize();
+    await vi.waitFor(() =>
+      expect(state.rpc).toHaveBeenCalledWith("gpm_mutate", {
+        p_kind: "maintenance_requests",
+        p_id: "maintenance-1",
+        p_payload: { ...maintenanceRequest, property_code: propertyCode },
+        p_revision: 0,
+        p_deleted: false,
+      }),
+    );
+  });
+
+  it("lets Restaurant discover and push its stock movement records", async () => {
+    const stockMovement = {
+      id: "movement-1",
+      product_id: "product-1",
+      quantity: 3,
+      type: "in",
+    };
+    state.currentUser.mockReturnValue({
+      property_code: propertyCode,
+      staff_id: "staff-1",
+      remember: false,
+      role: "Restaurant",
+    });
+    state.values.set(keys.outbox(propertyCode), {});
+    state.values.set(keys.menuStockMovements(propertyCode), [stockMovement]);
+    state.values.set(keys.revisions(propertyCode), {});
+    state.values.set(`gilnet_cloud250_remote_index_${propertyCode}`, []);
+    state.values.set(`gilnet_cloud250_remote_pull_at_${propertyCode}`, Date.now());
+    state.values.set(`gilnet_cloud250_remote_change_sequence_${propertyCode}`, 0);
+    state.values.set(`gilnet_cloud250_remote_synced_sequence_${propertyCode}`, 0);
+    state.rpc.mockResolvedValue({ data: 1, error: null });
+
+    await synchronize();
+    await vi.waitFor(() =>
+      expect(state.rpc).toHaveBeenCalledWith("gpm_mutate", {
+        p_kind: "stock_movements",
+        p_id: "movement-1",
+        p_payload: stockMovement,
+        p_revision: 0,
+        p_deleted: false,
+      }),
+    );
+  });
+
+  it("pushes eligible changes and still pulls readable updates after a denied change", async () => {
+    const guestChange = {
+      kind: "guest_profiles" as const,
+      id: "guest-1",
+      payload: { id: "guest-1", property_code: propertyCode },
+      deleted: false,
+      localKey: keys.guestProfiles(propertyCode),
+      basePayload: null,
+    };
+    remoteRow = {
+      ...defaultRemoteRow,
+      id: "2",
+      payload: { number: "2", status: "Available" },
+      revision: 3,
+    };
+    state.currentUser.mockReturnValue({
+      property_code: propertyCode,
+      staff_id: "staff-1",
+      remember: false,
+      role: "Housekeeping",
+    });
+    state.values.set(keys.outbox(propertyCode), {
+      "guest_profiles:guest-1": guestChange,
+      "rooms:1": localChange,
+    });
+    state.values.set(keys.revisions(propertyCode), { "rooms:1": 1 });
+    state.rpc
+      .mockResolvedValueOnce({
+        data: null,
+        error: { message: "Permission denied for guest profile changes." },
+      })
+      .mockResolvedValueOnce({ data: 2, error: null });
+
+    await synchronize();
+
+    expect(state.rpc).toHaveBeenCalledTimes(2);
+    expect(state.values.get(keys.outbox(propertyCode))).toEqual({
+      "guest_profiles:guest-1": guestChange,
+    });
+    expect(state.values.get(keys.rooms(propertyCode))).toContainEqual({
+      number: "2",
+      status: "Available",
+    });
+    expect(state.values.get("gilnet_sync_status")).toBe(
+      "Pending sync · some changes require role access",
+    );
   });
 
   it("runs another sync pass when a new entry arrives during an active sync", async () => {
@@ -304,7 +540,24 @@ describe("sync revision conflicts", () => {
     expect(state.values.get("gilnet_sync_status")).toBe("Pending sync");
   });
 
-  it("preserves both versions and pauses retries until the conflict is resolved", async () => {
+  it("preserves conflicts while syncing other changes and pauses their retries", async () => {
+    const secondChange = {
+      ...localChange,
+      id: "2",
+      payload: { number: "2", status: "Occupied" },
+    };
+    state.values.set(keys.outbox(propertyCode), {
+      "rooms:1": localChange,
+      "rooms:2": secondChange,
+    });
+    state.values.set(keys.revisions(propertyCode), { "rooms:1": 1, "rooms:2": 1 });
+    state.rpc
+      .mockResolvedValueOnce({
+        data: null,
+        error: { message: "Conflict: another device changed this record. Refresh and retry." },
+      })
+      .mockResolvedValueOnce({ data: 3, error: null });
+
     await synchronize();
 
     const conflicts = state.values.get(keys.syncConflicts(propertyCode)) as SyncConflicts;
@@ -314,10 +567,11 @@ describe("sync revision conflicts", () => {
       remoteLoaded: true,
     });
     expect(state.values.get(keys.outbox(propertyCode))).toEqual({ "rooms:1": localChange });
+    expect(state.rpc).toHaveBeenCalledTimes(2);
 
     await synchronize();
 
-    expect(state.rpc).toHaveBeenCalledTimes(1);
+    expect(state.rpc).toHaveBeenCalledTimes(2);
     expect(state.values.get(keys.syncConflicts(propertyCode))).toEqual(conflicts);
   });
 

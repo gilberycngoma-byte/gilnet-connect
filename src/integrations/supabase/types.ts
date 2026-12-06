@@ -109,6 +109,27 @@ export type Database = {
           },
         ];
       };
+      night_audit_assignees: {
+        Row: {
+          assigned_at: string;
+          assigned_by: string;
+          property_code: string;
+          user_id: string;
+        };
+        Insert: {
+          assigned_at?: string;
+          assigned_by: string;
+          property_code: string;
+          user_id: string;
+        };
+        Update: {
+          assigned_at?: string;
+          assigned_by?: string;
+          property_code?: string;
+          user_id?: string;
+        };
+        Relationships: [];
+      };
       property_backup_settings: {
         Row: {
           last_error: string | null;
@@ -705,6 +726,15 @@ export type Database = {
         };
         Returns: number;
       };
+      gpm_mutate_room: {
+        Args: {
+          p_deleted?: boolean;
+          p_id: string;
+          p_payload: Json;
+          p_revision: number;
+        };
+        Returns: number;
+      };
       gpm_hash_staff_pin: {
         Args: { p_pin: string };
         Returns: string;
@@ -756,6 +786,10 @@ export type Database = {
       gpm_set_property_backup_schedule: {
         Args: { p_schedule: string };
         Returns: Database["public"]["Tables"]["property_backup_settings"]["Row"];
+      };
+      gpm_set_night_audit_assignees: {
+        Args: { p_user_ids: string[] };
+        Returns: undefined;
       };
       gpm_record_property_backup_run: {
         Args: {

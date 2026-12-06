@@ -1,5 +1,6 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
+import { Capacitor } from "@capacitor/core";
 import {
   ChevronRight,
   Crown,
@@ -42,11 +43,15 @@ import { keys, useStored, write } from "@/lib/db";
 import {
   APP_NAME,
   APP_VERSION,
+  APP_BUILD_ID,
   SUPPORT_EMAIL,
   compareVersions,
+  fetchDeploymentVersion,
   fetchLatestVersion,
+  getVersionStatus,
   type VersionInfo,
 } from "@/lib/version";
+import { applyNativeBundleUpdate, fetchNativeBundleRelease } from "@/lib/native-app-updates";
 import { manageStaff } from "@/lib/staff.functions";
 import { isValidEmail } from "@/lib/auth-identifier";
 import { supabase } from "@/integrations/supabase/client";
@@ -125,6 +130,7 @@ export function AccountPage({ title = "Account" }: { title?: string }) {
   const navigate = useNavigate();
   const code = session?.property_code ?? "";
   const property = useStored<Property | null>(keys.property(code), null);
+  const pendingOutbox = useStored<Record<string, unknown>>(keys.outbox(code), {});
   const propertyPicture = property?.profile_image_url || property?.image_url || null;
   const propertyInitials = (property?.name || code || "Property")
     .split(/\s+/)
@@ -145,18 +151,28 @@ export function AccountPage({ title = "Account" }: { title?: string }) {
   const [switchAccountOpen, setSwitchAccountOpen] = useState(false);
   const [quickUsers, setQuickUsers] = useState(() => getQuickSwitchUsers(code));
   const [switchBusy, setSwitchBusy] = useState(false);
-  const newer = latest && compareVersions(latest.latestStable, APP_VERSION) > 0;
+  const versionStatus = latest
+    ? getVersionStatus(latest.latestStable, APP_VERSION, latest.buildId, APP_BUILD_ID)
+    : null;
   const isDesktopApp = typeof window !== "undefined" && !!window.gilnetElectron;
-  const isAndroidApp = typeof navigator !== "undefined" && /android/i.test(navigator.userAgent);
+  const isAndroidApp = Capacitor.isNativePlatform() && Capacitor.getPlatform() === "android";
+  const newer =
+    isAndroidApp && latest?.androidBundleUrl
+      ? latest.androidBundleAvailable === true
+      : versionStatus === "update-available";
+  const installedNewer =
+    isAndroidApp && latest?.androidBundleUrl
+      ? compareVersions(latest.latestStable, APP_VERSION) < 0
+      : versionStatus === "installed-newer";
   const updateButtonLabel = isDesktopApp
     ? "Install Update"
     : isAndroidApp
-      ? latest?.apkUrl
-        ? "Download APK"
+      ? latest?.androidBundleUrl || latest?.apkUrl
+        ? latest?.androidBundleUrl
+          ? "Install Update"
+          : "Download APK"
         : "Android update unavailable"
-      : latest?.publicUrl
-        ? "Download Installer"
-        : "Update Now";
+      : "Refresh App";
 
   useEffect(() => {
     setPropertyName(property?.name ?? "");
@@ -293,11 +309,22 @@ export function AccountPage({ title = "Account" }: { title?: string }) {
         setChecked(true);
         return;
       }
-      const result = await fetchLatestVersion();
+      const result =
+        Capacitor.isNativePlatform() && Capacitor.getPlatform() === "android"
+          ? ((await fetchNativeBundleRelease()) ?? (await fetchLatestVersion()))
+          : Capacitor.isNativePlatform()
+            ? await fetchLatestVersion()
+            : import.meta.env.PROD
+              ? await fetchDeploymentVersion()
+              : await fetchLatestVersion();
       setLatest(result);
       setChecked(!!result);
       if (!result)
-        setUpdateError("Could not check for updates. Connect to the internet and try again.");
+        setUpdateError(
+          !Capacitor.isNativePlatform() && import.meta.env.PROD
+            ? "Could not check the Vercel deployment. Connect to the internet and try again."
+            : "Could not check for updates. Connect to the internet and try again.",
+        );
     } catch (error) {
       setUpdateError(error instanceof Error ? error.message : "Could not check for updates.");
     } finally {
@@ -310,17 +337,30 @@ export function AccountPage({ title = "Account" }: { title?: string }) {
     try {
       const desktop = window.gilnetElectron;
       if (desktop) await desktop.update();
-      else if (/android/i.test(navigator.userAgent)) {
-        if (!latest?.apkUrl) throw new Error("No Android installer is available for this release.");
-        const url = new URL(latest.apkUrl);
-        if (url.protocol !== "https:")
-          throw new Error("A secure Android download is not available yet.");
-        window.open(url.href, "_blank", "noopener,noreferrer");
-      } else if (latest?.publicUrl) {
-        const url = new URL(latest.publicUrl);
-        if (url.protocol !== "https:")
-          throw new Error("A secure installer download is not available yet.");
-        window.open(url.href, "_blank", "noopener,noreferrer");
+      else if (Capacitor.isNativePlatform()) {
+        if (Capacitor.getPlatform() !== "android")
+          throw new Error("Updates for this native platform are not configured.");
+        if (
+          latest?.androidBundleUrl &&
+          latest.androidBundleVersion &&
+          latest.androidBundleChecksum
+        ) {
+          await applyNativeBundleUpdate(
+            {
+              androidBundleUrl: latest.androidBundleUrl,
+              androidBundleVersion: latest.androidBundleVersion,
+              androidBundleChecksum: latest.androidBundleChecksum,
+            },
+            code,
+          );
+        } else {
+          if (!latest?.apkUrl)
+            throw new Error("No Android update bundle or installer is available for this release.");
+          const url = new URL(latest.apkUrl);
+          if (url.protocol !== "https:")
+            throw new Error("A secure Android download is not available yet.");
+          window.open(url.href, "_blank", "noopener,noreferrer");
+        }
       } else await applyWebUpdate();
       setUpdateOpen(false);
     } catch (error) {
@@ -536,14 +576,29 @@ export function AccountPage({ title = "Account" }: { title?: string }) {
           {checked && (
             <p className="text-sm">
               Status:{" "}
-              <b className={newer ? "text-brand-amber" : "text-accent-foreground"}>
-                {newer ? "Update Available" : "Up to date"}
+              <b
+                className={
+                  newer
+                    ? "text-brand-amber"
+                    : installedNewer
+                      ? "text-muted-foreground"
+                      : "text-accent-foreground"
+                }
+              >
+                {newer
+                  ? "Update Available"
+                  : installedNewer
+                    ? "Installed version is newer"
+                    : "Up to date"}
               </b>
             </p>
           )}
-          {latest?.releaseNotes && (
+          {latest?.releaseNotes && newer && (
+            <p className="text-xs text-muted-foreground">{latest.releaseNotes}</p>
+          )}
+          {installedNewer && (
             <p className="text-xs text-muted-foreground">
-              {newer ? latest.releaseNotes : "Up to date"}
+              This installation is newer than the latest stable version reported.
             </p>
           )}
           {updateError && (
@@ -560,14 +615,14 @@ export function AccountPage({ title = "Account" }: { title?: string }) {
             >
               {updateBusy ? "Please wait…" : "Check for Updates"}
             </Button>
-            {newer && (!isAndroidApp || latest?.apkUrl) && (
+            {newer && (!isAndroidApp || latest?.apkUrl || latest?.androidBundleUrl) && (
               <Button className="rounded-full" onClick={() => setUpdateOpen(true)}>
                 {updateButtonLabel}
               </Button>
             )}
-            {newer && isAndroidApp && !latest?.apkUrl && (
+            {newer && isAndroidApp && !latest?.apkUrl && !latest?.androidBundleUrl && (
               <p role="status" className="text-sm text-muted-foreground">
-                No Android installer is available for this release.
+                No Android update bundle or installer is available for this release.
               </p>
             )}
           </div>
@@ -685,6 +740,11 @@ export function AccountPage({ title = "Account" }: { title?: string }) {
           <p className="text-sm text-muted-foreground">
             Updating will not delete your saved data. You can also keep using this version for now.
           </p>
+          {isAndroidApp && latest?.androidBundleUrl && Object.keys(pendingOutbox).length > 0 && (
+            <p className="text-sm text-amber-700">
+              Push pending changes before installing the update.
+            </p>
+          )}
           {updateError && (
             <p role="alert" className="text-sm text-destructive">
               {updateError}
@@ -699,7 +759,16 @@ export function AccountPage({ title = "Account" }: { title?: string }) {
             >
               Not now
             </Button>
-            <Button className="rounded-full" disabled={updateBusy} onClick={doUpdate}>
+            <Button
+              className="rounded-full"
+              disabled={
+                updateBusy ||
+                (isAndroidApp &&
+                  !!latest?.androidBundleUrl &&
+                  Object.keys(pendingOutbox).length > 0)
+              }
+              onClick={doUpdate}
+            >
               {updateBusy ? "Updating…" : "Update"}
             </Button>
           </div>

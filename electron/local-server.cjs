@@ -37,6 +37,20 @@ function resolveClientAsset(clientDirectory, requestPath) {
   return candidate;
 }
 
+function wrapClientHtml(html, stylesheetPath) {
+  if (/<html(?:\s|>)/i.test(html) || !html.includes("$_TSR")) return html;
+
+  const entry = /src:"(\/assets\/index-[^"]+\.js)"/.exec(html)?.[1];
+  if (!entry) {
+    throw new Error("The client-only HTML response is missing its compiled client entry.");
+  }
+  if (!stylesheetPath) {
+    throw new Error("The client-only HTML response is missing its compiled stylesheet.");
+  }
+
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width, initial-scale=1"/><title>GILNET GPM CONNECT - Property Management System</title><link rel="stylesheet" href="${stylesheetPath}"/><link rel="icon" type="image/png" href="/favicon.png"/><link rel="apple-touch-icon" href="/icon-512.png"/><link rel="manifest" href="/manifest.webmanifest"/></head><body>${html}<script type="module" async src="${entry}"></script></body></html>`;
+}
+
 function writeText(response, status, message) {
   response.writeHead(status, { "content-type": "text/plain; charset=utf-8" });
   response.end(message);
@@ -111,6 +125,10 @@ function createRequestHeaders(incomingHeaders) {
 async function createLocalAppServer(options) {
   const clientDirectory = path.resolve(options.clientDirectory);
   const serverEntry = path.resolve(options.serverEntry);
+  const stylesheetFile = (await fs.promises.readdir(path.join(clientDirectory, "assets"))).find(
+    (file) => /^styles-.*\.css$/.test(file),
+  );
+  const stylesheetPath = stylesheetFile ? `/assets/${stylesheetFile}` : "";
   const { default: handler } = await import(pathToFileURL(serverEntry).href);
   if (!handler || typeof handler.fetch !== "function") {
     throw new Error("The bundled GILNET server does not expose a Fetch handler.");
@@ -167,12 +185,28 @@ async function createLocalAppServer(options) {
       }
 
       const result = await handler.fetch(new Request(requestUrl, init));
+      const isHtmlResponse =
+        method !== "HEAD" && result.headers.get("content-type")?.includes("text/html");
+      const htmlBody = isHtmlResponse ? wrapClientHtml(await result.text(), stylesheetPath) : null;
       const responseHeaders = {};
       result.headers.forEach((value, name) => {
-        if (name.toLowerCase() !== "set-cookie") responseHeaders[name] = value;
+        const normalizedName = name.toLowerCase();
+        if (
+          normalizedName !== "set-cookie" &&
+          !(htmlBody !== null && ["content-length", "content-encoding"].includes(normalizedName))
+        ) {
+          responseHeaders[name] = value;
+        }
       });
       const cookies = result.headers.getSetCookie?.();
       if (cookies?.length) responseHeaders["set-cookie"] = cookies;
+
+      if (htmlBody !== null) {
+        responseHeaders["content-type"] = "text/html; charset=utf-8";
+        outgoing.writeHead(result.status, responseHeaders);
+        outgoing.end(htmlBody);
+        return;
+      }
 
       outgoing.writeHead(result.status, responseHeaders);
       if (!result.body || method === "HEAD") {
@@ -217,4 +251,4 @@ async function createLocalAppServer(options) {
   };
 }
 
-module.exports = { createLocalAppServer, resolveClientAsset };
+module.exports = { createLocalAppServer, resolveClientAsset, wrapClientHtml };

@@ -74,15 +74,9 @@ describe("staff unread message counts", () => {
     ).toBe(0);
   });
 
-  it("does not count expired notice alerts as unread while retaining event and pinned alerts", () => {
+  it("expires old notice alerts unless the alert or its notice is pinned", () => {
     const createdAt = "2026-11-19T00:00:00.000Z";
     const now = Date.parse(createdAt) + 24 * 60 * 60 * 1000;
-    const notice = {
-      id: "event-notice",
-      type: "Event" as const,
-      is_pinned: false,
-      created_at: createdAt,
-    };
 
     expect(
       countUnreadMessagesForStaff(
@@ -99,10 +93,26 @@ describe("staff unread message counts", () => {
             is_pinned: true,
             created_at: createdAt,
           }),
+          message({
+            message_type: "notice_alert",
+            notice_id: "pinned-notice",
+            created_at: createdAt,
+          }),
         ],
         [],
         "staff-1",
-        [notice],
+        [
+          {
+            id: "event-notice",
+            is_pinned: false,
+            created_at: createdAt,
+          },
+          {
+            id: "pinned-notice",
+            is_pinned: true,
+            created_at: createdAt,
+          },
+        ],
         now,
       ),
     ).toBe(2);

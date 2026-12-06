@@ -97,7 +97,7 @@ export function AttendancePanel() {
         : [];
   const visibleRows = roster.map((member) => ({
     member,
-    attendance: data?.rows.find((row) => row.user_id === member.id) ?? null,
+    attendance: data ? (attendanceForDateOrOpenShift(data.rows, member.id, date) ?? null) : null,
     shift: data?.shifts.find((shift) => shift.department === member.department),
   }));
   const visibleStaffIds = new Set(roster.map((member) => member.id));
@@ -140,6 +140,17 @@ export function AttendancePanel() {
     try {
       if (action === "checkIn") {
         const attendance = await checkIn();
+        if (
+          !attendanceForDateOrOpenShift(
+            [attendance],
+            attendance.user_id ?? "",
+            currentAttendanceDate(),
+          )
+        ) {
+          throw new Error(
+            "The attendance service returned an older open shift. Apply the latest attendance migration before checking in again.",
+          );
+        }
         let onDutyWarning = "";
         if (session?.role === "Front Desk" && session.frontdesk_operator_id) {
           try {
@@ -415,7 +426,7 @@ export function AttendancePanel() {
             )}
             {!isPending && visibleRows.length === 0 && (
               <tr>
-                <td colSpan={8} className="px-3 py-6 text-center text-muted-foreground">
+                <td colSpan={10} className="px-3 py-6 text-center text-muted-foreground">
                   No staff are registered for this property.
                 </td>
               </tr>

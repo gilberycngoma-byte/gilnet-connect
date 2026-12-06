@@ -34,16 +34,19 @@ const app = await createLocalAppServer({
 try {
   const response = await fetch(new URL("/", app.origin));
   const html = await response.text();
+  const hasModuleScript = /<script[^>]+src="\/assets\/index-[^"]+\.js"/.test(html);
   if (
     !response.ok ||
     !response.headers.get("content-type")?.includes("text/html") ||
     !html.includes("$_TSR") ||
-    !/<script[^>]+src="\/assets\/index-[^"]+\.js"/.test(html)
+    !/<html(?:\s|>)/i.test(html) ||
+    !hasModuleScript
   ) {
     throw new Error(
       `The Android app shell could not be generated from the server bundle (HTTP ${response.status}).`,
     );
   }
+
   await writeFile(path.join(clientDirectory, "index.html"), html, "utf8");
   console.log("Prepared the Android app shell from the current client and server bundles.");
 } finally {

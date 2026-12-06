@@ -30,8 +30,8 @@ export function AttendanceShiftSettings() {
   const [date, setDate] = useState(localDate);
   const [department, setDepartment] = useState<string>(STAFF_DEPARTMENTS[0]);
   const [shiftPattern, setShiftPattern] = useState<AttendanceShiftPattern>("Morning");
-  const [reportingTime, setReportingTime] = useState(SHIFT_WINDOWS.Morning.start);
-  const [shiftEnd, setShiftEnd] = useState(SHIFT_WINDOWS.Morning.end);
+  const [reportingTime, setReportingTime] = useState<string>(SHIFT_WINDOWS.Morning.start);
+  const [shiftEnd, setShiftEnd] = useState<string>(SHIFT_WINDOWS.Morning.end);
   const [graceMinutes, setGraceMinutes] = useState(DEFAULT_GRACE_MINUTES);
   const [busy, setBusy] = useState(false);
   const {

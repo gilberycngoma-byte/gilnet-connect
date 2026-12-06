@@ -1,4 +1,4 @@
-import type { Department, Notice, Priority } from "@/lib/types";
+import { deptForRole, type Department, type Notice, type Priority } from "@/lib/types";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -7,6 +7,7 @@ export const NOTICE_DEPTS: Department[] = [
   "Housekeeping",
   "Maintenance",
   "Front Desk",
+  "Restaurant",
   "Management",
 ];
 
@@ -48,10 +49,10 @@ export function visibleNoticesFor(
     (notice) =>
       isNoticeVisible(notice, now) && (!notice.is_check_in_notice || receiveCheckInNotices),
   );
-  if (role === "Housekeeping" || role === "Maintenance") {
-    return alive.filter(
-      (notice) => notice.to_department === role || notice.to_department === "All Staff",
-    );
-  }
-  return alive;
+  if (!role) return [];
+
+  const department = deptForRole(role);
+  return alive.filter(
+    (notice) => notice.to_department === department || notice.to_department === "All Staff",
+  );
 }

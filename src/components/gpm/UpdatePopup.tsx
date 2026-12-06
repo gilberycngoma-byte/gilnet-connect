@@ -6,9 +6,12 @@ import { Button } from "@/components/ui/button";
 import { useAppUpdate } from "@/hooks/useAppUpdate";
 import { applyWebUpdate } from "@/lib/app-update";
 import { getElectronBridge } from "@/lib/electron";
+import { useSession } from "@/lib/auth";
+import { applyNativeBundleUpdate } from "@/lib/native-app-updates";
 
 export function UpdatePopup() {
   const { update, showUpdate, dismissUpdate } = useAppUpdate();
+  const session = useSession();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -22,6 +25,18 @@ export function UpdatePopup() {
         const desktop = getElectronBridge();
         if (!desktop) throw new Error("The desktop updater is unavailable.");
         await desktop.update();
+      } else if (update.target === "android-bundle") {
+        if (!update.bundle_url || !update.bundle_version || !update.bundle_checksum) {
+          throw new Error("The Android update bundle is unavailable.");
+        }
+        await applyNativeBundleUpdate(
+          {
+            androidBundleUrl: update.bundle_url,
+            androidBundleVersion: update.bundle_version,
+            androidBundleChecksum: update.bundle_checksum,
+          },
+          session?.property_code ?? "",
+        );
       } else if (update.target === "android") {
         if (!update.apk_url) throw new Error("No Android installer is available for this release.");
         const apkUrl = new URL(update.apk_url);
@@ -44,7 +59,8 @@ export function UpdatePopup() {
       <DialogPrimitive.Portal>
         <DialogPrimitive.Overlay className="fixed inset-0 z-[10000] bg-slate-950/75" />
         <DialogPrimitive.Content
-          className="fixed left-1/2 top-1/2 z-[10001] max-h-[calc(100vh-2rem)] w-[calc(100%-2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-3xl border border-slate-200 bg-white p-6 text-center text-slate-950 shadow-2xl sm:p-8"
+          className="fixed left-1/2 top-1/2 z-[10001] max-h-[calc(100vh-2rem)] w-[calc(100%-2rem)] max-w-lg overflow-y-auto rounded-3xl border border-slate-200 bg-white p-6 text-center text-slate-950 shadow-2xl sm:p-8"
+          style={{ transform: "translate(-50%, -50%)" }}
           onEscapeKeyDown={(event) => event.preventDefault()}
           onInteractOutside={(event) => event.preventDefault()}
         >

@@ -48,10 +48,27 @@ export function attendanceState(row: {
 }
 
 export function attendanceForDateOrOpenShift<
-  T extends { user_id: string | null; shift_date: string; check_out: string | null },
->(rows: T[], userId: string, date: string): T | undefined {
+  T extends {
+    user_id: string | null;
+    shift_date: string;
+    shift_pattern: string;
+    check_out: string | null;
+  },
+>(rows: T[], userId: string, date: string, asOf = new Date().toISOString()): T | undefined {
   const ownRows = rows.filter((row) => row.user_id === userId);
-  return ownRows.find((row) => !row.check_out) ?? ownRows.find((row) => row.shift_date === date);
+  const dateRow = ownRows.find((row) => row.shift_date === date);
+  if (dateRow) return dateRow;
+
+  const now = lusakaParts(asOf);
+  if (now.date !== date || now.minutes >= 7 * 60) return undefined;
+
+  const previousDate = new Date(`${date}T00:00:00.000Z`);
+  previousDate.setUTCDate(previousDate.getUTCDate() - 1);
+  const previousDateString = previousDate.toISOString().slice(0, 10);
+  return ownRows.find(
+    (row) =>
+      row.shift_date === previousDateString && row.shift_pattern === "Night" && !row.check_out,
+  );
 }
 
 export function defaultDepartmentForRole(role?: string | null): string {

@@ -104,15 +104,17 @@ const attendanceBoardServer = createServerFn({ method: "GET" })
       .order("check_in");
     if (!canManage) {
       rowsQuery = rowsQuery.eq("user_id", context.userId);
-      if (data.date === currentAttendanceDate()) {
-        rowsQuery = rowsQuery.or(`shift_date.eq.${data.date},check_out.is.null`);
-      } else {
-        rowsQuery = rowsQuery.eq("shift_date", data.date);
-      }
+    }
+    if (data.date === currentAttendanceDate()) {
+      const previousDate = new Date(`${data.date}T00:00:00.000Z`);
+      previousDate.setUTCDate(previousDate.getUTCDate() - 1);
+      rowsQuery = rowsQuery.or(
+        `shift_date.eq.${data.date},and(check_out.is.null,shift_date.eq.${previousDate.toISOString().slice(0, 10)},shift_pattern.eq.Night)`,
+      );
     } else {
       rowsQuery = rowsQuery.eq("shift_date", data.date);
-      if (data.department) rowsQuery = rowsQuery.eq("department", data.department);
     }
+    if (canManage && data.department) rowsQuery = rowsQuery.eq("department", data.department);
 
     const shiftsQuery = context.supabase
       .from("work_shifts")

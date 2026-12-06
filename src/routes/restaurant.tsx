@@ -26,6 +26,7 @@ import {
   type TenderChannel,
 } from "@/lib/financialClose";
 import { PAYMENT_METHODS, money, roomLabel, sortRooms } from "@/lib/payments";
+import { roomsWithActiveReservations } from "@/lib/room-occupancy";
 import {
   SERVICES,
   activeTableBills,
@@ -89,7 +90,9 @@ function Restaurant() {
   const handovers = useStored<CashHandover[]>(keys.cashHandovers(code), []);
   const reservations = useStored<Reservation[]>(keys.reservations(code), []);
   const stockMovements = useStored<MenuStockMovement[]>(keys.menuStockMovements(code), []);
-  const rooms = sortRooms(useStored<Room[]>(keys.rooms(code), []));
+  const rooms = sortRooms(
+    roomsWithActiveReservations(useStored<Room[]>(keys.rooms(code), []), reservations),
+  );
   const today = propertyLocalDate(new Date());
   const month = today.slice(0, 7);
   const [breakfastDate, setBreakfastDate] = useState(today);

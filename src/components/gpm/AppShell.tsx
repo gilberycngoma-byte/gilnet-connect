@@ -36,9 +36,11 @@ import { resolveSyncConflict, startSyncLoop, type SyncConflicts } from "@/lib/su
 import {
   APP_NAME,
   APP_VERSION,
+  APP_BUILD_ID,
   SUPPORT_EMAIL,
-  compareVersions,
+  fetchDeploymentVersion,
   fetchLatestVersion,
+  getVersionStatus,
 } from "@/lib/version";
 import {
   deptForRole,
@@ -77,10 +79,18 @@ function useHydrated() {
 function useUpdateAvailable() {
   const [avail, setAvail] = useState(false);
   useEffect(() => {
-    // Passive release-metadata check; never auto-installs or reloads.
-    fetchLatestVersion().then(
-      (v) => v && setAvail(compareVersions(v.latestStable, APP_VERSION) > 0),
-    );
+    const check =
+      Capacitor.isNativePlatform() || window.gilnetElectron
+        ? fetchLatestVersion()
+        : fetchDeploymentVersion();
+    void check.then((version) => {
+      if (version) {
+        setAvail(
+          getVersionStatus(version.latestStable, APP_VERSION, version.buildId, APP_BUILD_ID) ===
+            "update-available",
+        );
+      }
+    });
   }, []);
   return avail;
 }
@@ -289,6 +299,41 @@ function AppShellContent({
   const [subscriptionReminderError, setSubscriptionReminderError] = useState("");
   const [isSuperAdmin, setIsSuperAdmin] = useState(false);
   const role = session?.role;
+  const [isNightAuditAssignee, setIsNightAuditAssignee] = useState(false);
+  useEffect(() => {
+    if (!code || !staffId || can(role, "billing")) {
+      setIsNightAuditAssignee(false);
+      return;
+    }
+
+    let active = true;
+    const refreshAssignment = async () => {
+      const { data, error } = await supabase
+        .from("night_audit_assignees")
+        .select("user_id")
+        .eq("property_code", code)
+        .eq("user_id", staffId)
+        .maybeSingle();
+      if (!active) return;
+      if (error) {
+        console.error("Could not verify Night Audit assignment.", error);
+        setIsNightAuditAssignee(false);
+        return;
+      }
+      setIsNightAuditAssignee(!!data);
+    };
+
+    void refreshAssignment().catch((error: unknown) => {
+      if (!active) return;
+      console.error("Could not verify Night Audit assignment.", error);
+      setIsNightAuditAssignee(false);
+    });
+    window.addEventListener("focus", refreshAssignment);
+    return () => {
+      active = false;
+      window.removeEventListener("focus", refreshAssignment);
+    };
+  }, [code, role, staffId]);
   const sidebarItems: NavItem[] = isSuperAdmin
     ? [...SIDEBAR, { to: "/security-dashboard", label: "Security Dashboard", icon: ShieldCheck }]
     : role === "super_admin"
@@ -454,7 +499,9 @@ function AppShellContent({
               });
   const visibleSidebarItems = sidebarItems.filter(
     (item) =>
-      (!item.allow || can(role, item.allow)) &&
+      (!item.allow ||
+        can(role, item.allow) ||
+        (item.to === "/night-audit" && isNightAuditAssignee)) &&
       (!item.roles || (!!role && item.roles.includes(role))),
   );
 
@@ -791,7 +838,7 @@ function AppShellContent({
             Subscription expiry reminders could not be checked: {subscriptionReminderError}
           </div>
         )}
-        <SyncStatusNotice onSignIn={() => void signInAgain()} />
+        <SyncStatusNotice code={code} onSignIn={() => void signInAgain()} />
         <SyncConflictReview code={code} />
         <main className="flex-1 px-3 pb-28 pt-4 sm:px-4 md:px-8 md:pb-10 md:pt-6">
           <FrontDeskOperatorSwitcher />
@@ -805,7 +852,9 @@ function AppShellContent({
               </div>
             </div>
           )}
-          {!allow || can(session.role, allow) ? (
+          {!allow ||
+          can(session.role, allow) ||
+          (title === "Night Audit" && isNightAuditAssignee) ? (
             children
           ) : (
             <NoAccess home={homeFor(session.role)} />

@@ -15,7 +15,8 @@ const lockPath = path.join(root, "package-lock.json");
 const versionPath = path.join(root, "src", "lib", "version.ts");
 const appVersionPath = path.join(root, "src", "version.js");
 const manifestPath = path.join(root, "public", "version.json");
-const installerBaseUrl = "https://qyawsbiipskhpstnemno.supabase.co/storage/v1/object/public/installers";
+const installerBaseUrl =
+  "https://qyawsbiipskhpstnemno.supabase.co/storage/v1/object/public/installers";
 const packageJson = JSON.parse(await readFile(packagePath, "utf8"));
 const currentVersion = packageJson.version;
 const packageLock = JSON.parse(await readFile(lockPath, "utf8"));
@@ -41,7 +42,8 @@ const version = `${major}.${minor}.${patch}`;
 const versionSource = await readFile(versionPath, "utf8");
 const appVersionSource = await readFile(appVersionPath, "utf8");
 if (
-  !versionSource.includes('export { APP_VERSION } from "../version.js";') ||
+  !versionSource.includes('import { APP_VERSION } from "../version.js";') ||
+  !versionSource.includes("export { APP_VERSION };") ||
   !appVersionSource.includes('import packageMetadata from "../package.json";') ||
   !appVersionSource.includes("export const APP_VERSION = packageMetadata.version;")
 ) {
