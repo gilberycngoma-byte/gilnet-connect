@@ -12,6 +12,17 @@ export function roomNumbersMatch(
   return !!left && !!right && normalizeRoomNumber(left) === normalizeRoomNumber(right);
 }
 
+export function activeReservationsForRoom(
+  roomNumber: string,
+  reservations: Reservation[],
+): Reservation[] {
+  return reservations.filter(
+    (reservation) =>
+      reservation.status === "Confirmed Check-In" &&
+      roomNumbersMatch(reservation.room_number ?? reservation.preferred_room, roomNumber),
+  );
+}
+
 export function roomsWithActiveReservations(rooms: Room[], reservations: Reservation[]): Room[] {
   const reservationsByRoom = new Map<string, Reservation[]>();
 

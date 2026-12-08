@@ -22,7 +22,7 @@ import type {
 import { deptForRole } from "./types";
 import { processMessage, registerAddNotice, shouldEngageAssistant } from "./bot";
 import { savePropertyActivity } from "./activity";
-import { roomNumbersMatch } from "./room-occupancy";
+import { activeReservationsForRoom, roomNumbersMatch } from "./room-occupancy";
 import {
   nightsBetween,
   nextReceiptNo,
@@ -2027,9 +2027,17 @@ export function checkOut(
   paymentNote: string,
   deferred?: { payment_due_date?: string; payment_reason?: string; total?: number },
 ) {
+  const activeStays = activeReservationsForRoom(room.number, getReservations());
   const reservation = room.reservationId
-    ? getReservations().find((item) => item.id === room.reservationId)
+    ? activeStays.find((item) => item.id === room.reservationId)
     : undefined;
+  if (!reservation && activeStays.length > 0) {
+    throw new Error(
+      activeStays.length > 1
+        ? `Room ${room.number} has multiple active stays. Select the guest to check out.`
+        : `The active reservation for Room ${room.number} could not be matched. Reopen the room and try again.`,
+    );
+  }
   if (reservation) {
     const session = me();
     const total = deferred?.total ?? reservationTotal(reservation);
@@ -2064,21 +2072,42 @@ export function checkOut(
       );
     }
   }
+  const remainingStays = activeReservationsForRoom(room.number, getReservations());
   const guest = room.guestName ?? "Guest";
-  setRoomStatus(room.number, "Dirty");
-  addNotice({
-    title: `Clean Room ${room.number}`,
-    message: `Room ${room.number} needs cleaning after check-out`,
-    type: "Task",
-    to_department: "Housekeeping",
-    priority: "High",
-    silent: true,
-  });
+  if (remainingStays.length) {
+    const firstStay = remainingStays[0];
+    updateRoom(room.number, {
+      status: "Occupied",
+      guestName: remainingStays.map((stay) => stay.guest_name).join(", "),
+      checkIn: remainingStays.length === 1 ? firstStay.check_in_date : null,
+      checkOut: remainingStays.length === 1 ? firstStay.check_out_date : null,
+      reservationId: remainingStays.length === 1 ? firstStay.id : null,
+      pax: remainingStays.reduce((total, stay) => total + stay.num_guests, 0),
+      serviced_at: null,
+    });
+  } else {
+    setRoomStatus(room.number, "Dirty");
+    addNotice({
+      title: `Clean Room ${room.number}`,
+      message: `Room ${room.number} needs cleaning after check-out`,
+      type: "Task",
+      to_department: "Housekeeping",
+      priority: "High",
+      silent: true,
+    });
+  }
   postMessage(
     "Front Desk",
-    `Check-Out: ${guest} left Room ${room.number}. Room marked Dirty - ${VIA}`,
+    remainingStays.length
+      ? `Check-Out: ${guest} left Room ${room.number}. Another active stay remains - ${VIA}`
+      : `Check-Out: ${guest} left Room ${room.number}. Room marked Dirty - ${VIA}`,
   );
-  notify("Checked out", `Room ${room.number} needs cleaning · ${VIA}`);
+  notify(
+    "Checked out",
+    remainingStays.length
+      ? `Room ${room.number} remains occupied by another active stay · ${VIA}`
+      : `Room ${room.number} needs cleaning · ${VIA}`,
+  );
   recordActivity("Check-out completed", { roomNumber: room.number });
 }
 

@@ -56,7 +56,7 @@ import {
 } from "@/lib/restaurant";
 import { generateRestaurantReceiptPdf } from "@/lib/restaurantReceipt";
 import { searchGuestStayHistory } from "@/lib/guestStayHistory";
-import { roomsWithActiveReservations } from "@/lib/room-occupancy";
+import { roomNumbersMatch, roomsWithActiveReservations } from "@/lib/room-occupancy";
 import { APP_NAME } from "@/lib/version";
 import type {
   GuestProfile,
@@ -238,9 +238,13 @@ function FrontDesk() {
   );
   const checkoutBalance = Math.max(0, checkoutTotal - checkoutPaid);
   const groupFor = (reservation: Reservation) =>
-    reservation.group_id
-      ? reservations.filter((item) => item.group_id === reservation.group_id)
-      : [reservation];
+    reservations.filter(
+      (item) =>
+        item.status === "Confirmed Check-In" &&
+        (reservation.group_id
+          ? item.group_id === reservation.group_id
+          : item.id === reservation.id),
+    );
   const shownGuestContacts = useMemo(() => {
     const query = contactSearch.trim().toLowerCase();
     return [...profiles]
@@ -1600,12 +1604,24 @@ function FrontDesk() {
                 if (outFor) {
                   const currentRooms = roomsWithActiveReservations(getRooms(), getReservations());
                   const roomsToCheckOut = checkoutReservations.map((reservation) => {
-                    const room = currentRooms.find((item) => item.reservationId === reservation.id);
-                    if (!room)
+                    const assignedRoom = reservation.room_number ?? reservation.preferred_room;
+                    const currentRoom =
+                      currentRooms.find((item) => item.reservationId === reservation.id) ??
+                      currentRooms.find(
+                        (item) => assignedRoom && roomNumbersMatch(item.number, assignedRoom),
+                      );
+                    if (!currentRoom)
                       throw new Error(
                         `Room for ${reservation.group_name ?? reservation.guest_name} was not found.`,
                       );
-                    return { reservation, room };
+                    return {
+                      reservation,
+                      room: {
+                        ...currentRoom,
+                        reservationId: reservation.id,
+                        guestName: reservation.guest_name,
+                      },
+                    };
                   });
                   for (const { reservation, room } of roomsToCheckOut) {
                     const total = roomFolio(reservation, sales);

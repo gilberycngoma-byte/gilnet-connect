@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { roomsWithActiveReservations } from "@/lib/room-occupancy";
+import { activeReservationsForRoom, roomsWithActiveReservations } from "@/lib/room-occupancy";
 import type { Reservation, Room } from "@/lib/types";
 
 const makeReservation = (overrides: Partial<Reservation> = {}): Reservation => ({
@@ -69,5 +69,16 @@ describe("rooms with active reservations", () => {
       guestName: "Ms Luwiza, Mr Kenny",
       reservationId: null,
     });
+  });
+
+  it("returns all active stays for the selected room using normalized room numbers", () => {
+    const firstStay = makeReservation({ room_number: "02" });
+    const secondStay = makeReservation({ id: "stay-2", room_number: "2" });
+    const checkedOut = makeReservation({ id: "stay-3", status: "Checked-Out", room_number: "02" });
+
+    expect(activeReservationsForRoom("02", [firstStay, secondStay, checkedOut])).toEqual([
+      firstStay,
+      secondStay,
+    ]);
   });
 });

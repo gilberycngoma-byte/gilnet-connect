@@ -62,7 +62,7 @@ import { ViaFooter } from "./AppShell";
 import { roomFolio, type Sale } from "@/lib/restaurant";
 import { cn } from "@/lib/utils";
 import { groupRoomsByBlock } from "@/lib/room-blocks";
-import { roomsWithActiveReservations } from "@/lib/room-occupancy";
+import { activeReservationsForRoom, roomsWithActiveReservations } from "@/lib/room-occupancy";
 
 const ROOM_STYLE: Record<RoomStatus, string> = {
   Available: "border border-room-available bg-room-available text-white",
@@ -466,7 +466,12 @@ function RoomActionDialog({
     setView("menu");
     onClose();
   };
-  const res = room ? reservations.find((r) => r.id === room.reservationId) : undefined;
+  const activeRoomReservations = room ? activeReservationsForRoom(room.number, reservations) : [];
+  const res = room?.reservationId
+    ? activeRoomReservations.find((reservation) => reservation.id === room.reservationId)
+    : activeRoomReservations.length === 1
+      ? activeRoomReservations[0]
+      : undefined;
   const reserved = room?.status === "Available" ? reservedFor(room.number) : undefined;
   const today = new Date().toISOString().slice(0, 10);
   const done = (fn: () => void) => () => {
@@ -757,7 +762,13 @@ function RoomActionDialog({
                 </form>
               )}
               {view === "checkout" && (
-                <CheckoutForm room={room} res={res} sales={sales} onDone={close} />
+                <CheckoutForm
+                  room={room}
+                  res={res}
+                  reservations={activeRoomReservations}
+                  sales={sales}
+                  onDone={close}
+                />
               )}
               {view === "extend" && <ExtendForm room={room} res={res} onDone={close} />}
               {view === "relocate" && res && (
@@ -870,22 +881,52 @@ function RelocateGuestForm({
 function CheckoutForm({
   room,
   res,
+  reservations,
   sales,
   onDone,
 }: {
   room: Room;
   res: Reservation | undefined;
+  reservations: Reservation[];
   sales: Sale[];
   onDone: () => void;
 }) {
-  const due = res ? Math.max(0, roomFolio(res, sales) - reservationPaid(res)) : 0;
+  const candidates = reservations.length ? reservations : res ? [res] : [];
+  const [reservationId, setReservationId] = useState(
+    res?.id ?? (candidates.length === 1 ? (candidates[0]?.id ?? "") : ""),
+  );
+  const checkoutReservation = candidates.find((reservation) => reservation.id === reservationId);
+  const due = checkoutReservation
+    ? Math.max(0, roomFolio(checkoutReservation, sales) - reservationPaid(checkoutReservation))
+    : 0;
   const [dueDate, setDueDate] = useState("");
   const [reason, setReason] = useState("");
   return (
     <div className="space-y-3">
+      {candidates.length > 1 && (
+        <div>
+          <Label htmlFor="checkout-stay">Guest stay to check out</Label>
+          <Select value={reservationId} onValueChange={setReservationId}>
+            <SelectTrigger id="checkout-stay">
+              <SelectValue placeholder="Choose the guest leaving this room" />
+            </SelectTrigger>
+            <SelectContent>
+              {candidates.map((candidate) => (
+                <SelectItem key={candidate.id} value={candidate.id}>
+                  {candidate.guest_name} · {candidate.check_in_date} →{" "}
+                  {scheduledCheckout(candidate.check_out_date, candidate.check_out_time)}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <p className="mt-1 text-xs text-muted-foreground">
+            Other active stays will remain in the room until checked out separately.
+          </p>
+        </div>
+      )}
       <p className="text-sm">
         Amount due: <b>{money(due)}</b>
-        {res && due === 0 && " · fully paid"}
+        {checkoutReservation && due === 0 && " · fully paid"}
       </p>
       {due > 0 && (
         <>
@@ -910,15 +951,27 @@ function CheckoutForm({
       </p>
       <Button
         className="w-full rounded-full"
-        disabled={due > 0 && (!dueDate || !reason.trim())}
+        disabled={
+          (candidates.length > 1 && !checkoutReservation) ||
+          (due > 0 && (!dueDate || !reason.trim()))
+        }
         onClick={() => {
           try {
-            checkOut(room, due === 0 ? "Paid" : "Unpaid", {
-              total: res ? roomFolio(res, sales) : 0,
+            const checkoutRoom = checkoutReservation
+              ? {
+                  ...room,
+                  reservationId: checkoutReservation.id,
+                  guestName: checkoutReservation.guest_name,
+                }
+              : room;
+            checkOut(checkoutRoom, due === 0 ? "Paid" : "Unpaid", {
+              total: checkoutReservation ? roomFolio(checkoutReservation, sales) : 0,
               payment_due_date: dueDate,
               payment_reason: reason,
             });
-            toast.success("Guest checked out.");
+            toast.success(
+              `${checkoutReservation?.guest_name ?? room.guestName ?? "Guest"} checked out.`,
+            );
             onDone();
           } catch (error) {
             toast.error(error instanceof Error ? error.message : "Could not check out the guest.");

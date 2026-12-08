@@ -41,7 +41,7 @@ import {
   updateSale,
   updateTableOrderStatus,
 } from "@/lib/restaurant";
-import type { GuestProfile, Reservation } from "@/lib/types";
+import type { GuestProfile, Reservation, Room } from "@/lib/types";
 
 vi.mock("@/lib/activity", () => ({ savePropertyActivity: vi.fn() }));
 
@@ -1132,6 +1132,117 @@ describe("GPM operational rules", () => {
       payment_reason: "Company transfer pending",
       checked_out_role: "Front Desk",
     });
+  });
+  it("requires a guest selection when multiple active stays share a room", () => {
+    const firstStay: Reservation = {
+      id: "room-two-stay-1",
+      property_code: "TEST",
+      guest_name: "Guest One",
+      room_number: "02",
+      preferred_room: null,
+      check_in_date: "2030-01-01",
+      check_out_date: "2030-01-03",
+      num_guests: 1,
+      status: "Confirmed Check-In",
+      payment_status: "Paid",
+      total_amount: 200,
+      amount_paid: 200,
+      payment_method: "Cash",
+      confirmed_by: "Tester",
+      confirmed_at: null,
+      cancellation_reason: null,
+      noShowReason: null,
+      noShowFee: null,
+      noShowAt: null,
+      created_at: "2030-01-01T00:00:00.000Z",
+    };
+    const secondStay = {
+      ...firstStay,
+      id: "room-two-stay-2",
+      guest_name: "Guest Two",
+      room_number: "2",
+    };
+    const room = {
+      number: "2",
+      type: "Standard",
+      status: "Occupied" as const,
+      guestName: "Guest One, Guest Two",
+      reservationId: null,
+    };
+    write(keys.rooms("TEST"), [room]);
+    write(keys.reservations("TEST"), [firstStay, secondStay]);
+
+    expect(() => checkOut(room, "Paid", { total: 0 })).toThrow(
+      "Room 2 has multiple active stays. Select the guest to check out.",
+    );
+    expect(JSON.parse(localStorage.getItem(keys.reservations("TEST")) ?? "[]")).toMatchObject([
+      { id: firstStay.id, status: "Confirmed Check-In" },
+      { id: secondStay.id, status: "Confirmed Check-In" },
+    ]);
+  });
+  it("checks out only the explicitly selected active stay in a shared room", () => {
+    const firstStay: Reservation = {
+      id: "room-two-stay-1",
+      property_code: "TEST",
+      guest_name: "Guest One",
+      room_number: "02",
+      preferred_room: null,
+      check_in_date: "2030-01-01",
+      check_out_date: "2030-01-03",
+      num_guests: 1,
+      status: "Confirmed Check-In",
+      payment_status: "Paid",
+      total_amount: 200,
+      amount_paid: 200,
+      payment_method: "Cash",
+      confirmed_by: "Tester",
+      confirmed_at: null,
+      cancellation_reason: null,
+      noShowReason: null,
+      noShowFee: null,
+      noShowAt: null,
+      created_at: "2030-01-01T00:00:00.000Z",
+    };
+    const secondStay = {
+      ...firstStay,
+      id: "room-two-stay-2",
+      guest_name: "Guest Two",
+      room_number: "2",
+    };
+    const room = {
+      number: "2",
+      type: "Standard",
+      status: "Occupied" as const,
+      guestName: "Guest One, Guest Two",
+      reservationId: firstStay.id,
+    };
+    write(keys.rooms("TEST"), [room]);
+    write(keys.reservations("TEST"), [firstStay, secondStay]);
+
+    checkOut(room, "Paid", { total: 200 });
+
+    expect(JSON.parse(localStorage.getItem(keys.reservations("TEST")) ?? "[]")).toMatchObject([
+      { id: firstStay.id, status: "Checked-Out" },
+      { id: secondStay.id, status: "Confirmed Check-In" },
+    ]);
+    expect(JSON.parse(localStorage.getItem(keys.rooms("TEST")) ?? "[]")).toMatchObject([
+      {
+        number: "2",
+        status: "Occupied",
+        guestName: "Guest Two",
+        reservationId: secondStay.id,
+      },
+    ]);
+
+    checkOut(read<Room[]>(keys.rooms("TEST"), [])[0], "Paid", { total: 200 });
+
+    expect(read<Reservation[]>(keys.reservations("TEST"), [])).toMatchObject([
+      { id: firstStay.id, status: "Checked-Out" },
+      { id: secondStay.id, status: "Checked-Out" },
+    ]);
+    expect(read<Room[]>(keys.rooms("TEST"), [])).toMatchObject([
+      { number: "2", status: "Dirty", guestName: null, reservationId: null },
+    ]);
   });
   it("calculates restaurant quantities", () =>
     expect(orderTotal([{ name: "Meal", price: 25, quantity: 3 }])).toBe(75));
