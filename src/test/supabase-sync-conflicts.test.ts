@@ -599,6 +599,51 @@ describe("sync revision conflicts", () => {
     );
   });
 
+  it("pushes other queued changes while keeping an overlapping reservation queued", async () => {
+    const reservationChange = {
+      kind: "reservations" as const,
+      id: "reservation-2",
+      payload: {
+        id: "reservation-2",
+        room_number: "1",
+        check_in_date: "2026-12-10",
+        check_out_date: "2026-12-12",
+        status: "Reserved",
+      },
+      deleted: false,
+      localKey: keys.reservations(propertyCode),
+      basePayload: null,
+    };
+    state.values.set(keys.outbox(propertyCode), {
+      "reservations:reservation-2": reservationChange,
+      "rooms:1": localChange,
+    });
+    state.values.set(keys.revisions(propertyCode), {
+      "reservations:reservation-2": 0,
+      "rooms:1": 1,
+    });
+    state.values.set(`gilnet_cloud250_remote_index_${propertyCode}`, []);
+    state.values.set(`gilnet_cloud250_remote_pull_at_${propertyCode}`, Date.now());
+    state.values.set(`gilnet_cloud250_remote_change_sequence_${propertyCode}`, 0);
+    state.values.set(`gilnet_cloud250_remote_synced_sequence_${propertyCode}`, 0);
+    state.rpc
+      .mockResolvedValueOnce({
+        data: null,
+        error: { message: "Another active reservation overlaps this room stay." },
+      })
+      .mockResolvedValueOnce({ data: 2, error: null });
+
+    await synchronize();
+
+    expect(state.rpc).toHaveBeenCalledTimes(2);
+    expect(state.values.get(keys.outbox(propertyCode))).toEqual({
+      "reservations:reservation-2": reservationChange,
+    });
+    expect(state.values.get("gilnet_sync_status")).toBe(
+      "Pending sync · reservation overlap: Another active reservation overlaps this room stay.",
+    );
+  });
+
   it("runs another sync pass when a new entry arrives during an active sync", async () => {
     const secondChange = {
       ...localChange,

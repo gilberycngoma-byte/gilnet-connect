@@ -66,6 +66,13 @@ export function SyncStatusNotice({ code, onSignIn }: SyncStatusNoticeProps) {
             ? `Pushed ${pushed} eligible change${pushed === 1 ? "" : "s"}. ${remaining} restricted change${remaining === 1 ? "" : "s"} remain${remaining === 1 ? "s" : ""} queued.`
             : `${remaining} restricted change${remaining === 1 ? "" : "s"} remain${remaining === 1 ? "s" : ""} queued for an authorized role.`,
         );
+      } else if (result.startsWith("Pending sync · reservation overlap:")) {
+        const detail = result.slice("Pending sync · reservation overlap:".length).trim();
+        toast.warning(
+          pushed > 0
+            ? `Pushed ${pushed} eligible change${pushed === 1 ? "" : "s"}. ${remaining} change${remaining === 1 ? "" : "s"} remain queued; resolve the overlapping reservation to sync it. ${detail}`
+            : `${remaining} change${remaining === 1 ? "" : "s"} remain queued; resolve the overlapping reservation to sync it. ${detail}`,
+        );
       } else if (result === "Pending sync") {
         toast.error(`${remaining} change${remaining === 1 ? "" : "s"} still need to sync.`);
       } else {
@@ -90,7 +97,9 @@ export function SyncStatusNotice({ code, onSignIn }: SyncStatusNoticeProps) {
                 ? `${pendingCount} change${pendingCount === 1 ? "" : "s"} waiting · Night Audit needs attention`
                 : syncStatus === "Pending sync · some changes require role access"
                   ? `${pendingCount} change${pendingCount === 1 ? "" : "s"} waiting · some need role access`
-                  : `${pendingCount} change${pendingCount === 1 ? "" : "s"} waiting to push`
+                  : syncStatus.startsWith("Pending sync · reservation overlap:")
+                    ? `${pendingCount} change${pendingCount === 1 ? "" : "s"} waiting · reservation overlap needs review`
+                    : `${pendingCount} change${pendingCount === 1 ? "" : "s"} waiting to push`
             : syncStatus}
         </span>
         <button

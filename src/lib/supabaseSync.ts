@@ -767,6 +767,7 @@ export async function synchronize() {
     let deferredRoleRestrictedChanges = 0;
     let deferredNightAuditError = "";
     let retryDeferredNightAudit = false;
+    let deferredReservationOverlapError = "";
     for (const [key, change] of Object.entries(queue)) {
       if (change.kind === "night_audit_reports" && !canPushNightAudit) {
         deferredRoleRestrictedChanges += 1;
@@ -956,6 +957,10 @@ export async function synchronize() {
         if (change.kind === "night_audit_reports") {
           deferredNightAuditError = result.error.message;
           retryDeferredNightAudit ||= isTransientSyncError(result.error);
+          continue;
+        }
+        if (result.error.message.includes("Another active reservation overlaps this room stay.")) {
+          deferredReservationOverlapError = result.error.message;
           continue;
         }
         reportSyncError(result.error);
@@ -1221,7 +1226,9 @@ export async function synchronize() {
               ? `Pending sync · Night Audit needs attention: ${deferredNightAuditError}`
               : hasRoleRestrictedPending
                 ? "Pending sync · some changes require role access"
-                : "Pending sync"
+                : deferredReservationOverlapError
+                  ? `Pending sync · reservation overlap: ${deferredReservationOverlapError}`
+                  : "Pending sync"
           : "Cloud synced",
     );
   } catch (error) {
