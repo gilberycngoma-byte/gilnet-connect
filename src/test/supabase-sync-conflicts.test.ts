@@ -600,13 +600,21 @@ describe("sync revision conflicts", () => {
     );
   });
 
-  it("lets a Front Desk Supervisor try approved queue categories without blocking eligible changes", async () => {
+  it("lets a Front Desk Supervisor push all operational categories directly", async () => {
     const guestChange = {
       kind: "guest_profiles" as const,
       id: "guest-1",
       payload: { id: "guest-1", property_code: propertyCode },
       deleted: false,
       localKey: keys.guestProfiles(propertyCode),
+      basePayload: null,
+    };
+    const saleChange = {
+      kind: "sales" as const,
+      id: "sale-1",
+      payload: { id: "sale-1", property_code: propertyCode },
+      deleted: false,
+      localKey: keys.sales(propertyCode),
       basePayload: null,
     };
     state.currentUser.mockReturnValue({
@@ -617,19 +625,18 @@ describe("sync revision conflicts", () => {
     });
     state.values.set(keys.outbox(propertyCode), {
       "guest_profiles:guest-1": guestChange,
+      "sales:sale-1": saleChange,
       "rooms:1": localChange,
     });
     state.values.set(keys.revisions(propertyCode), { "rooms:1": 1 });
     state.rpc
-      .mockResolvedValueOnce({
-        data: null,
-        error: { message: "Permission denied for guest profile changes." },
-      })
+      .mockResolvedValueOnce({ data: 2, error: null })
+      .mockResolvedValueOnce({ data: 2, error: null })
       .mockResolvedValueOnce({ data: 2, error: null });
 
     await synchronize();
 
-    expect(state.rpc).toHaveBeenCalledTimes(2);
+    expect(state.rpc).toHaveBeenCalledTimes(3);
     expect(state.rpc).toHaveBeenCalledWith("gpm_mutate", {
       p_kind: "guest_profiles",
       p_id: "guest-1",
@@ -637,12 +644,14 @@ describe("sync revision conflicts", () => {
       p_revision: 0,
       p_deleted: false,
     });
-    expect(state.values.get(keys.outbox(propertyCode))).toEqual({
-      "guest_profiles:guest-1": guestChange,
+    expect(state.rpc).toHaveBeenCalledWith("gpm_mutate", {
+      p_kind: "sales",
+      p_id: "sale-1",
+      p_payload: saleChange.payload,
+      p_revision: 0,
+      p_deleted: false,
     });
-    expect(state.values.get("gilnet_sync_status")).toBe(
-      "Pending sync · some changes require role access",
-    );
+    expect(state.values.get(keys.outbox(propertyCode))).toEqual({});
   });
 
   it("does not let an unassigned Front Desk Supervisor push Night Audit changes", async () => {

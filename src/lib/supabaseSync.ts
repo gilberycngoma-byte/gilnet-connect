@@ -678,6 +678,7 @@ export async function synchronize(force = false) {
       "super_admin",
       "property_admin",
       "property_manager",
+      "Front Desk Supervisor",
     ].includes(session.role);
     let canPushNightAudit = can(session.role, "night_audit");
     if (!canPushNightAudit) {
@@ -1095,7 +1096,9 @@ export async function synchronize(force = false) {
     write(keys.outbox(code), queuedStockMovements, false);
     const role = session.role;
     const newKinds: Kind[] = isManager
-      ? SYNC_KINDS.filter((kind) => kind !== "messages")
+      ? SYNC_KINDS.filter(
+          (kind) => kind !== "messages" && (kind !== "night_audit_reports" || canPushNightAudit),
+        )
       : role === "Front Desk Supervisor"
         ? [
             "rooms",
