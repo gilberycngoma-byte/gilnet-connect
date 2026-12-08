@@ -39,6 +39,7 @@ import {
   transferTableOrders,
   updateSale,
   updateTableOrderStatus,
+  withoutLaundrySales,
   type MenuItem,
   type MenuStockMovement,
   type Sale,
@@ -57,7 +58,7 @@ export const Route = createFileRoute("/restaurant")({
       {
         name: "description",
         content:
-          "Record restaurant, bar and laundry sales with cash, mobile, card, bank or complimentary payment.",
+          "Record restaurant and bar sales with cash, mobile, card, bank or complimentary payment.",
       },
       { property: "og:title", content: "GILNET Restaurant / POS" },
       { property: "og:description", content: "Daily restaurant sales and guest room charges." },
@@ -171,8 +172,8 @@ function Restaurant() {
       ? 0
       : Math.round((Number(qty) || 0) * (Number(price) || 0) * 100) / 100;
   const sum = (list: Sale[]) => list.reduce((t, s) => t + saleRevenue(s), 0);
-  const monthSales = sales
-    .filter((s) => saleDate(s).startsWith(month))
+  const monthSales = withoutLaundrySales(sales)
+    .filter((sale) => saleDate(sale).startsWith(month))
     .sort(
       (a, b) => saleDate(b).localeCompare(saleDate(a)) || b.created_at.localeCompare(a.created_at),
     );
@@ -341,7 +342,10 @@ function Restaurant() {
     <AppShell title="Restaurant" allow="restaurant">
       <div className="mb-6 grid gap-4 sm:grid-cols-2">
         {[
-          ["Sales today", sum(sales.filter((s) => saleDate(s) === today))],
+          [
+            "Sales today",
+            sum(withoutLaundrySales(sales).filter((sale) => saleDate(sale) === today)),
+          ],
           ["Sales this month", sum(monthSales)],
         ].map(([l, v]) => (
           <div key={l as string} className="rounded-2xl border bg-card p-5 shadow-sm">

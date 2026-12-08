@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { Sale } from "@/lib/restaurant";
+import { withoutLaundrySales, type Sale } from "@/lib/restaurant";
 import {
   buildRestaurantSalesRows,
   buildRestaurantSalesWorkbook,
@@ -25,6 +25,19 @@ function sale(overrides: Partial<Sale> = {}): Sale {
 }
 
 describe("restaurant sales reports", () => {
+  it("keeps laundry transactions out of restaurant sales", () => {
+    const sales = [
+      sale({ id: "restaurant-sale", service: "Restaurant" }),
+      sale({ id: "room-service-sale", service: "Room Service" }),
+      sale({ id: "laundry-sale", service: "Laundry" }),
+    ];
+
+    expect(withoutLaundrySales(sales).map((transaction) => transaction.id)).toEqual([
+      "restaurant-sale",
+      "room-service-sale",
+    ]);
+  });
+
   it("maps restaurant, bar, and room-service sales to the matching template columns", () => {
     const rows = buildRestaurantSalesRows(
       [

@@ -60,6 +60,26 @@ describe("Android Vercel bundle updates", () => {
     });
   });
 
+  it("detects a new OTA bundle without changing the app version", async () => {
+    const sameVersionRelease = {
+      ...release,
+      latestStable: "2.5.7",
+      buildId: "new-build",
+      androidBundleVersion: "2.5.7-new-build",
+      androidBundleUrl: `${NATIVE_UPDATE_ORIGIN}/ota/android-2.5.7-new-build.zip`,
+    };
+    fetchDeploymentVersion.mockResolvedValue(sameVersionRelease);
+    current.mockResolvedValue({
+      bundle: { id: "builtin", version: "2.5.7" },
+      native: "2.5.7",
+    });
+
+    await expect(fetchNativeBundleRelease()).resolves.toMatchObject({
+      ...sameVersionRelease,
+      androidBundleAvailable: true,
+    });
+  });
+
   it("does not offer a bundle that is already active", async () => {
     current.mockResolvedValue({
       bundle: { id: "active-bundle", version: release.androidBundleVersion },

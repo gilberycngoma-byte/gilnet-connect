@@ -1,7 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useMemo, useState, type ComponentProps } from "react";
 import { toast } from "sonner";
-import { BedDouble, Download, History, LogIn, LogOut, Phone, Users } from "lucide-react";
+import { BedDouble, Download, History, LogIn, LogOut, Phone, Printer, Users } from "lucide-react";
 import { AppShell, ViaFooter } from "@/components/gpm/AppShell";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -48,11 +48,13 @@ import {
 import {
   roomFolio,
   postHousekeepingMinibar,
+  saleDate,
   settleOrder,
   type MenuItem,
   type Sale,
   type SaleMethod,
 } from "@/lib/restaurant";
+import { generateRestaurantReceiptPdf } from "@/lib/restaurantReceipt";
 import { searchGuestStayHistory } from "@/lib/guestStayHistory";
 import { roomsWithActiveReservations } from "@/lib/room-occupancy";
 import { APP_NAME } from "@/lib/version";
@@ -147,6 +149,10 @@ function FrontDesk() {
   const vacant = rooms.filter((r) => r.status === "Available");
   const occupied = rooms.filter((r) => r.status === "Occupied");
   const today = iso(new Date());
+  const month = today.slice(0, 7);
+  const laundrySales = sales
+    .filter((sale) => sale.service === "Laundry" && saleDate(sale).startsWith(month))
+    .sort((left, right) => saleDate(right).localeCompare(saleDate(left)));
 
   const [guest, setGuest] = useState("");
   const [phone, setPhone] = useState("");
@@ -497,6 +503,24 @@ function FrontDesk() {
     laundryMethod === "Complimentary"
       ? 0
       : Math.round((Number(laundryQty) || 0) * (Number(laundryPrice) || 0) * 100) / 100;
+  const downloadLaundryReceipt = (sale: Sale) => {
+    try {
+      const receipt = generateRestaurantReceiptPdf(property?.name ?? code, sale);
+      receipt.doc.save(receipt.filename);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not create the laundry receipt.");
+    }
+  };
+  const printLaundryReceipt = (sale: Sale) => {
+    try {
+      const receipt = generateRestaurantReceiptPdf(property?.name ?? code, sale);
+      receipt.doc.autoPrint();
+      const opened = window.open(receipt.doc.output("bloburl"), "_blank");
+      if (!opened) toast.error("Allow pop-ups to print this receipt.");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not print the laundry receipt.");
+    }
+  };
 
   return (
     <AppShell title="Front Desk" allow="frontdesk">
@@ -877,6 +901,66 @@ function FrontDesk() {
             </Button>
           </div>
         </div>
+      </section>
+
+      <section className="mt-8 rounded-3xl border bg-card p-5 shadow-sm">
+        <h2 className="mb-4 text-xl font-bold">
+          Room laundry sales · {month} · {laundrySales.length} records
+        </h2>
+        {!laundrySales.length ? (
+          <p className="text-sm text-muted-foreground">No room laundry sales this month.</p>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[760px] text-left text-sm">
+              <thead className="border-b text-muted-foreground">
+                <tr>
+                  {["Date", "Item", "Qty", "Room", "Payment", "Total", "Receipt", "Actions"].map(
+                    (heading) => (
+                      <th key={heading} className="p-3 font-semibold">
+                        {heading}
+                      </th>
+                    ),
+                  )}
+                </tr>
+              </thead>
+              <tbody>
+                {laundrySales.map((sale) => (
+                  <tr key={sale.id} className="border-b">
+                    <td className="p-3">{saleDate(sale)}</td>
+                    <td className="p-3">{sale.items.map((item) => item.name).join(", ")}</td>
+                    <td className="p-3">
+                      {sale.items.reduce((quantity, item) => quantity + item.quantity, 0)}
+                    </td>
+                    <td className="p-3">
+                      {sale.room_number ? `Room ${roomLabel(sale.room_number)}` : "—"}
+                    </td>
+                    <td className="p-3">{sale.method === "Card" ? "Visa/Card" : sale.method}</td>
+                    <td className="p-3 font-semibold">{money(sale.total)}</td>
+                    <td className="p-3">{sale.receipt_no?.trim() || sale.id}</td>
+                    <td className="p-3">
+                      <div className="flex flex-wrap gap-2">
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => downloadLaundryReceipt(sale)}
+                        >
+                          <Download className="h-4 w-4" /> Receipt PDF
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => printLaundryReceipt(sale)}
+                        >
+                          <Printer className="h-4 w-4" /> Print
+                        </Button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
       </section>
 
       <section className="mt-8 rounded-3xl border bg-card p-5 shadow-sm">

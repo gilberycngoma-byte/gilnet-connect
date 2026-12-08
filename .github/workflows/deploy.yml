@@ -4,203 +4,123 @@ on:
   push:
     branches:
       - main
+  workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: gpm-main-deploy
   cancel-in-progress: false
 
 jobs:
-  bump-version:
-    runs-on: ubuntu-latest
-    outputs:
-      version: ${{ steps.version.outputs.version }}
-      commit_sha: ${{ steps.version.outputs.commit_sha }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: main
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - name: Increment patch version
-        id: version
-        run: |
-          npm version patch --no-git-tag-version
-          VERSION="$(node -p "require('./package.json').version")"
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add package.json package-lock.json
-          git commit -m "chore: bump version to v${VERSION} [skip ci]"
-          git push origin HEAD:main
-          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
-          echo "commit_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-
-  deploy-web:
-    needs: bump-version
+  deploy-vercel:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.bump-version.outputs.commit_sha }}
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
+      - name: Verify Vercel deployment credentials
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+          VITE_SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          VITE_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.SUPABASE_PUBLISHABLE_KEY }}
+        run: |
+          if [ -z "$VERCEL_TOKEN" ] || [ -z "$VERCEL_ORG_ID" ] || [ -z "$VERCEL_PROJECT_ID" ] || [ -z "$VITE_SUPABASE_URL" ] || [ -z "$VITE_SUPABASE_PUBLISHABLE_KEY" ]; then
+            echo "::error::Configure VERCEL_TOKEN, VERCEL_ORG_ID, VERCEL_PROJECT_ID, SUPABASE_URL, and SUPABASE_PUBLISHABLE_KEY in GitHub Actions secrets."
+            exit 1
+          fi
       - run: npm ci
+      - name: Pull production Vercel settings
+        run: npx --yes vercel@latest pull --yes --environment=production --token="$VERCEL_TOKEN"
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+      - name: Build web app and Android OTA bundle
+        run: npx --yes vercel@latest build --prod --token="$VERCEL_TOKEN"
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+          VERCEL_GIT_COMMIT_SHA: ${{ github.sha }}
+          VITE_SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          VITE_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.SUPABASE_PUBLISHABLE_KEY }}
+      - name: Verify Android OTA bundle and checksum
+        run: |
+          node --input-type=module <<'NODE'
+          import { createHash } from "node:crypto";
+          import { readFileSync } from "node:fs";
+          import path from "node:path";
+
+          const outputDirectory = ".vercel/output/static";
+          const manifest = JSON.parse(readFileSync(path.join(outputDirectory, "deployment-version.json"), "utf8"));
+          if (manifest.buildId !== process.env.VERCEL_GIT_COMMIT_SHA) {
+            throw new Error("The OTA manifest build ID does not match this GitHub commit.");
+          }
+          if (
+            typeof manifest.androidBundleUrl !== "string" ||
+            !manifest.androidBundleUrl.startsWith("/ota/") ||
+            typeof manifest.androidBundleVersion !== "string" ||
+            typeof manifest.androidBundleChecksum !== "string" ||
+            !/^[a-fA-F0-9]{64}$/.test(manifest.androidBundleChecksum)
+          ) {
+            throw new Error("The Vercel build did not produce complete Android OTA metadata.");
+          }
+          const bundlePath = path.join(outputDirectory, manifest.androidBundleUrl.slice(1));
+          const checksum = createHash("sha256").update(readFileSync(bundlePath)).digest("hex");
+          if (checksum !== manifest.androidBundleChecksum.toLowerCase()) {
+            throw new Error("The Android OTA archive checksum does not match its manifest.");
+          }
+          NODE
+        env:
+          VERCEL_GIT_COMMIT_SHA: ${{ github.sha }}
+      - name: Deploy production web app and OTA bundle
+        run: npx --yes vercel@latest deploy --prebuilt --prod --token="$VERCEL_TOKEN"
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+
+  deploy-netlify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check Netlify deployment configuration
+        id: netlify-config
+        env:
+          NETLIFY_AUTH_TOKEN: ${{ secrets.NETLIFY_AUTH_TOKEN }}
+          NETLIFY_SITE_ID: ${{ secrets.NETLIFY_SITE_ID }}
+          VITE_SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          VITE_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.SUPABASE_PUBLISHABLE_KEY }}
+        run: |
+          if [ -z "$NETLIFY_AUTH_TOKEN" ] || [ -z "$NETLIFY_SITE_ID" ] || [ -z "$VITE_SUPABASE_URL" ] || [ -z "$VITE_SUPABASE_PUBLISHABLE_KEY" ]; then
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::Skipping Netlify deployment; configure the Netlify and Supabase Actions secrets to enable it."
+          else
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v4
+        if: steps.netlify-config.outputs.configured == 'true'
+      - uses: actions/setup-node@v4
+        if: steps.netlify-config.outputs.configured == 'true'
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+        if: steps.netlify-config.outputs.configured == 'true'
       - name: Build web app
+        if: steps.netlify-config.outputs.configured == 'true'
         run: npm run build
         env:
           VITE_SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           VITE_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.SUPABASE_PUBLISHABLE_KEY }}
       - name: Deploy to Netlify
-        run: npx --yes netlify-cli@23.13.0 deploy --prod --dir=dist/client --site "$NETLIFY_SITE_ID" --message "GILNET GPM CONNECT v$APP_VERSION"
+        if: steps.netlify-config.outputs.configured == 'true'
+        run: npx --yes netlify-cli@23.13.0 deploy --prod --dir=dist/client --site "$NETLIFY_SITE_ID" --message "GILNET GPM CONNECT $GITHUB_SHA"
         env:
-          APP_VERSION: ${{ needs.bump-version.outputs.version }}
           NETLIFY_AUTH_TOKEN: ${{ secrets.NETLIFY_AUTH_TOKEN }}
           NETLIFY_SITE_ID: ${{ secrets.NETLIFY_SITE_ID }}
-
-  build-and-release-apk:
-    needs: bump-version
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.bump-version.outputs.commit_sha }}
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "21"
-      - run: npm ci
-      - name: Configure Android signing
-        run: |
-          if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
-            echo "::error::Configure the ANDROID_KEYSTORE_BASE64 GitHub secret."
-            exit 1
-          fi
-          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$ANDROID_KEYSTORE_PATH"
-        env:
-          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/gilnet-release.jks
-      - name: Build signed release APK
-        run: npm run android:build
-        env:
-          GILNET_ANDROID_VERSION: ${{ needs.bump-version.outputs.version }}
-          ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/gilnet-release.jks
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-          VITE_SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          VITE_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.SUPABASE_PUBLISHABLE_KEY }}
-      - name: Publish GitHub release
-        id: release
-        run: |
-          VERSION="$APP_VERSION"
-          APK_PATH="android/app/build/outputs/apk/release/app-release-${VERSION}.apk"
-          test -f "$APK_PATH"
-          gh release create "v${VERSION}" "$APK_PATH#gilnet-gpm.apk" \
-            --title "GILNET GPM CONNECT v${VERSION}" \
-            --notes "$RELEASE_MESSAGE"
-          echo "apk_url=https://github.com/${GITHUB_REPOSITORY}/releases/download/v${VERSION}/gilnet-gpm.apk" >> "$GITHUB_OUTPUT"
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          APP_VERSION: ${{ needs.bump-version.outputs.version }}
-          RELEASE_MESSAGE: ${{ github.event.head_commit.message }}
-
-  publish-windows-electron:
-    needs: bump-version
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.bump-version.outputs.commit_sha }}
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-      - run: npm ci
-      - name: Build Windows desktop installer
-        run: npm run package:windows
-        env:
-          VITE_SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          VITE_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.SUPABASE_PUBLISHABLE_KEY }}
-      - name: Publish Electron update feed
-        run: node scripts/publish-electron-update.mjs
-        env:
-          APP_VERSION: ${{ needs.bump-version.outputs.version }}
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
-
-  notify-supabase:
-    needs:
-      - bump-version
-      - deploy-web
-      - build-and-release-apk
-      - publish-windows-electron
-    runs-on: ubuntu-latest
-    steps:
-      - name: Register latest update in Supabase
-        run: |
-          node --input-type=module <<'NODE'
-          const supabaseUrl = process.env.SUPABASE_URL;
-          const serviceKey = process.env.SUPABASE_SERVICE_KEY;
-          if (!supabaseUrl || !serviceKey || !process.env.APP_VERSION || !process.env.APK_URL) {
-            throw new Error("Configure SUPABASE_URL and SUPABASE_SERVICE_KEY and verify release metadata.");
-          }
-          const headers = {
-            apikey: serviceKey,
-            "Content-Type": "application/json",
-            Prefer: "resolution=merge-duplicates,return=minimal",
-          };
-          if (!serviceKey.startsWith("sb_secret_")) {
-            headers.Authorization = `Bearer ${serviceKey}`;
-          }
-          const apiUrl = `${supabaseUrl.replace(/\/+$/, "")}/rest/v1`;
-          const oldLatest = await fetch(`${apiUrl}/app_versions?is_latest=eq.true`, {
-            method: "PATCH",
-            headers,
-            body: JSON.stringify({ is_latest: false }),
-          });
-          if (!oldLatest.ok) {
-            throw new Error(`Could not clear previous app version (${oldLatest.status}): ${await oldLatest.text()}`);
-          }
-          const versionResponse = await fetch(`${apiUrl}/app_versions?on_conflict=version`, {
-            method: "POST",
-            headers,
-            body: JSON.stringify({
-              version: process.env.APP_VERSION,
-              release_notes: process.env.RELEASE_MESSAGE,
-              forced: false,
-              apk_url: process.env.APK_URL,
-              is_latest: true,
-            }),
-          });
-          if (!versionResponse.ok) {
-            throw new Error(`Could not update the existing version checker (${versionResponse.status}): ${await versionResponse.text()}`);
-          }
-          const updateResponse = await fetch(`${apiUrl}/app_updates?on_conflict=version`, {
-            method: "POST",
-            headers,
-            body: JSON.stringify({
-              version: process.env.APP_VERSION,
-              apk_url: process.env.APK_URL,
-              message: process.env.RELEASE_MESSAGE,
-              force_update: false,
-            }),
-          });
-          if (!updateResponse.ok) {
-            throw new Error(`Could not register the startup update (${updateResponse.status}): ${await updateResponse.text()}`);
-          }
-          NODE
-        env:
-          APP_VERSION: ${{ needs.bump-version.outputs.version }}
-          APK_URL: https://github.com/${{ github.repository }}/releases/download/v${{ needs.bump-version.outputs.version }}/gilnet-gpm.apk
-          RELEASE_MESSAGE: ${{ github.event.head_commit.message }}
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}

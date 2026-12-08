@@ -78,6 +78,9 @@ export function orderTotal(items: Sale["items"]) {
 export const saleDate = (s: Sale) => s.date ?? s.created_at.slice(0, 10);
 export const saleRevenue = (s: Sale) =>
   s.method === "Complimentary" || s.method === "Pending" ? 0 : s.total;
+export const withoutLaundrySales = (sales: Sale[]) =>
+  sales.filter((sale) => sale.service !== "Laundry");
+
 export function activeTableBills(sales: Sale[]): ActiveTableBill[] {
   const grouped = new Map<string, Sale[]>();
   for (const sale of sales) {
