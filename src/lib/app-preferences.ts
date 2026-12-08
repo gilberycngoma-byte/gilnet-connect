@@ -27,7 +27,11 @@ export function getDefaultAppPreferences(role?: Role): AppPreferences {
   return {
     ...DEFAULT_APP_PREFERENCES,
     checkInNotices:
-      role === "Front Desk" || role === "Admin" || role === "Manager" || role === "Supervisor",
+      role === "Front Desk" ||
+      role === "Front Desk Supervisor" ||
+      role === "Admin" ||
+      role === "Manager" ||
+      role === "Supervisor",
   };
 }
 

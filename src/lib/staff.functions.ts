@@ -1,6 +1,6 @@
 import { createServerFn } from "@tanstack/react-start";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
-import { deptForRole, type Role, type StaffDepartment } from "@/lib/types";
+import { deptForRole, STAFF_ROLES, type StaffDepartment, type StaffRole } from "@/lib/types";
 import { parseAuthIdentifier } from "@/lib/auth-identifier";
 import { isMissingStaffMembersTable, recipientsFromProfiles } from "@/lib/staffRecipients";
 import { invokeGpmMobileApi, usesGpmMobileApi } from "@/lib/gpmMobileApi";
@@ -8,21 +8,14 @@ import type { StaffRecipient } from "@/lib/staffRecipients";
 import type { User } from "@/lib/types";
 import { z } from "zod";
 
-const roles = [
-  "Admin",
-  "Manager",
-  "Supervisor",
-  "Front Desk",
-  "Housekeeping",
-  "Maintenance",
-  "Restaurant",
-] as const;
+const roles = STAFF_ROLES;
 const GILNET_AUTH_CALLBACK = "gilnet://auth/callback?type=recovery";
-const staffDepartmentForRole: Record<Role, StaffDepartment> = {
+const staffDepartmentForRole: Record<StaffRole, StaffDepartment> = {
   Admin: "Admin",
   Manager: "Admin",
   Supervisor: "Admin",
   "Front Desk": "Front Office",
+  "Front Desk Supervisor": "Front Office",
   Housekeeping: "Housekeeping",
   Maintenance: "Maintenance",
   Restaurant: "Food and Beverage",
@@ -95,6 +88,9 @@ const manageStaffServer = createServerFn({ method: "POST" })
     }
     if (data.role === "Admin" && caller.role !== "Admin") {
       throw new Error("Only an administrator can assign the Admin role.");
+    }
+    if (data.role === "Front Desk Supervisor" && caller.role !== "Admin") {
+      throw new Error("Only an administrator can assign the Front Desk Supervisor role.");
     }
     if (data.action === "update" && data.password) {
       throw new Error("Management passwords must be reset with the email confirmation code.");
@@ -189,9 +185,12 @@ const manageStaffServer = createServerFn({ method: "POST" })
         const cleanupDetail = cleanupErrors.length
           ? ` Account cleanup also failed: ${cleanupErrors.join("; ")}`
           : "";
+        if (role.error?.code === "23505" && data.role === "Front Desk Supervisor") {
+          throw new Error(`This property already has a Front Desk Supervisor.${cleanupDetail}`);
+        }
         if (role.error?.code === "23514" || membership.error?.code === "23514") {
           throw new Error(
-            `The staff role database rules are out of date. Apply drizzle/migrations/0005_staff_role_constraints.sql to Supabase, then try again. ${role.error?.message ?? membership.error?.message}${cleanupDetail}`,
+            `The staff role database rules are out of date. Apply supabase/migrations/20261208140000_front_desk_supervisor_sync_approvals.sql, then try again. ${role.error?.message ?? membership.error?.message}${cleanupDetail}`,
           );
         }
         const assignmentError =
@@ -247,6 +246,13 @@ const manageStaffServer = createServerFn({ method: "POST" })
         .single();
       if (target.data?.property_code !== caller.property_code)
         throw new Error("Staff account not found.");
+      if (
+        target.data.role === "Front Desk Supervisor" &&
+        caller.role !== "Admin" &&
+        (data.action === "delete" || !!data.role)
+      ) {
+        throw new Error("Only an administrator can change the Front Desk Supervisor assignment.");
+      }
       if (target.data.role === "Admin")
         throw new Error("Administrator accounts cannot be removed or demoted here.");
       if (data.action === "update" && data.role) {
@@ -289,6 +295,9 @@ const manageStaffServer = createServerFn({ method: "POST" })
             .from("user_roles")
             .update({ role: data.role })
             .eq("user_id", data.id);
+          if (result.error?.code === "23505" && data.role === "Front Desk Supervisor") {
+            throw new Error("This property already has a Front Desk Supervisor.");
+          }
           if (result.error) throw result.error;
           if (member.data) {
             const update = await supabaseAdmin
@@ -486,6 +495,12 @@ const manageStaffServer = createServerFn({ method: "POST" })
           ) ?? "Front Desk";
         const member = members.data?.find((row) => row.auth_user_id === profile.id);
         const { data: auth } = await supabaseAdmin.auth.admin.getUserById(profile.id);
+        const shiftPattern: User["shift_pattern"] =
+          member?.shift_pattern === "Afternoon"
+            ? "Afternoon"
+            : member?.shift_pattern === "Night"
+              ? "Night"
+              : "Morning";
         return {
           id: profile.id,
           name: member?.staff_name ?? profile.name,
@@ -495,7 +510,7 @@ const manageStaffServer = createServerFn({ method: "POST" })
           password: "",
           role,
           department: member?.department ?? "",
-          shift_pattern: member?.shift_pattern ?? "Morning",
+          shift_pattern: shiftPattern,
           isStaffMember: !!member,
         };
       }),

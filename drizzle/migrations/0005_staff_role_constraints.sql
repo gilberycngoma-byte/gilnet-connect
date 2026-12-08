@@ -5,7 +5,7 @@ ALTER TABLE public.user_roles
 
 ALTER TABLE public.user_roles
   ADD CONSTRAINT user_roles_role_check
-  CHECK (role IN ('Admin', 'Manager', 'Supervisor', 'Front Desk', 'Housekeeping', 'Maintenance', 'Restaurant'));
+  CHECK (role IN ('Admin', 'Manager', 'Supervisor', 'Front Desk', 'Front Desk Supervisor', 'Housekeeping', 'Maintenance', 'Restaurant'));
 
 ALTER TABLE public.staff_members
   DROP CONSTRAINT IF EXISTS staff_members_department_check;

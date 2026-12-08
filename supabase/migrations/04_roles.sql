@@ -7,7 +7,7 @@ ALTER TABLE public.user_roles
   ADD CONSTRAINT user_roles_role_check
   CHECK (role IN (
     'super_admin','property_admin','property_manager','staff',
-    'Admin','Manager','Supervisor','Front Desk','Housekeeping','Maintenance','Restaurant'
+    'Admin','Manager','Supervisor','Front Desk','Front Desk Supervisor','Housekeeping','Maintenance','Restaurant'
   ));
 
 ALTER TABLE public.staff_members
@@ -17,7 +17,7 @@ ALTER TABLE public.staff_members
   ADD CONSTRAINT staff_members_role_check
   CHECK (role IN (
     'super_admin','property_admin','property_manager','staff',
-    'Admin','Manager','Supervisor','Front Desk','Housekeeping','Maintenance','Restaurant'
+    'Admin','Manager','Supervisor','Front Desk','Front Desk Supervisor','Housekeeping','Maintenance','Restaurant'
   ));
 
 ALTER TABLE public.user_roles

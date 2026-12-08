@@ -352,7 +352,13 @@ describe("sign-in mode roles", () => {
       expect(isLoginModeAllowed(role, "management")).toBe(true);
       expect(isLoginModeAllowed(role, "staff")).toBe(false);
     }
-    for (const role of ["Front Desk", "Housekeeping", "Maintenance", "Restaurant"] as const) {
+    for (const role of [
+      "Front Desk",
+      "Front Desk Supervisor",
+      "Housekeeping",
+      "Maintenance",
+      "Restaurant",
+    ] as const) {
       expect(isLoginModeAllowed(role, "staff")).toBe(true);
       expect(isLoginModeAllowed(role, "management")).toBe(false);
     }
@@ -371,5 +377,14 @@ describe("sign-in mode roles", () => {
     expect(can("Manager", "night_audit")).toBe(true);
     expect(can("Housekeeping", "night_audit")).toBe(false);
     expect(can("Front Desk", "billing")).toBe(false);
+  });
+
+  it("limits the Front Desk Supervisor to desk and room operations", () => {
+    expect(can("Front Desk Supervisor", "checkin")).toBe(true);
+    expect(can("Front Desk Supervisor", "room_clean")).toBe(true);
+    expect(can("Front Desk Supervisor", "users")).toBe(false);
+    expect(can("Front Desk Supervisor", "checkout_override")).toBe(false);
+    expect(can("Front Desk Supervisor", "night_audit")).toBe(false);
+    expect(can("Front Desk Supervisor", "billing")).toBe(false);
   });
 });

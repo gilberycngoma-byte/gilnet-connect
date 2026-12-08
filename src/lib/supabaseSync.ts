@@ -1094,23 +1094,39 @@ export async function synchronize() {
     const role = session.role;
     const newKinds: Kind[] = isManager
       ? SYNC_KINDS.filter((kind) => kind !== "messages")
-      : role === "Front Desk"
-        ? SYNC_KINDS.filter((kind) => kind !== "messages" && kind !== "night_audit_reports")
-        : role === "Housekeeping"
-          ? [
-              "housekeeping_tasks",
-              "housekeeping_reports",
-              "lost_found",
-              "maintenance_requests",
-              "preventive_maintenance",
-            ]
-          : role === "Maintenance"
-            ? ["maintenance_requests", "preventive_maintenance"]
-            : role === "Restaurant"
-              ? ["menu", "sales", "stock_movements", "cash_handovers"]
-              : role === "staff"
-                ? ["reservations", "sales", "service_bookings"]
-                : [];
+      : role === "Front Desk Supervisor"
+        ? [
+            "rooms",
+            "reservations",
+            "notices",
+            "payments",
+            "stock_movements",
+            "service_bookings",
+            "guest_profiles",
+            "housekeeping_tasks",
+            "housekeeping_reports",
+            "maintenance_requests",
+            "preventive_maintenance",
+            "lost_found",
+            "cash_handovers",
+          ]
+        : role === "Front Desk"
+          ? SYNC_KINDS.filter((kind) => kind !== "messages" && kind !== "night_audit_reports")
+          : role === "Housekeeping"
+            ? [
+                "housekeeping_tasks",
+                "housekeeping_reports",
+                "lost_found",
+                "maintenance_requests",
+                "preventive_maintenance",
+              ]
+            : role === "Maintenance"
+              ? ["maintenance_requests", "preventive_maintenance"]
+              : role === "Restaurant"
+                ? ["menu", "sales", "stock_movements", "cash_handovers"]
+                : role === "staff"
+                  ? ["reservations", "sales", "service_bookings"]
+                  : [];
     if (canPushNightAudit && !newKinds.includes("night_audit_reports")) {
       newKinds.push("night_audit_reports");
     }

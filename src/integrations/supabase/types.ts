@@ -770,6 +770,16 @@ export type Database = {
         };
         Returns: number;
       };
+      gpm_approve_sync_override: {
+        Args: {
+          p_deleted: boolean;
+          p_id: string;
+          p_kind: string;
+          p_payload: Json;
+          p_revision: number;
+        };
+        Returns: string;
+      };
       gpm_hash_staff_pin: {
         Args: { p_pin: string };
         Returns: string;

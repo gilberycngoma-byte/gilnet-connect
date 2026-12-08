@@ -17,7 +17,13 @@ import {
 import { useSession } from "@/lib/auth";
 import { isValidEmail } from "@/lib/auth-identifier";
 import { manageStaff } from "@/lib/staff.functions";
-import { ROLES, STAFF_DEPARTMENTS, type Role, type User } from "@/lib/types";
+import {
+  STAFF_DEPARTMENTS,
+  STAFF_ROLES,
+  type StaffDepartment,
+  type StaffRole,
+  type User,
+} from "@/lib/types";
 
 export const Route = createFileRoute("/staff")({
   component: StaffPage,
@@ -31,8 +37,8 @@ export function StaffPage() {
   const [email, setEmail] = useState("");
   const [loginIdentifier, setLoginIdentifier] = useState("");
   const [password, setPassword] = useState("");
-  const [role, setRole] = useState<Role>("Maintenance");
-  const [department, setDepartment] = useState<string>("Maintenance");
+  const [role, setRole] = useState<StaffRole>("Maintenance");
+  const [department, setDepartment] = useState<StaffDepartment>("Maintenance");
   const [shiftPattern, setShiftPattern] = useState<"Morning" | "Afternoon" | "Night">("Morning");
   const [error, setError] = useState("");
   const [status, setStatus] = useState("");
@@ -89,7 +95,7 @@ export function StaffPage() {
     }
   };
 
-  const updateRole = async (member: User, nextRole: Role) => {
+  const updateRole = async (member: User, nextRole: StaffRole) => {
     setError("");
     try {
       await manageStaff({ data: { action: "update", id: member.id, role: nextRole } });
@@ -101,7 +107,10 @@ export function StaffPage() {
 
   const updateAssignment = async (
     member: User,
-    patch: { department?: string; shift_pattern?: "Morning" | "Afternoon" | "Night" },
+    patch: {
+      department?: StaffDepartment;
+      shift_pattern?: "Morning" | "Afternoon" | "Night";
+    },
   ) => {
     setError("");
     try {
@@ -203,12 +212,14 @@ export function StaffPage() {
             )}
             <div className="space-y-1">
               <p className="text-xs font-medium text-muted-foreground">Permission role</p>
-              <Select value={role} onValueChange={(value) => setRole(value as Role)}>
+              <Select value={role} onValueChange={(value) => setRole(value as StaffRole)}>
                 <SelectTrigger aria-label="Permission role">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  {ROLES.map((item) => (
+                  {STAFF_ROLES.filter(
+                    (item) => item !== "Front Desk Supervisor" || session?.role === "Admin",
+                  ).map((item) => (
                     <SelectItem key={item} value={item}>
                       {item}
                     </SelectItem>
@@ -219,7 +230,10 @@ export function StaffPage() {
             <div className="grid gap-3 sm:grid-cols-2">
               <div className="space-y-1">
                 <p className="text-xs font-medium text-muted-foreground">Department</p>
-                <Select value={department} onValueChange={setDepartment}>
+                <Select
+                  value={department}
+                  onValueChange={(value) => setDepartment(value as StaffDepartment)}
+                >
                   <SelectTrigger aria-label="Staff department">
                     <SelectValue />
                   </SelectTrigger>
@@ -325,25 +339,32 @@ export function StaffPage() {
                     ))}
                   {member.role !== "Admin" && (
                     <>
-                      <Select
-                        value={member.role}
-                        onValueChange={(value) => void updateRole(member, value as Role)}
-                      >
-                        <SelectTrigger aria-label={`Role for ${member.name}`} className="w-40">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          {ROLES.map((item) => (
-                            <SelectItem key={item} value={item}>
-                              {item}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
+                      {member.role === "Front Desk Supervisor" && session?.role !== "Admin" ? (
+                        <span className="text-sm">{member.role}</span>
+                      ) : (
+                        <Select
+                          value={member.role}
+                          onValueChange={(value) => void updateRole(member, value as StaffRole)}
+                        >
+                          <SelectTrigger aria-label={`Role for ${member.name}`} className="w-40">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {STAFF_ROLES.filter(
+                              (item) =>
+                                item !== "Front Desk Supervisor" || session?.role === "Admin",
+                            ).map((item) => (
+                              <SelectItem key={item} value={item}>
+                                {item}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      )}
                       <Select
                         value={member.department ?? "Front Office"}
                         onValueChange={(value) =>
-                          void updateAssignment(member, { department: value })
+                          void updateAssignment(member, { department: value as StaffDepartment })
                         }
                       >
                         <SelectTrigger
@@ -377,14 +398,16 @@ export function StaffPage() {
                           <SelectItem value="Night">Night</SelectItem>
                         </SelectContent>
                       </Select>
-                      <Button
-                        type="button"
-                        variant="destructive"
-                        size="sm"
-                        onClick={() => void deleteStaff(member)}
-                      >
-                        Delete
-                      </Button>
+                      {(member.role !== "Front Desk Supervisor" || session?.role === "Admin") && (
+                        <Button
+                          type="button"
+                          variant="destructive"
+                          size="sm"
+                          onClick={() => void deleteStaff(member)}
+                        >
+                          Delete
+                        </Button>
+                      )}
                     </>
                   )}
                 </li>

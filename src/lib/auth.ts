@@ -676,7 +676,7 @@ const MANAGERS: Role[] = [
   "Manager",
   "Supervisor",
 ];
-const DESK: Role[] = [...MANAGERS, "Front Desk", "staff"];
+const DESK: Role[] = [...MANAGERS, "Front Desk", "Front Desk Supervisor", "staff"];
 const RULES: Record<Action, Role[]> = {
   frontdesk: DESK,
   checkin: DESK,

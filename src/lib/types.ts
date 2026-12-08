@@ -7,9 +7,21 @@ export type Role =
   | "Manager"
   | "Supervisor"
   | "Front Desk"
+  | "Front Desk Supervisor"
   | "Housekeeping"
   | "Maintenance"
   | "Restaurant";
+export const STAFF_ROLES = [
+  "Admin",
+  "Manager",
+  "Supervisor",
+  "Front Desk",
+  "Front Desk Supervisor",
+  "Housekeeping",
+  "Maintenance",
+  "Restaurant",
+] as const;
+export type StaffRole = (typeof STAFF_ROLES)[number];
 export const ROLES: Role[] = [
   "super_admin",
   "property_admin",
@@ -19,12 +31,19 @@ export const ROLES: Role[] = [
   "Manager",
   "Supervisor",
   "Front Desk",
+  "Front Desk Supervisor",
   "Housekeeping",
   "Maintenance",
   "Restaurant",
 ];
 export const MANAGER_ROLES: Role[] = ["Admin", "Manager", "Supervisor"];
-export const DESK_ROLES: Role[] = ["Admin", "Manager", "Supervisor", "Front Desk"];
+export const DESK_ROLES: Role[] = [
+  "Admin",
+  "Manager",
+  "Supervisor",
+  "Front Desk",
+  "Front Desk Supervisor",
+];
 export const STAFF_DEPARTMENTS = [
   "Housekeeping",
   "Food and Beverage",
@@ -47,7 +66,9 @@ export const deptForRole = (r?: Role | string): Department =>
   r === "Manager" ||
   r === "Supervisor"
     ? "Management"
-    : ((r as Department) ?? "Front Desk");
+    : r === "Front Desk Supervisor"
+      ? "Front Desk"
+      : ((r as Department) ?? "Front Desk");
 
 export const DEPARTMENTS = [
   "Front Desk",

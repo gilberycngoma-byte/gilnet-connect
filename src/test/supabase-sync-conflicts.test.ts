@@ -22,7 +22,19 @@ vi.mock("@/integrations/supabase/client", () => ({
 }));
 
 vi.mock("@/lib/auth", () => ({
-  can: vi.fn(() => true),
+  can: vi.fn(
+    (role: string, action: string) =>
+      action !== "night_audit" ||
+      [
+        "Admin",
+        "Manager",
+        "Supervisor",
+        "Front Desk",
+        "super_admin",
+        "property_admin",
+        "property_manager",
+      ].includes(role),
+  ),
   getCurrentUser: state.currentUser,
   loadIdentity: vi.fn(),
 }));
@@ -164,7 +176,10 @@ beforeEach(() => {
       in: () => typeof builder;
       order: () => typeof builder;
       range: () => Promise<{ data: (typeof remoteRow)[]; error: null }>;
-      maybeSingle: () => Promise<{ data: typeof remoteRow; error: null }>;
+      maybeSingle: () => Promise<{
+        data: typeof remoteRow | { user_id: string } | null;
+        error: null;
+      }>;
     } = {
       select(value) {
         columns = value;
@@ -559,6 +574,86 @@ describe("sync revision conflicts", () => {
     expect(state.values.get("gilnet_sync_status")).toBe(
       "Pending sync · some changes require role access",
     );
+  });
+
+  it("lets a Front Desk Supervisor try approved queue categories without blocking eligible changes", async () => {
+    const guestChange = {
+      kind: "guest_profiles" as const,
+      id: "guest-1",
+      payload: { id: "guest-1", property_code: propertyCode },
+      deleted: false,
+      localKey: keys.guestProfiles(propertyCode),
+      basePayload: null,
+    };
+    state.currentUser.mockReturnValue({
+      property_code: propertyCode,
+      staff_id: "staff-1",
+      remember: false,
+      role: "Front Desk Supervisor",
+    });
+    state.values.set(keys.outbox(propertyCode), {
+      "guest_profiles:guest-1": guestChange,
+      "rooms:1": localChange,
+    });
+    state.values.set(keys.revisions(propertyCode), { "rooms:1": 1 });
+    state.rpc
+      .mockResolvedValueOnce({
+        data: null,
+        error: { message: "Permission denied for guest profile changes." },
+      })
+      .mockResolvedValueOnce({ data: 2, error: null });
+
+    await synchronize();
+
+    expect(state.rpc).toHaveBeenCalledTimes(2);
+    expect(state.rpc).toHaveBeenCalledWith("gpm_mutate", {
+      p_kind: "guest_profiles",
+      p_id: "guest-1",
+      p_payload: guestChange.payload,
+      p_revision: 0,
+      p_deleted: false,
+    });
+    expect(state.values.get(keys.outbox(propertyCode))).toEqual({
+      "guest_profiles:guest-1": guestChange,
+    });
+    expect(state.values.get("gilnet_sync_status")).toBe(
+      "Pending sync · some changes require role access",
+    );
+  });
+
+  it("does not let an unassigned Front Desk Supervisor push Night Audit changes", async () => {
+    const auditChange = {
+      kind: "night_audit_reports" as const,
+      id: "audit-1",
+      payload: {
+        id: "audit-1",
+        property_code: propertyCode,
+        date: "2026-12-06",
+        status: "Closed",
+      },
+      deleted: false,
+      localKey: keys.nightAuditReports(propertyCode),
+      basePayload: null,
+    };
+    state.currentUser.mockReturnValue({
+      property_code: propertyCode,
+      staff_id: "staff-1",
+      remember: false,
+      role: "Front Desk Supervisor",
+    });
+    state.values.set(keys.outbox(propertyCode), { "night_audit_reports:audit-1": auditChange });
+    state.values.set(keys.revisions(propertyCode), { "night_audit_reports:audit-1": 0 });
+    state.values.set(`gilnet_cloud250_remote_index_${propertyCode}`, []);
+    state.values.set(`gilnet_cloud250_remote_pull_at_${propertyCode}`, Date.now());
+    state.values.set(`gilnet_cloud250_remote_change_sequence_${propertyCode}`, 0);
+    state.values.set(`gilnet_cloud250_remote_synced_sequence_${propertyCode}`, 0);
+
+    await synchronize();
+
+    expect(state.rpc).not.toHaveBeenCalled();
+    expect(state.values.get(keys.outbox(propertyCode))).toEqual({
+      "night_audit_reports:audit-1": auditChange,
+    });
   });
 
   it("defers rejected room creation without blocking other queued updates", async () => {

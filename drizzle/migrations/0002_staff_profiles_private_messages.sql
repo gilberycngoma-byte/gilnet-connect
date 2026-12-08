@@ -15,7 +15,7 @@ CREATE TABLE public.staff_members (
   company_email text NOT NULL,
   staff_name text NOT NULL,
   department text NOT NULL CHECK (department IN ('Maintenance', 'Security', 'Cleaning', 'Admin')),
-  role text NOT NULL CHECK (role IN ('Admin', 'Manager', 'Supervisor', 'Front Desk', 'Housekeeping', 'Maintenance', 'Restaurant')),
+  role text NOT NULL CHECK (role IN ('Admin', 'Manager', 'Supervisor', 'Front Desk', 'Front Desk Supervisor', 'Housekeeping', 'Maintenance', 'Restaurant')),
   pin_hash text NOT NULL,
   active boolean NOT NULL DEFAULT true,
   created_at timestamptz NOT NULL DEFAULT now()

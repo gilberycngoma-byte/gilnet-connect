@@ -59,7 +59,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { startSyncLoop, stopSync } from "@/lib/supabaseSync";
 import { applyWebUpdate } from "@/lib/app-update";
 import { toast } from "sonner";
-import { ROLES, type Property, type Role, type User } from "@/lib/types";
+import { STAFF_ROLES, type Property, type Role, type StaffRole, type User } from "@/lib/types";
 import { UserAgreementReviewButton } from "@/components/gpm/UserAgreement";
 import { AppPreferencesPanel } from "@/components/gpm/AppPreferencesPanel";
 import { PasskeySettings } from "@/components/gpm/PasskeySettings";
@@ -884,7 +884,7 @@ function ManageUsers({
   const [email, setEmail] = useState("");
   const [loginIdentifier, setLoginIdentifier] = useState("");
   const [password, setPassword] = useState("");
-  const [role, setRole] = useState<Role>("Front Desk");
+  const [role, setRole] = useState<StaffRole>("Front Desk");
   const [staff, setStaff] = useState<User[]>([]);
   const [error, setError] = useState("");
   const [status, setStatus] = useState("");
@@ -982,39 +982,51 @@ function ManageUsers({
                 ))}
               {u.role !== "Admin" && (
                 <div className="flex gap-2">
-                  <select
-                    aria-label={`Role for ${u.name}`}
-                    value={u.role}
-                    onChange={async (e) => {
-                      try {
-                        await manageStaff({
-                          data: { action: "update", id: u.id, role: e.target.value as Role },
-                        });
-                        await refresh();
-                      } catch (e) {
-                        setError((e as Error).message);
-                      }
-                    }}
-                  >
-                    {ROLES.map((r) => (
-                      <option key={r}>{r}</option>
-                    ))}
-                  </select>
-                  <Button
-                    size="sm"
-                    variant="destructive"
-                    onClick={async () => {
-                      if (!window.confirm(`Delete ${u.name}?`)) return;
-                      try {
-                        await manageStaff({ data: { action: "delete", id: u.id } });
-                        await refresh();
-                      } catch (e) {
-                        setError((e as Error).message);
-                      }
-                    }}
-                  >
-                    Delete
-                  </Button>
+                  {u.role === "Front Desk Supervisor" && actorRole !== "Admin" ? (
+                    <span className="text-xs text-muted-foreground">{u.role}</span>
+                  ) : (
+                    <select
+                      aria-label={`Role for ${u.name}`}
+                      value={u.role}
+                      onChange={async (e) => {
+                        try {
+                          await manageStaff({
+                            data: {
+                              action: "update",
+                              id: u.id,
+                              role: e.target.value as StaffRole,
+                            },
+                          });
+                          await refresh();
+                        } catch (e) {
+                          setError((e as Error).message);
+                        }
+                      }}
+                    >
+                      {STAFF_ROLES.filter(
+                        (item) => item !== "Front Desk Supervisor" || actorRole === "Admin",
+                      ).map((r) => (
+                        <option key={r}>{r}</option>
+                      ))}
+                    </select>
+                  )}
+                  {(u.role !== "Front Desk Supervisor" || actorRole === "Admin") && (
+                    <Button
+                      size="sm"
+                      variant="destructive"
+                      onClick={async () => {
+                        if (!window.confirm(`Delete ${u.name}?`)) return;
+                        try {
+                          await manageStaff({ data: { action: "delete", id: u.id } });
+                          await refresh();
+                        } catch (e) {
+                          setError((e as Error).message);
+                        }
+                      }}
+                    >
+                      Delete
+                    </Button>
+                  )}
                 </div>
               )}
             </li>
@@ -1080,12 +1092,14 @@ function ManageUsers({
           )}
           <div className="space-y-1">
             <p className="text-xs font-medium text-muted-foreground">Permission role</p>
-            <Select value={role} onValueChange={(v) => setRole(v as Role)}>
+            <Select value={role} onValueChange={(v) => setRole(v as StaffRole)}>
               <SelectTrigger aria-label="Permission role">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                {ROLES.map((r) => (
+                {STAFF_ROLES.filter(
+                  (item) => item !== "Front Desk Supervisor" || actorRole === "Admin",
+                ).map((r) => (
                   <SelectItem key={r} value={r}>
                     {r}
                   </SelectItem>
