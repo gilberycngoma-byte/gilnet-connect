@@ -159,6 +159,7 @@ export function syncInBackground(_table: string, _row: unknown) {
 let started = false;
 let busy = false;
 let syncRequested = false;
+let forceSyncRequested = false;
 let stopped = false;
 let activeChannel: ReturnType<typeof supabase.channel> | null = null;
 let activePropertyCode = "";
@@ -625,10 +626,11 @@ function setCloudIndexRow(index: Map<string, CloudIndexRow>, row: CloudIndexRow)
   index.set(`${row.kind}:${row.id}`, row);
 }
 
-export async function synchronize() {
-  if (stopped || document.visibilityState === "hidden") return;
+export async function synchronize(force = false) {
+  if (stopped || (!force && document.visibilityState === "hidden")) return;
   if (busy) {
     syncRequested = true;
+    forceSyncRequested ||= force;
     return;
   }
   let session = getCurrentUser();
@@ -1256,16 +1258,28 @@ export async function synchronize() {
     }
   } finally {
     busy = false;
-    if (syncRequested && !stopped && document.visibilityState === "visible") {
+    if (
+      syncRequested &&
+      !stopped &&
+      (forceSyncRequested || document.visibilityState === "visible")
+    ) {
+      const forceNextSync = forceSyncRequested;
       syncRequested = false;
-      void synchronize();
+      forceSyncRequested = false;
+      void synchronize(forceNextSync);
+    } else if (!syncRequested) {
+      forceSyncRequested = false;
     }
   }
 }
 
 export async function synchronizeNow() {
-  if (busy) syncRequested = true;
-  else void synchronize();
+  if (busy) {
+    syncRequested = true;
+    forceSyncRequested = true;
+  } else {
+    void synchronize(true);
+  }
 
   while (busy || syncRequested) {
     if (stopped) return read<string>("gilnet_sync_status", "Sync stopped.");
@@ -1302,6 +1316,8 @@ export function resolveSyncConflict(key: string, keep: "local" | "cloud") {
 
 export function stopSync() {
   stopped = true;
+  syncRequested = false;
+  forceSyncRequested = false;
   clearSyncRetry(true);
 
   if (activeChannel) void supabase.removeChannel(activeChannel);

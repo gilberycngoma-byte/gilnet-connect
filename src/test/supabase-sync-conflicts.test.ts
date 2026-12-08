@@ -66,6 +66,7 @@ import {
   normalizeMessageReceiverForSync,
   shouldRefreshRemoteIndex,
   synchronize,
+  synchronizeNow,
   type SyncConflicts,
 } from "@/lib/supabaseSync";
 
@@ -232,6 +233,29 @@ describe("sync revision conflicts", () => {
 
     expect(state.getSession).not.toHaveBeenCalled();
     expect(state.from).not.toHaveBeenCalled();
+  });
+
+  it("allows an explicit push while the app is in the background", async () => {
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    state.values.set(`gilnet_cloud250_remote_index_${propertyCode}`, []);
+    state.values.set(`gilnet_cloud250_remote_pull_at_${propertyCode}`, Date.now());
+    state.values.set(`gilnet_cloud250_remote_change_sequence_${propertyCode}`, 0);
+    state.values.set(`gilnet_cloud250_remote_synced_sequence_${propertyCode}`, 0);
+    state.rpc.mockResolvedValue({ data: 2, error: null });
+
+    try {
+      await synchronizeNow();
+    } finally {
+      visibility.mockRestore();
+    }
+
+    expect(state.rpc).toHaveBeenCalledWith("gpm_mutate_room", {
+      p_id: "1",
+      p_payload: localChange.payload,
+      p_revision: 1,
+      p_deleted: false,
+    });
+    expect(state.values.get(keys.outbox(propertyCode))).toEqual({});
   });
 
   it("keeps local changes queued and avoids requests when the provider session is missing", async () => {
