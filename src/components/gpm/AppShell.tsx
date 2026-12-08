@@ -224,7 +224,7 @@ const SIDEBAR: NavItem[] = [
   { to: "/maintenance", label: "Maintenance", icon: ShieldAlert, allow: "rooms" },
   { to: "/security", label: "Gate Security", icon: ShieldCheck, allow: "rooms" },
   { to: "/reports", label: "Reports", icon: BarChart3, allow: "reports" },
-  { to: "/night-audit", label: "Night Audit", icon: CreditCard, allow: "billing" },
+  { to: "/night-audit", label: "Night Audit", icon: CreditCard, allow: "night_audit" },
   { to: "/activity", label: "Tasks & Activity", icon: BookOpen, allow: "reports" },
   { to: "/channel-manager", label: "Channel Manager", icon: ShieldCheck, allow: "updates" },
   { to: "/messages", label: "Messages", icon: MessageSquare },
@@ -301,7 +301,45 @@ function AppShellContent({
   const role = session?.role;
   const [isNightAuditAssignee, setIsNightAuditAssignee] = useState(false);
   useEffect(() => {
-    if (!code || !staffId || can(role, "billing")) {
+    if (!hydrated || !session?.token || !code || !staffId || !online) return;
+
+    let active = true;
+    let loading = false;
+    const loadNightAuditReminders = async () => {
+      if (loading) return;
+      loading = true;
+      try {
+        const { data, error } = await supabase.rpc("gpm_claim_night_audit_reminders");
+        if (error) throw error;
+        if (!active || !data?.length) return;
+
+        const latestReminder = data[0];
+        if (!latestReminder) return;
+        toast.warning(
+          data.length === 1
+            ? latestReminder.message
+            : `${data.length} Night Audit reminders are overdue. Latest: ${latestReminder.message}`,
+          { duration: 10_000 },
+        );
+      } catch (error) {
+        if (active) console.error("Could not load overdue Night Audit reminders.", error);
+      } finally {
+        loading = false;
+      }
+    };
+
+    void loadNightAuditReminders();
+    const interval = window.setInterval(() => void loadNightAuditReminders(), 5 * 60 * 1000);
+    window.addEventListener("focus", loadNightAuditReminders);
+    return () => {
+      active = false;
+      window.clearInterval(interval);
+      window.removeEventListener("focus", loadNightAuditReminders);
+    };
+  }, [hydrated, session?.token, staffId, code, online]);
+
+  useEffect(() => {
+    if (!code || !staffId || can(role, "night_audit")) {
       setIsNightAuditAssignee(false);
       return;
     }

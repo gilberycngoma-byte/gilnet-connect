@@ -52,6 +52,14 @@ export function SyncStatusNotice({ code, onSignIn }: SyncStatusNoticeProps) {
         } else {
           toast.warning(`${remainingMessage}; Night Audit requires management or an assignment.`);
         }
+      } else if (result.startsWith("Pending sync · Night Audit needs attention:")) {
+        const detail = result.slice("Pending sync · Night Audit needs attention:".length).trim();
+        const remainingMessage = `${remaining} change${remaining === 1 ? "" : "s"} remain${remaining === 1 ? "s" : ""} queued`;
+        toast.warning(
+          pushed > 0
+            ? `Pushed ${pushed} eligible change${pushed === 1 ? "" : "s"}. ${remainingMessage}. Night Audit needs attention: ${detail}`
+            : `${remainingMessage}. Night Audit needs attention: ${detail}`,
+        );
       } else if (result === "Pending sync · some changes require role access") {
         toast.warning(
           pushed > 0
@@ -78,9 +86,11 @@ export function SyncStatusNotice({ code, onSignIn }: SyncStatusNoticeProps) {
           {pendingCount
             ? syncStatus === "Pending sync · Night Audit requires management or assignment"
               ? `${pendingCount} change${pendingCount === 1 ? "" : "s"} waiting · Night Audit needs management or assignment`
-              : syncStatus === "Pending sync · some changes require role access"
-                ? `${pendingCount} change${pendingCount === 1 ? "" : "s"} waiting · some need role access`
-                : `${pendingCount} change${pendingCount === 1 ? "" : "s"} waiting to push`
+              : syncStatus.startsWith("Pending sync · Night Audit needs attention:")
+                ? `${pendingCount} change${pendingCount === 1 ? "" : "s"} waiting · Night Audit needs attention`
+                : syncStatus === "Pending sync · some changes require role access"
+                  ? `${pendingCount} change${pendingCount === 1 ? "" : "s"} waiting · some need role access`
+                  : `${pendingCount} change${pendingCount === 1 ? "" : "s"} waiting to push`
             : syncStatus}
         </span>
         <button

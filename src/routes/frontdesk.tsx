@@ -2224,7 +2224,7 @@ function PaymentDialog({
         }
       }}
     >
-      <DialogContent className="rounded-3xl">
+      <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto overscroll-contain rounded-3xl">
         <DialogHeader>
           <DialogTitle>
             {correctionOnly
@@ -2521,7 +2521,7 @@ function PaymentDialog({
               </>
             )}
             <Button
-              className="rounded-full"
+              className="sticky bottom-0 z-10 rounded-full bg-background py-3 shadow-md"
               disabled={
                 !res ||
                 !(Number(amount) > 0) ||

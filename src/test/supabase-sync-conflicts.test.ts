@@ -279,11 +279,16 @@ describe("sync revision conflicts", () => {
     expect(state.from).not.toHaveBeenCalled();
   });
 
-  it("lets Front Desk sync permitted changes while deferring queued Night Audit records", async () => {
+  it("lets Front Desk push room and Night Audit changes", async () => {
     const auditChange = {
       kind: "night_audit_reports" as const,
       id: "audit-1",
-      payload: { id: "audit-1", property_code: propertyCode, status: "Closed" },
+      payload: {
+        id: "audit-1",
+        property_code: propertyCode,
+        date: "2026-12-06",
+        status: "Closed",
+      },
       deleted: false,
       localKey: keys.nightAuditReports(propertyCode),
       basePayload: null,
@@ -298,7 +303,10 @@ describe("sync revision conflicts", () => {
       "night_audit_reports:audit-1": auditChange,
       "rooms:1": localChange,
     });
-    state.values.set(keys.revisions(propertyCode), { "rooms:1": 1 });
+    state.values.set(keys.revisions(propertyCode), {
+      "rooms:1": 1,
+      "night_audit_reports:audit-1": 0,
+    });
     state.values.set(`gilnet_cloud250_remote_index_${propertyCode}`, []);
     state.values.set(`gilnet_cloud250_remote_pull_at_${propertyCode}`, Date.now());
     state.values.set(`gilnet_cloud250_remote_change_sequence_${propertyCode}`, 0);
@@ -307,18 +315,65 @@ describe("sync revision conflicts", () => {
 
     await synchronize();
 
-    expect(state.rpc).toHaveBeenCalledTimes(1);
+    expect(state.rpc).toHaveBeenCalledTimes(2);
     expect(state.rpc).toHaveBeenCalledWith("gpm_mutate_room", {
       p_id: "1",
       p_payload: localChange.payload,
       p_revision: 1,
       p_deleted: false,
     });
+    expect(state.rpc).toHaveBeenCalledWith("gpm_mutate", {
+      p_kind: "night_audit_reports",
+      p_id: "audit-1",
+      p_payload: auditChange.payload,
+      p_revision: 0,
+      p_deleted: false,
+    });
+    expect(state.values.get(keys.outbox(propertyCode))).toEqual({});
+    expect(state.values.get("gilnet_sync_status")).toBe("Cloud synced");
+  });
+
+  it("pushes other queued changes when a Night Audit report has an invalid business date", async () => {
+    const auditChange = {
+      kind: "night_audit_reports" as const,
+      id: "audit-1",
+      payload: {
+        id: "audit-1",
+        property_code: propertyCode,
+        date: "2026/12/06",
+        status: "Closed",
+      },
+      deleted: false,
+      localKey: keys.nightAuditReports(propertyCode),
+      basePayload: null,
+    };
+    state.values.set(keys.outbox(propertyCode), {
+      "night_audit_reports:audit-1": auditChange,
+      "rooms:1": localChange,
+    });
+    state.values.set(keys.revisions(propertyCode), {
+      "night_audit_reports:audit-1": 0,
+      "rooms:1": 1,
+    });
+    state.values.set(`gilnet_cloud250_remote_index_${propertyCode}`, []);
+    state.values.set(`gilnet_cloud250_remote_pull_at_${propertyCode}`, Date.now());
+    state.values.set(`gilnet_cloud250_remote_change_sequence_${propertyCode}`, 0);
+    state.values.set(`gilnet_cloud250_remote_synced_sequence_${propertyCode}`, 0);
+    state.rpc
+      .mockResolvedValueOnce({
+        data: null,
+        error: { message: "A night audit must be closed for a valid business date." },
+      })
+      .mockResolvedValueOnce({ data: 2, error: null });
+
+    await synchronize();
+
+    expect(state.rpc).toHaveBeenCalledTimes(2);
     expect(state.values.get(keys.outbox(propertyCode))).toEqual({
       "night_audit_reports:audit-1": auditChange,
     });
     expect(state.values.get("gilnet_sync_status")).toBe(
-      "Pending sync · Night Audit requires management or assignment",
+      "Pending sync · Night Audit needs attention: A night audit must be closed for a valid business date.",
     );
   });
 
@@ -397,13 +452,16 @@ describe("sync revision conflicts", () => {
     );
   });
 
-  it("lets Restaurant discover and push its stock movement records", async () => {
+  it("lets Restaurant discover and push all restaurant entry types", async () => {
+    const menuItem = { id: "menu-1", name: "Meal" };
+    const sale = { id: "sale-1", total: 25 };
     const stockMovement = {
       id: "movement-1",
       product_id: "product-1",
       quantity: 3,
       type: "in",
     };
+    const cashHandover = { id: "handover-1", status: "Submitted" };
     state.currentUser.mockReturnValue({
       property_code: propertyCode,
       staff_id: "staff-1",
@@ -411,7 +469,10 @@ describe("sync revision conflicts", () => {
       role: "Restaurant",
     });
     state.values.set(keys.outbox(propertyCode), {});
+    state.values.set(keys.menu(propertyCode), [menuItem]);
+    state.values.set(keys.sales(propertyCode), [sale]);
     state.values.set(keys.menuStockMovements(propertyCode), [stockMovement]);
+    state.values.set(keys.cashHandovers(propertyCode), [cashHandover]);
     state.values.set(keys.revisions(propertyCode), {});
     state.values.set(`gilnet_cloud250_remote_index_${propertyCode}`, []);
     state.values.set(`gilnet_cloud250_remote_pull_at_${propertyCode}`, Date.now());
@@ -420,15 +481,36 @@ describe("sync revision conflicts", () => {
     state.rpc.mockResolvedValue({ data: 1, error: null });
 
     await synchronize();
-    await vi.waitFor(() =>
-      expect(state.rpc).toHaveBeenCalledWith("gpm_mutate", {
-        p_kind: "stock_movements",
-        p_id: "movement-1",
-        p_payload: stockMovement,
-        p_revision: 0,
-        p_deleted: false,
-      }),
-    );
+    await vi.waitFor(() => expect(state.rpc).toHaveBeenCalledTimes(4));
+
+    expect(state.rpc).toHaveBeenCalledWith("gpm_mutate", {
+      p_kind: "menu",
+      p_id: "menu-1",
+      p_payload: { ...menuItem, property_code: propertyCode },
+      p_revision: 0,
+      p_deleted: false,
+    });
+    expect(state.rpc).toHaveBeenCalledWith("gpm_mutate", {
+      p_kind: "sales",
+      p_id: "sale-1",
+      p_payload: { ...sale, property_code: propertyCode },
+      p_revision: 0,
+      p_deleted: false,
+    });
+    expect(state.rpc).toHaveBeenCalledWith("gpm_mutate", {
+      p_kind: "stock_movements",
+      p_id: "movement-1",
+      p_payload: stockMovement,
+      p_revision: 0,
+      p_deleted: false,
+    });
+    expect(state.rpc).toHaveBeenCalledWith("gpm_mutate", {
+      p_kind: "cash_handovers",
+      p_id: "handover-1",
+      p_payload: { ...cashHandover, property_code: propertyCode },
+      p_revision: 0,
+      p_deleted: false,
+    });
   });
 
   it("pushes eligible changes and still pulls readable updates after a denied change", async () => {
@@ -473,6 +555,44 @@ describe("sync revision conflicts", () => {
     expect(state.values.get(keys.rooms(propertyCode))).toContainEqual({
       number: "2",
       status: "Available",
+    });
+    expect(state.values.get("gilnet_sync_status")).toBe(
+      "Pending sync · some changes require role access",
+    );
+  });
+
+  it("defers rejected room creation without blocking other queued updates", async () => {
+    const newRoomChange = {
+      kind: "rooms" as const,
+      id: "3",
+      payload: { number: "3", status: "Available" },
+      deleted: false,
+      localKey: keys.rooms(propertyCode),
+      basePayload: null,
+    };
+    state.currentUser.mockReturnValue({
+      property_code: propertyCode,
+      staff_id: "staff-1",
+      remember: false,
+      role: "Manager",
+    });
+    state.values.set(keys.outbox(propertyCode), {
+      "rooms:3": newRoomChange,
+      "rooms:1": localChange,
+    });
+    state.values.set(keys.revisions(propertyCode), { "rooms:3": 0, "rooms:1": 1 });
+    state.rpc
+      .mockResolvedValueOnce({
+        data: null,
+        error: { message: "Only Admin or Front Desk can add a vacant room." },
+      })
+      .mockResolvedValueOnce({ data: 2, error: null });
+
+    await synchronize();
+
+    expect(state.rpc).toHaveBeenCalledTimes(2);
+    expect(state.values.get(keys.outbox(propertyCode))).toEqual({
+      "rooms:3": newRoomChange,
     });
     expect(state.values.get("gilnet_sync_status")).toBe(
       "Pending sync · some changes require role access",

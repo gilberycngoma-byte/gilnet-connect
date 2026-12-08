@@ -365,4 +365,11 @@ describe("sign-in mode roles", () => {
     expect(can("Front Desk", "billing")).toBe(false);
     expect(can("Housekeeping", "billing")).toBe(false);
   });
+
+  it("allows Front Desk to access Night Audit without granting general billing access", () => {
+    expect(can("Front Desk", "night_audit")).toBe(true);
+    expect(can("Manager", "night_audit")).toBe(true);
+    expect(can("Housekeeping", "night_audit")).toBe(false);
+    expect(can("Front Desk", "billing")).toBe(false);
+  });
 });

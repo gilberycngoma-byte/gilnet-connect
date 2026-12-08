@@ -147,6 +147,11 @@
   * {
     @apply border-border outline-ring/50;
   }
+  html,
+  body,
+  #root {
+    min-height: 100%;
+  }
   body {
     @apply bg-background text-foreground;
   }
@@ -179,6 +184,19 @@
 }
 
 @media (max-width: 767px) {
+  .gpm-mobile-shell {
+    min-height: 100vh;
+    min-height: 100dvh;
+    padding-top: env(safe-area-inset-top, 0px);
+  }
+
+  .gpm-login-shell {
+    min-height: 100vh;
+    min-height: 100dvh;
+    padding-top: calc(2.5rem + env(safe-area-inset-top, 0px));
+    padding-bottom: calc(2.5rem + env(safe-area-inset-bottom, 0px));
+  }
+
   .gpm-mobile-shell,
   .gpm-login-shell {
     --brand-navy: #95cae2;

@@ -110,6 +110,35 @@ describe("sync status notice", () => {
     ).toBeInTheDocument();
   });
 
+  it("reports unrelated pushes when a Night Audit report needs correction", async () => {
+    const onSignIn = vi.fn();
+    const auditChange = { kind: "night_audit_reports" };
+    const validationStatus =
+      "Pending sync · Night Audit needs attention: A night audit must be closed for a valid business date.";
+    write(
+      keys.outbox("P1"),
+      { "rooms:01": { kind: "rooms" }, "night_audit_reports:audit-1": auditChange },
+      false,
+    );
+    mocks.synchronizeNow.mockImplementation(async () => {
+      write(keys.outbox("P1"), { "night_audit_reports:audit-1": auditChange }, false);
+      write("gilnet_sync_status", validationStatus, false);
+      return validationStatus;
+    });
+
+    render(<SyncStatusNotice code="P1" onSignIn={onSignIn} />);
+    fireEvent.click(screen.getByRole("button", { name: "Push changes (2)" }));
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(mocks.toast.warning).toHaveBeenCalledWith(
+      "Pushed 1 eligible change. 1 change remains queued. Night Audit needs attention: A night audit must be closed for a valid business date.",
+    );
+    expect(screen.getByText("1 change waiting · Night Audit needs attention")).toBeInTheDocument();
+  });
+
   it("reports eligible pushes while preserving changes requiring another role", async () => {
     const onSignIn = vi.fn();
     write(

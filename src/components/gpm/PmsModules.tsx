@@ -1964,7 +1964,7 @@ export function NightAuditModule() {
   };
 
   return (
-    <AppShell title="Night Audit" allow="billing" hidePageHeading>
+    <AppShell title="Night Audit" allow="night_audit" hidePageHeading>
       <div className="mb-6">
         <p className="text-xs font-semibold uppercase tracking-wide text-primary">
           End-of-day close
@@ -2076,7 +2076,8 @@ export function NightAuditModule() {
           </div>
           <p className="mt-3 text-xs text-muted-foreground">
             Closing creates an immutable audit record and locks same-day sales and payments. The
-            configured property backup schedule is notified by the close.
+            configured property backup schedule is notified by the close. Assigned staff receive a
+            reminder if an audit remains unclosed for 24 hours.
           </p>
         </div>
         <Button

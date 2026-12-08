@@ -344,7 +344,7 @@ export function nextRoomNumber(rooms: Room[]) {
 }
 export function addRoom(input: { number: string; type: string; floor: string; price: number }) {
   const session = me();
-  if (!can(session?.role, "room_admin")) throw new Error("Only Admins can add rooms.");
+  if (!can(session?.role, "room_add")) throw new Error("Only Admin or Front Desk can add rooms.");
 
   const number = input.number.trim();
   const type = input.type.trim();

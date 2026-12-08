@@ -664,6 +664,8 @@ export type Action =
   | "profile_edit"
   | "password"
   | "room_admin"
+  | "room_add"
+  | "night_audit"
   | "stock_check";
 
 const MANAGERS: Role[] = [
@@ -697,6 +699,7 @@ const RULES: Record<Action, Role[]> = {
   sale_edit: MANAGERS,
   updates: MANAGERS,
   billing: MANAGERS,
+  night_audit: [...MANAGERS, "Front Desk"],
   users: MANAGERS,
   profile_edit: MANAGERS,
   password: MANAGERS,
@@ -708,6 +711,7 @@ const RULES: Record<Action, Role[]> = {
   menu_manage: ["property_admin", "Admin", "Restaurant"],
   stock_check: ["property_admin", "Admin", "Restaurant", "Front Desk"],
   room_admin: ["Admin"],
+  room_add: ["Admin", "Front Desk"],
 };
 
 /** First page a role should land on. */

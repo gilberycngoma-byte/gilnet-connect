@@ -294,7 +294,7 @@ export function RoomStatusGrid({
             <p className="text-sm text-muted-foreground">Tap a room to change its status.</p>
           </div>
           <div className="flex flex-wrap items-center gap-3">
-            {can(session?.role, "room_admin") && (
+            {can(session?.role, "room_add") && (
               <Button type="button" className="rounded-full" onClick={openAddRoom}>
                 <Plus className="h-4 w-4" /> Add {isApartment ? "Apartment" : "Room"}
               </Button>

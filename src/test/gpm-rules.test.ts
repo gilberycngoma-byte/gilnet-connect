@@ -1026,7 +1026,7 @@ describe("GPM operational rules", () => {
     });
     expect(clearedCharge.settled_at).toBeTruthy();
   });
-  it("rejects duplicate room numbers and unauthorized room creation", () => {
+  it("rejects duplicate room numbers and limits room creation to Admin and Front Desk", () => {
     write(keys.rooms("TEST"), [
       { number: "1", type: "Standard", floor: "1", price: 0, status: "Available" },
     ]);
@@ -1043,7 +1043,7 @@ describe("GPM operational rules", () => {
       token: "manager",
     });
     expect(() => addRoom({ number: "16", type: "Standard", floor: "1", price: 0 })).toThrow(
-      "Only Admins",
+      "Only Admin or Front Desk",
     );
     expect(can("Manager", "room_admin")).toBe(false);
     write(keys.session, {
@@ -1055,9 +1055,10 @@ describe("GPM operational rules", () => {
       login_time: new Date().toISOString(),
       token: "desk",
     });
-    expect(() => addRoom({ number: "16", type: "Standard", floor: "1", price: 0 })).toThrow(
-      "Only Admins",
+    expect(addRoom({ number: "16", type: "Standard", floor: "1", price: 0 }).status).toBe(
+      "Available",
     );
+    expect(can("Front Desk", "room_add")).toBe(true);
     expect(can("Front Desk", "room_admin")).toBe(false);
   });
   it("does not allow Front Desk to manage users", () =>

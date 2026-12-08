@@ -130,6 +130,41 @@ export type Database = {
         };
         Relationships: [];
       };
+      night_audit_reminders: {
+        Row: {
+          business_date: string;
+          created_at: string;
+          message: string;
+          property_code: string;
+          read_at: string | null;
+          user_id: string;
+        };
+        Insert: {
+          business_date: string;
+          created_at?: string;
+          message: string;
+          property_code: string;
+          read_at?: string | null;
+          user_id: string;
+        };
+        Update: {
+          business_date?: string;
+          created_at?: string;
+          message?: string;
+          property_code?: string;
+          read_at?: string | null;
+          user_id?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "night_audit_reminders_property_code_fkey";
+            columns: ["property_code"];
+            isOneToOne: false;
+            referencedRelation: "properties";
+            referencedColumns: ["code"];
+          },
+        ];
+      };
       property_backup_settings: {
         Row: {
           last_error: string | null;
@@ -790,6 +825,13 @@ export type Database = {
       gpm_set_night_audit_assignees: {
         Args: { p_user_ids: string[] };
         Returns: undefined;
+      };
+      gpm_claim_night_audit_reminders: {
+        Args: Record<string, never>;
+        Returns: {
+          business_date: string;
+          message: string;
+        }[];
       };
       gpm_record_property_backup_run: {
         Args: {

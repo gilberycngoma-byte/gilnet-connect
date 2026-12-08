@@ -4,7 +4,7 @@ import { Network } from "@capacitor/network";
 import { supabase } from "@/integrations/supabase/client";
 import type { Json } from "@/integrations/supabase/types";
 import { keys, read, write } from "./db";
-import { getCurrentUser, loadIdentity } from "./auth";
+import { can, getCurrentUser, loadIdentity } from "./auth";
 import { getAppPreferences } from "./app-preferences";
 import { DEPARTMENTS, type Property } from "./types";
 import { toast } from "sonner";
@@ -116,6 +116,7 @@ function isRoleRestrictedSyncError(message: string) {
   return (
     message.startsWith("Permission denied") ||
     message.startsWith("Night audit records are") ||
+    message.startsWith("Only Admin or Front Desk can add") ||
     message.startsWith("Only Maintenance or management can close") ||
     message === "Only message participants can update this message"
   );
@@ -676,7 +677,7 @@ export async function synchronize() {
       "property_admin",
       "property_manager",
     ].includes(session.role);
-    let canPushNightAudit = isManager;
+    let canPushNightAudit = can(session.role, "night_audit");
     if (!canPushNightAudit) {
       const assignment = await supabase
         .from("night_audit_assignees")
@@ -764,6 +765,8 @@ export async function synchronize() {
     }
 
     let deferredRoleRestrictedChanges = 0;
+    let deferredNightAuditError = "";
+    let retryDeferredNightAudit = false;
     for (const [key, change] of Object.entries(queue)) {
       if (change.kind === "night_audit_reports" && !canPushNightAudit) {
         deferredRoleRestrictedChanges += 1;
@@ -948,6 +951,11 @@ export async function synchronize() {
         }
         if (isRoleRestrictedSyncError(result.error.message)) {
           deferredRoleRestrictedChanges += 1;
+          continue;
+        }
+        if (change.kind === "night_audit_reports") {
+          deferredNightAuditError = result.error.message;
+          retryDeferredNightAudit ||= isTransientSyncError(result.error);
           continue;
         }
         reportSyncError(result.error);
@@ -1202,15 +1210,18 @@ export async function synchronize() {
       );
     const hasRoleRestrictedPending = deferredRoleRestrictedChanges > 0;
     clearSyncRetry(true);
+    if (retryDeferredNightAudit) scheduleSyncRetry();
     status(
       hasSyncConflicts
         ? "Sync conflict · review required"
         : hasPendingChanges
           ? hasNightAuditPending
             ? "Pending sync · Night Audit requires management or assignment"
-            : hasRoleRestrictedPending
-              ? "Pending sync · some changes require role access"
-              : "Pending sync"
+            : deferredNightAuditError
+              ? `Pending sync · Night Audit needs attention: ${deferredNightAuditError}`
+              : hasRoleRestrictedPending
+                ? "Pending sync · some changes require role access"
+                : "Pending sync"
           : "Cloud synced",
     );
   } catch (error) {
