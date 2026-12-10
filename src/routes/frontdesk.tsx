@@ -39,6 +39,7 @@ import {
   paymentPlanFor,
   paidNights,
   reservationPaid,
+  reservationAtCheckoutDate,
   reservationTotal,
   roomLabel,
   scheduledCheckout,
@@ -57,6 +58,7 @@ import {
 import { generateRestaurantReceiptPdf } from "@/lib/restaurantReceipt";
 import { searchGuestStayHistory } from "@/lib/guestStayHistory";
 import { roomNumbersMatch, roomsWithActiveReservations } from "@/lib/room-occupancy";
+import { propertyCalendarDate } from "@/lib/financialLedger";
 import { APP_NAME } from "@/lib/version";
 import type {
   GuestProfile,
@@ -148,7 +150,7 @@ function FrontDesk() {
   );
   const vacant = rooms.filter((r) => r.status === "Available");
   const occupied = rooms.filter((r) => r.status === "Occupied");
-  const today = iso(new Date());
+  const today = propertyCalendarDate(new Date());
   const month = today.slice(0, 7);
   const laundrySales = sales
     .filter((sale) => sale.service === "Laundry" && saleDate(sale).startsWith(month))
@@ -163,6 +165,7 @@ function FrontDesk() {
   const [inTime, setInTime] = useState("14:00");
   const [outTime, setOutTime] = useState("11:00");
   const [rate, setRate] = useState("0");
+  const [discount, setDiscount] = useState("0");
   const [ratePlan, setRatePlan] =
     useState<NonNullable<Reservation["rate_plan"]>>("Standard Nightly");
   const [companyName, setCompanyName] = useState("");
@@ -207,12 +210,19 @@ function FrontDesk() {
   }, [preset, vacant.length]); // eslint-disable-line react-hooks/exhaustive-deps
   const pickRoom = (n: string) => {
     setRoom(n);
+    setDiscount("0");
     const r = rooms.find((x) => x.number === n);
     if (r?.price) setRate(String(r.price));
   };
 
   const nights = ratePlan === "Day Rest" ? 1 : nightsBetween(inD, outD);
-  const total = stayTotal(Number(rate) || 0, nights, method);
+  const ratePerNight = Number(rate) || 0;
+  const discountAmount = Number(discount) || 0;
+  const total = stayTotal(ratePerNight, nights, method, discountAmount);
+  const discountedRate =
+    method === "Complimentary" || nights <= 0
+      ? 0
+      : Math.max(0, ratePerNight - discountAmount / nights);
   const paidNow = method === "Complimentary" || method === "Pending" ? 0 : Number(paid) || 0;
   const balance = Math.max(0, total - paidNow);
   const suggest = () =>
@@ -226,7 +236,22 @@ function FrontDesk() {
   const pendingMinibarReports = housekeepingReports.filter(
     (report) => !!report.minibar_consumed?.length && !report.minibar_sale_id,
   );
-  const checkoutReservations = checkoutGroup.length ? checkoutGroup : outFor ? [outFor] : [];
+  const selectedCheckoutReservations = checkoutGroup.length
+    ? checkoutGroup
+    : outFor
+      ? [outFor]
+      : [];
+  const checkoutReservations = selectedCheckoutReservations.map((reservation) =>
+    reservationAtCheckoutDate(reservation, today),
+  );
+  const earlyCheckoutDetails = checkoutReservations.flatMap((reservation, index) => {
+    const original = selectedCheckoutReservations[index];
+    return original && reservation.check_out_date !== original.check_out_date
+      ? [
+          `${original.group_name ?? original.guest_name}: ${nightsBetween(original.check_in_date, original.check_out_date)} booked night(s) → ${nightsBetween(reservation.check_in_date, reservation.check_out_date)} charged night(s)`,
+        ]
+      : [];
+  });
   const checkoutTotal = checkoutReservations.reduce(
     (sum, reservation) => sum + roomFolio(reservation, sales),
     0,
@@ -296,6 +321,13 @@ function FrontDesk() {
       if (!guest.trim()) throw new Error("Enter the guest name.");
       if (!room) throw new Error("Select a vacant room.");
       if ((Number(pax) || 0) < 1) throw new Error("PAX must be at least 1.");
+      if (
+        !Number.isFinite(Number(discount)) ||
+        Number(discount) < 0 ||
+        Number(discount) > ratePerNight * nights
+      ) {
+        throw new Error("Discount must be between zero and the full room rate.");
+      }
       if (paidNow > 0 && !receipt.trim())
         throw new Error("Enter a receipt number for the payment.");
       const profile = findGuestProfile(profiles, phone, guest);
@@ -320,7 +352,8 @@ function FrontDesk() {
         check_out_date: outD,
         check_in_time: inTime,
         check_out_time: outTime,
-        rate: Number(rate) || 0,
+        rate: ratePerNight,
+        discount: discountAmount,
         rate_plan: ratePlan,
         company_name: companyName,
         company_room_bill: companyRoomBill,
@@ -375,6 +408,8 @@ function FrontDesk() {
       setPhone("");
       setRoom("");
       setPaid("0");
+      setDiscount("0");
+      setDiscount("0");
       setReceipt("");
       setNotes("");
       setPax("1");
@@ -684,6 +719,19 @@ function FrontDesk() {
             />
           </div>
           <div>
+            <FieldLabel htmlFor="discount">Discount for stay (K)</FieldLabel>
+            <Input
+              id="discount"
+              className="mt-1"
+              type="number"
+              min="0"
+              max={ratePerNight * nights}
+              step="0.01"
+              value={discount}
+              onChange={(e) => setDiscount(e.target.value)}
+            />
+          </div>
+          <div>
             <FieldLabel htmlFor="px">PAX (number of guests)</FieldLabel>
             <Input
               id="px"
@@ -758,9 +806,11 @@ function FrontDesk() {
             Breakfast included
           </label>
         </div>
-        <div className="mt-5 grid grid-cols-2 gap-4 rounded-2xl bg-brand-soft p-4 sm:grid-cols-4">
+        <div className="mt-5 grid grid-cols-2 gap-4 rounded-2xl bg-brand-soft p-4 sm:grid-cols-5">
           {[
             ["Stay length", ratePlan === "Day Rest" ? "Day Rest" : String(nights) + " night(s)"],
+            ["Rate / night", money(ratePerNight)],
+            ["Discounted rate / night", money(discountedRate)],
             ["Room revenue", money(total)],
             ["Payment plan", paymentPlanFor(paidNow, total)],
             ["Balance", money(balance)],
@@ -1533,6 +1583,12 @@ function FrontDesk() {
               </b>{" "}
               · Balance <b>{money(checkoutBalance)}</b>. All selected rooms will be marked Needs
               Cleaning.
+            </p>
+          )}
+          {outFor && earlyCheckoutDetails.length > 0 && (
+            <p className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
+              Early check-out: the room bill is recalculated through today ·{" "}
+              {earlyCheckoutDetails.join("; ")}.
             </p>
           )}
           {outFor && (

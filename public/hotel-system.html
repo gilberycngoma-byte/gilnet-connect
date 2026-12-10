@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Gilnet GPM Connect - Hotel System</title>
+  <link rel="stylesheet" href="/hotel-system.css">
+</head>
+<body>
+  <header>
+    <h1>GILNET GPM CONNECT</h1>
+    <p id="topInfo">Loading...</p>
+  </header>
+
+  <nav aria-label="Hotel system navigation">
+    <button type="button" data-page="dashboard" class="active">Dashboard</button>
+    <button type="button" data-page="rooms">Rooms</button>
+    <button type="button" data-page="restaurant">Restaurant</button>
+    <button type="button" data-page="audit">Night Audit</button>
+    <button type="button" data-page="settings">Settings</button>
+  </nav>
+
+  <main>
+    <section id="dashboard" class="page active">
+      <div class="card"><h3>Today's Business Day</h3><p id="dashBusiness"></p><p id="dashStats"></p></div>
+      <div class="card"><h3>Rooms Status</h3><div id="dashRooms"></div></div>
+      <div class="card"><h3>Recent Sales (Current Business Day)</h3><div id="dashSales"></div></div>
+    </section>
+
+    <section id="rooms" class="page">
+      <div class="card">
+        <h3>New Booking / Check-In</h3>
+        <div class="grid">
+          <div><label for="guestName">Guest Name</label><input id="guestName" placeholder="e.g. Mr. Phiri"></div>
+          <div><label for="guestPhone">Phone</label><input id="guestPhone" placeholder="0977..."></div>
+          <div><label for="roomNo">Room</label><select id="roomNo"></select></div>
+          <div><label for="nightlyRate">Nightly Rate (K)</label><input id="nightlyRate" type="number" value="500" min="0"></div>
+          <div><label for="checkInDate">Check-In Date</label><input id="checkInDate" type="datetime-local"></div>
+          <div><label for="plannedOutDate">Planned Check-Out Date</label><input id="plannedOutDate" type="datetime-local"></div>
+        </div>
+        <button type="button" class="btn btn-green" id="createBooking">CHECK-IN GUEST</button>
+      </div>
+      <div class="card"><h3>Current Guests</h3><div id="bookingList"></div></div>
+      <div class="card" id="checkoutPanel" style="display:none"></div>
+      <div class="card print-card"><h3>Receipt / Print</h3><div id="receiptArea">No receipt yet.</div><button type="button" class="btn btn-grey" id="printReceipt">PRINT RECEIPT</button></div>
+    </section>
+
+    <section id="restaurant" class="page">
+      <div class="card">
+        <h3>New Order - Food + Beverage</h3>
+        <div class="grid">
+          <div><label for="orderTable">Table / Room</label><select id="orderTable"></select></div>
+          <div><label for="orderGuest">Guest / Customer</label><input id="orderGuest" placeholder="Guest name or Walk-In"></div>
+        </div>
+        <h4>FOOD MENU</h4>
+        <div class="grid">
+          <button type="button" class="btn btn-blue menu-item" data-name="Nshima + Beef" data-price="150" data-category="FOOD">Nshima + Beef - K150</button>
+          <button type="button" class="btn btn-blue menu-item" data-name="Grilled Chicken" data-price="180" data-category="FOOD">Grilled Chicken - K180</button>
+          <button type="button" class="btn btn-blue menu-item" data-name="Chips + Chicken" data-price="120" data-category="FOOD">Chips + Chicken - K120</button>
+          <button type="button" class="btn btn-blue menu-item" data-name="Kapenta + Nshima" data-price="130" data-category="FOOD">Kapenta + Nshima - K130</button>
+        </div>
+        <h4>BEVERAGES</h4>
+        <div class="grid">
+          <button type="button" class="btn btn-orange menu-item" data-name="Castle Lager" data-price="45" data-category="BEVERAGE">Castle Lager - K45</button>
+          <button type="button" class="btn btn-orange menu-item" data-name="Mosi Lager" data-price="45" data-category="BEVERAGE">Mosi Lager - K45</button>
+          <button type="button" class="btn btn-orange menu-item" data-name="Coca Cola" data-price="25" data-category="BEVERAGE">Coca Cola - K25</button>
+          <button type="button" class="btn btn-orange menu-item" data-name="Mineral Water" data-price="15" data-category="BEVERAGE">Mineral Water - K15</button>
+          <button type="button" class="btn btn-orange menu-item" data-name="Fresh Juice" data-price="35" data-category="BEVERAGE">Fresh Juice - K35</button>
+          <button type="button" class="btn btn-orange menu-item" data-name="Black Label" data-price="50" data-category="BEVERAGE">Black Label - K50</button>
+        </div>
+      </div>
+      <div class="card">
+        <h3>Order Sheet - Food + Beverage</h3>
+        <div id="orderSheet">No items yet.</div>
+        <button type="button" class="btn btn-green" id="submitOrder" style="display:none">SUBMIT ORDER</button>
+      </div>
+    </section>
+
+    <section id="audit" class="page">
+      <div class="card">
+        <h3>Night Audit - 10AM to 10AM Rule</h3>
+        <p><b>Business Day = 10:00 AM today to 09:59 AM tomorrow.</b></p>
+        <p id="auditInfo"></p>
+        <button type="button" class="btn btn-red" id="runNightAudit">RUN NIGHT AUDIT - CLOSE PREVIOUS DAY</button>
+      </div>
+      <div class="card"><h3>Audit History</h3><div id="auditHistory"></div></div>
+    </section>
+
+    <section id="settings" class="page">
+      <div class="card">
+        <h3>Hotel Settings</h3>
+        <label for="setCheckoutHour">Normal Check-Out Hour (24h)</label><input id="setCheckoutHour" type="number" value="10" min="0" max="23">
+        <label for="setGrace">Grace Period - Free Hours After Check-Out</label><input id="setGrace" type="number" value="1" min="0">
+        <label for="setExtraRate">Extra Hour Rate (K per hour)</label><input id="setExtraRate" type="number" value="50" min="0">
+        <label for="setMaxHours">Hours After Which Charge Full Night</label><input id="setMaxHours" type="number" value="5" min="1">
+        <button type="button" class="btn btn-blue" id="saveSettings">SAVE SETTINGS</button>
+        <p class="small">Example: Check-out 10AM, Grace 1hr = Free till 11AM. After 11AM = K50 per hour.</p>
+        <button type="button" class="btn btn-red" id="clearAllData">CLEAR ALL DATA (Reset Demo)</button>
+      </div>
+    </section>
+  </main>
+
+  <script src="/hotel-system.js"></script>
+</body>
+</html>

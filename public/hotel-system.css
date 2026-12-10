@@ -1,0 +1,45 @@
+* { box-sizing: border-box; font-family: Arial, sans-serif; }
+body { margin: 0; background: #f2f2f2; color: #18222b; }
+header { background: #0b3d5f; color: #fff; padding: 15px; text-align: center; }
+header h1 { margin: 0; font-size: 22px; }
+header p { margin: 4px 0 0; font-size: 12px; opacity: .85; }
+nav { display: flex; background: #fff; position: sticky; top: 0; z-index: 10; box-shadow: 0 2px 5px #0002; }
+nav button { flex: 1; padding: 14px 8px; border: none; background: #fff; cursor: pointer; font-weight: bold; }
+nav button.active { background: #0b3d5f; color: #fff; }
+.page { display: none; padding: 15px; max-width: 1000px; margin: auto; }
+.page.active { display: block; }
+.card { background: #fff; padding: 15px; border-radius: 10px; margin-bottom: 15px; box-shadow: 0 1px 4px #0001; }
+h3 { margin-top: 0; color: #0b3d5f; }
+input, select { width: 100%; padding: 10px; margin: 5px 0; border: 1px solid #ccc; border-radius: 7px; }
+button { cursor: pointer; }
+.btn { padding: 11px 15px; border: none; border-radius: 8px; color: #fff; font-weight: bold; width: 100%; margin-top: 5px; }
+.btn-green { background: #2e7d32; }
+.btn-orange { background: #ef6c00; }
+.btn-blue { background: #1565c0; }
+.btn-red { background: #c62828; }
+.btn-grey { background: #607d8b; }
+.grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+table { width: 100%; border-collapse: collapse; font-size: 14px; }
+th, td { border: 1px solid #ddd; padding: 8px; text-align: left; }
+th { background: #0b3d5f; color: #fff; }
+.badge { display: inline-block; padding: 3px 8px; border-radius: 20px; font-size: 12px; color: #fff; }
+.free { background: #2e7d32; }
+.occupied { background: #c62828; }
+.cleaning { background: #ef6c00; }
+.small { font-size: 12px; color: #666; }
+.waiveBox { background: #fff3e0; padding: 10px; border-radius: 8px; margin-top: 10px; }
+.action-row { display: flex; gap: 8px; }
+.action-row .btn { flex: 1; }
+.empty { color: #777; }
+@media (max-width: 600px) {
+  .grid { grid-template-columns: 1fr; }
+  nav { overflow-x: auto; }
+  nav button { min-width: 120px; }
+  table { display: block; overflow-x: auto; }
+}
+@media print {
+  header, nav, .card:not(.print-card), .btn { display: none !important; }
+  .page { display: none !important; }
+  #rooms.page.active { display: block !important; }
+  #rooms .print-card { display: block !important; box-shadow: none; }
+}

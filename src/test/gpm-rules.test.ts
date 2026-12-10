@@ -19,9 +19,11 @@ import {
   reservationDateRangesOverlap,
   updateRoomDetails,
   updateReservationGuestDetails,
+  walkInCheckIn,
 } from "@/lib/actions";
 import { keys, read, write } from "@/lib/db";
 import { reservationBalance } from "@/lib/payments";
+import { businessDate } from "@/lib/financialLedger";
 import {
   activeTableBills,
   addMenuStock,
@@ -34,6 +36,7 @@ import {
   settleTableBill,
   settleTableOrders,
   settleOrder,
+  serviceDisplayName,
   transferTableOrders,
   SERVICES,
   type Sale,
@@ -91,7 +94,6 @@ describe("GPM operational rules", () => {
       payment_method: "Cash",
       rate_plan: "Day Rest",
     });
-
     expect(dayRest.rate_plan).toBe("Day Rest");
     expect(() =>
       addReservation({
@@ -118,6 +120,31 @@ describe("GPM operational rules", () => {
         rate_plan: "Day Rest",
       }),
     ).toThrow("Day Rest bookings must be same-day");
+  });
+  it("shows and stores the discounted total for a walk-in check-in", () => {
+    write(keys.rooms("TEST"), [{ number: "1", type: "Standard", status: "Available", price: 100 }]);
+
+    const reservation = walkInCheckIn({
+      guest_name: "Discounted guest",
+      phone: "0977000000",
+      room_number: "1",
+      pax: 1,
+      check_in_date: "2030-07-12",
+      check_out_date: "2030-07-14",
+      check_out_time: "11:00",
+      rate: 100,
+      discount: 20,
+      amount_paid: 0,
+      payment_plan: "Pay Later",
+      payment_due_date: "2030-07-14",
+      payment_reason: "Balance on checkout",
+      payment_method: "Cash",
+      receipt_no: "",
+      notes: "",
+    });
+
+    expect(reservation.discount).toBe(20);
+    expect(reservation.total_amount).toBe(180);
   });
   it("moves only reserved bookings into conflict-free rooms and dates", () => {
     write(keys.rooms("TEST"), [
@@ -1133,6 +1160,58 @@ describe("GPM operational rules", () => {
       checked_out_role: "Front Desk",
     });
   });
+  it("checks out early using the actual stay dates and room rate", () => {
+    const originalTime = new Date();
+    vi.setSystemTime(new Date("2030-01-03T08:30:00.000Z"));
+    try {
+      const reservation: Reservation = {
+        id: "early-checkout",
+        property_code: "TEST",
+        guest_name: "Early Guest",
+        room_number: "13",
+        preferred_room: null,
+        check_in_date: "2030-01-01",
+        check_out_date: "2030-01-06",
+        num_guests: 1,
+        status: "Confirmed Check-In",
+        payment_status: "Unpaid",
+        total_amount: 500,
+        rate: 100,
+        amount_paid: 0,
+        payment_method: "Cash",
+        confirmed_by: "Tester",
+        confirmed_at: null,
+        cancellation_reason: null,
+        noShowReason: null,
+        noShowFee: null,
+        noShowAt: null,
+        created_at: "2030-01-01T00:00:00.000Z",
+      };
+      const room: Room = {
+        number: "13",
+        type: "Standard",
+        status: "Occupied",
+        guestName: reservation.guest_name,
+        reservationId: reservation.id,
+      };
+      write(keys.rooms("TEST"), [room]);
+      write(keys.reservations("TEST"), [reservation]);
+
+      checkOut(room, "Unpaid", {
+        payment_due_date: "2030-01-05",
+        payment_reason: "Balance after early check-out",
+      });
+
+      expect(read<Reservation[]>(keys.reservations("TEST"), [])[0]).toMatchObject({
+        status: "Checked-Out",
+        check_out_date: "2030-01-03",
+        total_amount: 200,
+        payment_plan: "Pay Later",
+      });
+    } finally {
+      vi.setSystemTime(originalTime);
+    }
+  });
   it("requires a guest selection when multiple active stays share a room", () => {
     const firstStay: Reservation = {
       id: "room-two-stay-1",
@@ -1246,6 +1325,21 @@ describe("GPM operational rules", () => {
   });
   it("calculates restaurant quantities", () =>
     expect(orderTotal([{ name: "Meal", price: 25, quantity: 3 }])).toBe(75));
+  it("records food and beverages together on one restaurant order sheet", () => {
+    const order = settleOrder(
+      [
+        { name: "Meal", price: 80, quantity: 1 },
+        { name: "Juice", price: 15, quantity: 2 },
+      ],
+      "Pending",
+      "",
+      { service: "Restaurant", table_number: "3" },
+    );
+
+    expect(order.items.map((item) => item.name)).toEqual(["Meal", "Juice"]);
+    expect(order.total).toBe(110);
+    expect(serviceDisplayName(order.service)).toBe("Food & Beverage");
+  });
   it("assigns sequential receipt numbers to recorded sales", () => {
     const first = settleOrder([{ name: "Meal", price: 25, quantity: 1 }], "Cash", "");
     const second = settleOrder([{ name: "Juice", price: 10, quantity: 1 }], "Cash", "");
@@ -1524,16 +1618,32 @@ describe("GPM operational rules", () => {
     ).toMatchObject([{ table_number: "5", total: 20 }]);
     expect(second.table_number).toBe("4");
   });
-  it("blocks local POS sales for a day already closed by Night Audit", () => {
-    write(keys.nightAuditReports("TEST"), [
-      { id: "close-1", date: "2026-11-27", status: "Closed" },
-    ]);
+  it("keeps POS locked after Night Audit while allowing paid room reservations", () => {
+    const closedDate = businessDate();
+    write(keys.nightAuditReports("TEST"), [{ id: "close-1", date: closedDate, status: "Closed" }]);
 
     expect(() =>
       settleOrder([{ name: "Meal", price: 80, quantity: 1 }], "Cash", "", {
-        date: "2026-11-27",
+        date: closedDate,
       }),
     ).toThrow("locked by Night Audit");
+
+    const checkOut = new Date(`${closedDate}T12:00:00`);
+    checkOut.setDate(checkOut.getDate() + 1);
+    const reservation = addReservation({
+      guest_name: "Late room sale",
+      check_in_date: closedDate,
+      check_out_date: checkOut.toISOString().slice(0, 10),
+      num_guests: 1,
+      total_amount: 80,
+      preferred_room: "1",
+      payment_plan: "Full",
+      amount_paid: 80,
+      payment_method: "Cash",
+    });
+
+    expect(reservation.status).toBe("Reserved");
+    expect(read(keys.payments("TEST"), [])).toHaveLength(1);
   });
   it("adds stock to existing items and edits menu details", () => {
     const item = createMenuItem({ name: "Water", category: "Bar", price: 10, stock: 2 });

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
   CalendarDays,
@@ -24,7 +24,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { can, canManageStock, useSession } from "@/lib/auth";
+import { can, canEditNightAudit, canManageStock, useSession } from "@/lib/auth";
 import { keys, uid, useStored, write } from "@/lib/db";
 import { manageStaff } from "@/lib/staff.functions";
 import {
@@ -56,6 +56,7 @@ import {
 } from "@/lib/actions";
 import { usePropertyActivity } from "@/lib/activity";
 import { propertyLocalDate, propertySaleDate } from "@/lib/stockCheck";
+import { businessDate, isAfterBusinessDayStart, previousCalendarDate } from "@/lib/financialLedger";
 import { supabase } from "@/integrations/supabase/client";
 
 function todayIso() {
@@ -1816,6 +1817,7 @@ export function NightAuditModule() {
   const sales = useStored<Sale[]>(keys.sales(code), []);
   const payments = useStored<PaymentRecord[]>(keys.payments(code), []);
   const reports = useStored<NightAuditReport[]>(keys.nightAuditReports(code), []);
+  const canEditClosedAudits = canEditNightAudit(session?.role);
   const canAssignNightAudit = ["Admin", "property_admin", "super_admin"].includes(
     session?.role ?? "",
   );
@@ -1824,8 +1826,23 @@ export function NightAuditModule() {
   const [loadingAssignments, setLoadingAssignments] = useState(false);
   const [savingAssignments, setSavingAssignments] = useState(false);
   const [assignmentError, setAssignmentError] = useState("");
-  const auditDate = propertyLocalDate(new Date());
+  const [auditNow, setAuditNow] = useState(() => new Date());
+  useEffect(() => {
+    const timer = window.setInterval(() => setAuditNow(new Date()), 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
+  const now = auditNow;
+  const calendarToday = propertyLocalDate(now);
+  const auditDate = previousCalendarDate(now);
+  const withinCloseWindow = isAfterBusinessDayStart(now);
   const [actualInputs, setActualInputs] = useState<Record<TenderChannel, string>>({
+    Cash: "",
+    Mobile: "",
+    Card: "",
+    Bank: "",
+  });
+  const [editingAuditId, setEditingAuditId] = useState<string | null>(null);
+  const [editActualInputs, setEditActualInputs] = useState<Record<TenderChannel, string>>({
     Cash: "",
     Mobile: "",
     Card: "",
@@ -1840,14 +1857,20 @@ export function NightAuditModule() {
     .reduce((total, sale) => total + saleRevenue(sale), 0);
   const checkIns = reservations.filter((reservation) =>
     reservation.confirmed_at
-      ? propertyLocalDate(new Date(reservation.confirmed_at)) === auditDate
+      ? businessDate(new Date(reservation.confirmed_at)) === auditDate
       : reservation.status === "Confirmed Check-In" && reservation.check_in_date === auditDate,
   ).length;
   const checkOuts = reservations.filter((reservation) =>
     reservation.checked_out_at
-      ? propertyLocalDate(new Date(reservation.checked_out_at)) === auditDate
+      ? businessDate(new Date(reservation.checked_out_at)) === auditDate
       : reservation.status === "Checked-Out" && reservation.check_out_date === auditDate,
   ).length;
+  const checkOutsToday = reservations.filter((reservation) =>
+    reservation.checked_out_at
+      ? propertyLocalDate(new Date(reservation.checked_out_at)) === calendarToday
+      : reservation.status === "Checked-Out" && reservation.check_out_date === calendarToday,
+  ).length;
+  const auditAlreadyClosed = reports.some((report) => report.date === auditDate);
 
   useEffect(() => {
     if (!canAssignNightAudit || !code) return;
@@ -1933,8 +1956,16 @@ export function NightAuditModule() {
   };
 
   const runAudit = () => {
-    if (reports.some((report) => report.date === auditDate)) {
-      toast.error("Night audit has already run today.");
+    if (!withinCloseWindow) {
+      toast.error("Night Audit can close the previous business date from 10:00 AM onward.");
+      return;
+    }
+    if (checkOutsToday === 0) {
+      toast.error("Complete a guest check-out today before closing the previous business date.");
+      return;
+    }
+    if (auditAlreadyClosed) {
+      toast.error(`Night audit for ${auditDate} has already been closed.`);
       return;
     }
     if (!actual) {
@@ -1960,7 +1991,47 @@ export function NightAuditModule() {
       },
       ...reports,
     ]);
-    toast.success("Night audit closed. Financial records for the day are locked.");
+    toast.success(`Business date ${auditDate} closed. Today's financial records remain open.`);
+  };
+
+  const beginAuditEdit = (report: NightAuditReport) => {
+    setEditingAuditId(report.id);
+    setEditActualInputs({
+      Cash: report.actual?.Cash == null ? "" : String(report.actual.Cash),
+      Mobile: report.actual?.Mobile == null ? "" : String(report.actual.Mobile),
+      Card: report.actual?.Card == null ? "" : String(report.actual.Card),
+      Bank: report.actual?.Bank == null ? "" : String(report.actual.Bank),
+    });
+  };
+
+  const saveAuditEdit = (report: NightAuditReport) => {
+    if (!canEditClosedAudits) {
+      toast.error("Only a Front Desk Supervisor or management can edit a closed Night Audit.");
+      return;
+    }
+    const updatedActual = parseTenderTotals(editActualInputs);
+    if (!updatedActual) {
+      toast.error("Enter valid non-negative actual totals for all tender channels.");
+      return;
+    }
+    const updatedExpected = expectedTenderTotals(sales, payments, report.date);
+    write(
+      keys.nightAuditReports(code),
+      reports.map((item) =>
+        item.id === report.id
+          ? {
+              ...item,
+              expected: updatedExpected,
+              actual: updatedActual,
+              variance: tenderVariance(updatedExpected, updatedActual),
+              updated_at: new Date().toISOString(),
+              updated_by: session?.user_name ?? "Authorized manager",
+            }
+          : item,
+      ),
+    );
+    setEditingAuditId(null);
+    toast.success("Night Audit tender totals updated.");
   };
 
   return (
@@ -1970,6 +2041,10 @@ export function NightAuditModule() {
           End-of-day close
         </p>
         <h1 className="mt-2 text-3xl font-semibold">Night Audit</h1>
+        <p className="mt-2 text-sm text-muted-foreground">
+          Business date {auditDate} · closes from 10:00 AM after today&apos;s check-out.
+          Today&apos;s financial records stay open.
+        </p>
       </div>
       <section className="rounded-2xl border bg-card p-6">
         {canAssignNightAudit && (
@@ -1977,7 +2052,7 @@ export function NightAuditModule() {
             <h2 className="font-semibold">Night Audit staff assignments</h2>
             <p className="mt-1 text-sm text-muted-foreground">
               Assign up to two active staff members as primary and backup. Either may close the
-              Night Audit; closed reports remain immutable.
+              Night Audit.
             </p>
             {assignmentError && (
               <p role="alert" className="mt-3 text-sm text-destructive">
@@ -2046,7 +2121,8 @@ export function NightAuditModule() {
           <div className="mb-3">
             <h2 className="font-semibold">Tender reconciliation · {auditDate}</h2>
             <p className="text-sm text-muted-foreground">
-              Enter actual shift totals and review each variance before closing.
+              Review the previous business date. Closing becomes available at 10:00 AM after a guest
+              checks out today; new transactions for today remain available.
             </p>
           </div>
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
@@ -2075,19 +2151,23 @@ export function NightAuditModule() {
             ))}
           </div>
           <p className="mt-3 text-xs text-muted-foreground">
-            Closing creates an immutable audit record and locks same-day sales and payments. The
-            configured property backup schedule is notified by the close. Assigned staff receive a
-            reminder if an audit remains unclosed for 24 hours.
+            Closing locks only {auditDate} POS sales and payments, leaving today open. Authorized
+            Front Desk Supervisors and management can update closed audit tender totals. Assigned
+            staff receive a reminder if an audit remains unclosed for 24 hours.
           </p>
         </div>
         <Button
           className="mt-6"
-          disabled={reports.some((report) => report.date === auditDate) || !actual}
+          disabled={auditAlreadyClosed || !actual || !withinCloseWindow || checkOutsToday === 0}
           onClick={runAudit}
         >
-          {reports.some((report) => report.date === auditDate)
-            ? "Day already closed"
-            : "Close Day and Lock Records"}
+          {auditAlreadyClosed
+            ? `${auditDate} already closed`
+            : !withinCloseWindow
+              ? "Available from 10:00 AM"
+              : checkOutsToday === 0
+                ? "Check out a guest before closing"
+                : `Close ${auditDate} and leave today open`}
         </Button>
         {reports.length > 0 && (
           <div className="mt-6 overflow-x-auto">
@@ -2102,6 +2182,7 @@ export function NightAuditModule() {
                     "Check-ins",
                     "Check-outs",
                     "Tender Variance",
+                    ...(canEditClosedAudits ? ["Actions"] : []),
                   ].map((heading) => (
                     <th key={heading} className="p-3">
                       {heading}
@@ -2111,24 +2192,81 @@ export function NightAuditModule() {
               </thead>
               <tbody>
                 {reports.map((report) => (
-                  <tr key={report.id} className="border-b">
-                    <td className="p-3">{report.date}</td>
-                    <td className="p-3">{report.rooms_sold}</td>
-                    <td className="p-3">{report.occupancy}%</td>
-                    <td className="p-3">{money(report.revenue)}</td>
-                    <td className="p-3">{report.check_ins}</td>
-                    <td className="p-3">{report.check_outs}</td>
-                    <td className="p-3">
-                      {report.variance
-                        ? money(
-                            TENDER_CHANNELS.reduce(
-                              (total, channel) => total + Math.abs(report.variance?.[channel] ?? 0),
-                              0,
-                            ),
-                          )
-                        : "—"}
-                    </td>
-                  </tr>
+                  <Fragment key={report.id}>
+                    <tr className="border-b">
+                      <td className="p-3">{report.date}</td>
+                      <td className="p-3">{report.rooms_sold}</td>
+                      <td className="p-3">{report.occupancy}%</td>
+                      <td className="p-3">{money(report.revenue)}</td>
+                      <td className="p-3">{report.check_ins}</td>
+                      <td className="p-3">{report.check_outs}</td>
+                      <td className="p-3">
+                        {report.variance
+                          ? money(
+                              TENDER_CHANNELS.reduce(
+                                (total, channel) =>
+                                  total + Math.abs(report.variance?.[channel] ?? 0),
+                                0,
+                              ),
+                            )
+                          : "—"}
+                      </td>
+                      {canEditClosedAudits && (
+                        <td className="p-3">
+                          {editingAuditId === report.id ? (
+                            <div className="flex flex-wrap gap-2">
+                              <Button className="h-8" onClick={() => saveAuditEdit(report)}>
+                                Save
+                              </Button>
+                              <Button
+                                className="h-8"
+                                variant="outline"
+                                onClick={() => setEditingAuditId(null)}
+                              >
+                                Cancel
+                              </Button>
+                            </div>
+                          ) : (
+                            <Button
+                              className="h-8"
+                              variant="outline"
+                              onClick={() => beginAuditEdit(report)}
+                            >
+                              Edit totals
+                            </Button>
+                          )}
+                        </td>
+                      )}
+                    </tr>
+                    {canEditClosedAudits && editingAuditId === report.id && (
+                      <tr className="border-b bg-muted/30">
+                        <td colSpan={8} className="p-3">
+                          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                            {TENDER_CHANNELS.map((channel) => (
+                              <div key={channel}>
+                                <Label htmlFor={`audit-edit-${report.id}-${channel}`}>
+                                  Actual {channel}
+                                </Label>
+                                <Input
+                                  id={`audit-edit-${report.id}-${channel}`}
+                                  type="number"
+                                  min="0"
+                                  step="0.01"
+                                  value={editActualInputs[channel]}
+                                  onChange={(event) =>
+                                    setEditActualInputs((current) => ({
+                                      ...current,
+                                      [channel]: event.target.value,
+                                    }))
+                                  }
+                                />
+                              </div>
+                            ))}
+                          </div>
+                        </td>
+                      </tr>
+                    )}
+                  </Fragment>
                 ))}
               </tbody>
             </table>

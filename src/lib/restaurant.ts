@@ -28,6 +28,9 @@ export type MenuStockMovement = {
 };
 export const SERVICES = ["Restaurant", "Bar", "Room Service"] as const;
 export type Service = (typeof SERVICES)[number] | "Laundry" | "Minibar";
+export function serviceDisplayName(service?: Service) {
+  return service === "Restaurant" || !service ? "Food & Beverage" : service;
+}
 /** 'Room Charge' adds to the guest bill; other methods are settled immediately. 'Card' is kept for older sales. */
 export type SaleMethod =
   "Cash" | "Mobile" | "Visa/Card" | "Bank" | "Complimentary" | "Room Charge" | "Card" | "Pending";
@@ -75,7 +78,7 @@ export type ActiveTableBill = {
 export function orderTotal(items: Sale["items"]) {
   return Math.round(items.reduce((sum, i) => sum + i.price * i.quantity, 0) * 100) / 100;
 }
-export const saleDate = (s: Sale) => s.date ?? s.created_at.slice(0, 10);
+export const saleDate = (s: Sale) => (s.date ? businessDate(s.date) : businessDate(s.created_at));
 export const saleRevenue = (s: Sale) =>
   s.method === "Complimentary" || s.method === "Pending" ? 0 : s.total;
 export const withoutLaundrySales = (sales: Sale[]) =>

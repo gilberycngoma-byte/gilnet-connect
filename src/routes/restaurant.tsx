@@ -18,6 +18,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { can, canManageStock, useSession } from "@/lib/auth";
 import { keys, uid, useStored, write } from "@/lib/db";
+import { businessDate } from "@/lib/financialLedger";
 import {
   expectedTenderTotals,
   parseTenderTotals,
@@ -36,6 +37,7 @@ import {
   settleTableOrders,
   settleTableBill,
   settleOrder,
+  serviceDisplayName,
   transferTableOrders,
   updateSale,
   updateTableOrderStatus,
@@ -95,12 +97,14 @@ function Restaurant() {
     roomsWithActiveReservations(useStored<Room[]>(keys.rooms(code), []), reservations),
   );
   const today = propertyLocalDate(new Date());
+  const operatingDate = businessDate(new Date());
   const month = today.slice(0, 7);
   const [breakfastDate, setBreakfastDate] = useState(today);
   const [service, setService] = useState<Service>("Restaurant");
-  const [date, setDate] = useState(today);
+  const [date, setDate] = useState(operatingDate);
   const [itemId, setItemId] = useState("");
   const [custom, setCustom] = useState("");
+  const [orderItems, setOrderItems] = useState<Sale["items"]>([]);
   const [comment, setComment] = useState("");
   const [qty, setQty] = useState("1");
   const [price, setPrice] = useState("0");
@@ -137,9 +141,9 @@ function Restaurant() {
       (!sale.service || sale.service === "Restaurant" || sale.service === "Bar"),
   );
   const expectedCashUp = expectedTenderTotals(
-    shiftSales.filter((sale) => saleDate(sale) === today),
+    shiftSales.filter((sale) => saleDate(sale) === operatingDate),
     [],
-    today,
+    operatingDate,
   );
   const actualCashUp = parseTenderTotals(cashUpInputs);
   const cashUpVariance = actualCashUp ? tenderVariance(expectedCashUp, actualCashUp) : null;
@@ -167,10 +171,14 @@ function Restaurant() {
       ["Reserved", "Confirmed Check-In"].includes(reservation.status),
   );
   const isTableOrder = (service === "Restaurant" || service === "Bar") && !!tableNumber;
-  const total =
+  const selectedItemTotal =
     method === "Complimentary" && !isTableOrder
       ? 0
       : Math.round((Number(qty) || 0) * (Number(price) || 0) * 100) / 100;
+  const total =
+    method === "Complimentary" && !isTableOrder
+      ? 0
+      : orderItems.reduce((sum, item) => sum + item.price * item.quantity, 0) + selectedItemTotal;
   const sum = (list: Sale[]) => list.reduce((t, s) => t + saleRevenue(s), 0);
   const monthSales = withoutLaundrySales(sales)
     .filter((sale) => saleDate(sale).startsWith(month))
@@ -182,9 +190,36 @@ function Restaurant() {
     const m = menu.find((i) => i.id === id);
     if (m) setPrice(String(m.price));
   };
-  const add = () => {
+  const selectedOrderItem = () => {
     const name =
       itemId === "custom" ? custom.trim() : (menu.find((i) => i.id === itemId)?.name ?? "");
+    const quantity = Math.floor(Number(qty)) || 0;
+    if (!name || quantity < 1 || !Number.isFinite(Number(price)) || Number(price) < 0) {
+      throw new Error("Choose a valid item, quantity, and price.");
+    }
+    const selected = menu.find((i) => i.id === itemId);
+    return {
+      name,
+      price: Number(price) || 0,
+      quantity,
+      ...(selected ? { menu_item_id: selected.id } : {}),
+    };
+  };
+  const clearSelectedOrderItem = () => {
+    setItemId("");
+    setCustom("");
+    setQty("1");
+    setPrice("0");
+  };
+  const addSelectedItem = () => {
+    try {
+      setOrderItems((current) => [...current, selectedOrderItem()]);
+      clearSelectedOrderItem();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not add this order item.");
+    }
+  };
+  const add = () => {
     if (
       method === "Room Charge" &&
       !guestConfirmationMatches(reservationForRoom(room), roomGuestConfirmation)
@@ -193,37 +228,24 @@ function Restaurant() {
       return;
     }
     try {
-      const selected = menu.find((i) => i.id === itemId);
-      const sale = settleOrder(
-        [
-          {
-            name,
-            price: Number(price) || 0,
-            quantity: Math.floor(Number(qty)) || 0,
-            ...(selected ? { menu_item_id: selected.id } : {}),
-          },
-        ],
-        isTableOrder ? "Pending" : method,
-        room,
-        {
-          service,
-          date,
-          comments: comment,
-          receipt_no: receiptNo,
-          confirmed_guest_name: roomGuestConfirmation,
-          ...(service === "Restaurant" && tableNumber ? { table_number: tableNumber } : {}),
-          order_status: "Ordered",
-        },
-      );
+      const items = [...orderItems, ...(itemId ? [selectedOrderItem()] : [])];
+      if (!items.length) throw new Error("Add at least one food or beverage item to the order.");
+      const sale = settleOrder(items, isTableOrder ? "Pending" : method, room, {
+        service,
+        date,
+        comments: comment,
+        receipt_no: receiptNo,
+        confirmed_guest_name: roomGuestConfirmation,
+        ...(service === "Restaurant" && tableNumber ? { table_number: tableNumber } : {}),
+        order_status: "Ordered",
+      });
       toast.success(
         isTableOrder
           ? `Added to Table ${tableNumber} bill · ${money(sale.total)} outstanding`
           : `Sale added · Receipt ${sale.receipt_no}`,
       );
-      setItemId("");
-      setCustom("");
-      setQty("1");
-      setPrice("0");
+      setOrderItems([]);
+      clearSelectedOrderItem();
       if (!isTableOrder) {
         setRoom("");
         setRoomGuestConfirmation("");
@@ -233,7 +255,7 @@ function Restaurant() {
       setReceiptNo("");
       setComment("");
     } catch (e) {
-      toast.error((e as Error).message);
+      toast.error(e instanceof Error ? e.message : "Could not record the sale.");
     }
   };
   const updateTableStatus = (id: string, status: "Preparing" | "Served") => {
@@ -546,10 +568,7 @@ function Restaurant() {
                 .filter((item) => {
                   if (service === "Bar") return isBarCategory(item.category);
                   if (service === "Restaurant") {
-                    return (
-                      !isBarCategory(item.category) &&
-                      !["Room Service", "Laundry"].includes(item.category)
-                    );
+                    return !["Room Service", "Laundry"].includes(item.category);
                   }
                   return item.category === service;
                 })
@@ -691,12 +710,22 @@ function Restaurant() {
               onChange={(e) => setComment(e.target.value)}
             />
           </div>
-          <div className="flex items-end gap-4 lg:col-span-3">
+          <div className="flex flex-wrap items-end gap-4 lg:col-span-6">
             <p className="pb-2 font-semibold">Total: {money(total)}</p>
             <Button
+              type="button"
+              variant="outline"
+              className="rounded-full"
+              disabled={!itemId || (itemId === "custom" && !custom.trim())}
+              onClick={addSelectedItem}
+            >
+              Add item to order sheet
+            </Button>
+            <Button
+              type="button"
               className="rounded-full px-6"
               disabled={
-                !itemId ||
+                (!itemId && orderItems.length === 0) ||
                 (itemId === "custom" && !custom.trim()) ||
                 (method === "Room Charge" &&
                   !isTableOrder &&
@@ -707,6 +736,37 @@ function Restaurant() {
               {isTableOrder ? "Add to table bill" : "Add sale"}
             </Button>
           </div>
+          {orderItems.length > 0 && (
+            <div className="space-y-2 rounded-xl border p-3 lg:col-span-6">
+              <p className="font-semibold">Food &amp; Beverage order sheet</p>
+              {orderItems.map((item, index) => (
+                <div
+                  key={`${item.name}-${index}`}
+                  className="flex items-center justify-between gap-3 text-sm"
+                >
+                  <span>
+                    {item.quantity}× {item.name}
+                  </span>
+                  <div className="flex items-center gap-3">
+                    <span>{money(item.price * item.quantity)}</span>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      aria-label={`Remove ${item.name} from order sheet`}
+                      onClick={() =>
+                        setOrderItems((current) =>
+                          current.filter((_, itemIndex) => itemIndex !== index),
+                        )
+                      }
+                    >
+                      Remove
+                    </Button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       </section>
       <Accordion
@@ -774,7 +834,7 @@ function Restaurant() {
                             <div className="flex items-start justify-between gap-2">
                               <div>
                                 <p className="text-sm font-medium">
-                                  {order.service ?? "Restaurant"}:{" "}
+                                  {serviceDisplayName(order.service)}:{" "}
                                   {order.items
                                     .map((item) => `${item.quantity}× ${item.name}`)
                                     .join(", ")}

@@ -1,4 +1,5 @@
-import { propertyLocalDate, propertySaleDate } from "./stockCheck";
+import { propertySaleDate } from "./stockCheck";
+import { businessDate } from "./financialLedger";
 import type { PaymentRecord, TenderTotals } from "./types";
 import type { Sale } from "./restaurant";
 
@@ -41,7 +42,7 @@ export function expectedTenderTotals(
     if (channel) totals[channel] += sale.total;
   }
   for (const payment of payments) {
-    if (propertyLocalDate(new Date(payment.date)) !== date) continue;
+    if (businessDate(payment.date) !== date) continue;
     const channel = tenderChannel(payment.method);
     if (channel) totals[channel] += payment.amount;
   }

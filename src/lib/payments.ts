@@ -58,6 +58,23 @@ export function reservationTotal(r: Reservation) {
     );
   return r.total_amount ?? 0;
 }
+
+export function reservationAtCheckoutDate(r: Reservation, checkOutDate: string): Reservation {
+  if (checkOutDate < r.check_in_date || r.check_out_date <= checkOutDate) return r;
+  const actualCheckout = checkOutDate > r.check_in_date ? checkOutDate : r.check_in_date;
+  const bookedNights = nightsBetween(r.check_in_date, r.check_out_date);
+  const stayedNights = nightsBetween(r.check_in_date, actualCheckout);
+  return {
+    ...r,
+    check_out_date: actualCheckout,
+    ...(r.rate == null
+      ? {
+          total_amount: Math.round(((r.total_amount * stayedNights) / bookedNights) * 100) / 100,
+        }
+      : {}),
+  };
+}
+
 export const reservationPaid = (r: Reservation) =>
   r.amount_paid ?? (r.payment_status === "Paid" ? reservationTotal(r) : 0);
 export const reservationBalance = (r: Reservation) =>

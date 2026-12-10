@@ -24,6 +24,7 @@ vi.mock("@/integrations/supabase/client", () => ({
 
 import {
   can,
+  canEditNightAudit,
   canManageStock,
   canViewStockCheck,
   completeSetup,
@@ -375,6 +376,11 @@ describe("sign-in mode roles", () => {
   it("allows Front Desk to access Night Audit without granting general billing access", () => {
     expect(can("Front Desk", "night_audit")).toBe(true);
     expect(can("Manager", "night_audit")).toBe(true);
+    expect(can("Front Desk Supervisor", "night_audit")).toBe(true);
+    expect(canEditNightAudit("Front Desk Supervisor")).toBe(true);
+    expect(canEditNightAudit("Admin")).toBe(true);
+    expect(canEditNightAudit("Manager")).toBe(true);
+    expect(canEditNightAudit("Front Desk")).toBe(false);
     expect(can("Housekeeping", "night_audit")).toBe(false);
     expect(can("Front Desk", "billing")).toBe(false);
   });
@@ -384,7 +390,7 @@ describe("sign-in mode roles", () => {
     expect(can("Front Desk Supervisor", "room_clean")).toBe(true);
     expect(can("Front Desk Supervisor", "users")).toBe(false);
     expect(can("Front Desk Supervisor", "checkout_override")).toBe(false);
-    expect(can("Front Desk Supervisor", "night_audit")).toBe(false);
+    expect(can("Front Desk Supervisor", "night_audit")).toBe(true);
     expect(can("Front Desk Supervisor", "billing")).toBe(false);
   });
 });

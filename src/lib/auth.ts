@@ -676,6 +676,9 @@ const MANAGERS: Role[] = [
   "Manager",
   "Supervisor",
 ];
+export function canEditNightAudit(role?: Role) {
+  return !!role && (MANAGERS.includes(role) || role === "Front Desk Supervisor");
+}
 const DESK: Role[] = [...MANAGERS, "Front Desk", "Front Desk Supervisor", "staff"];
 const RULES: Record<Action, Role[]> = {
   frontdesk: DESK,
@@ -699,7 +702,7 @@ const RULES: Record<Action, Role[]> = {
   sale_edit: MANAGERS,
   updates: MANAGERS,
   billing: MANAGERS,
-  night_audit: [...MANAGERS, "Front Desk"],
+  night_audit: [...MANAGERS, "Front Desk", "Front Desk Supervisor"],
   users: MANAGERS,
   profile_edit: MANAGERS,
   password: MANAGERS,

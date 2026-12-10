@@ -222,6 +222,8 @@ export type NightAuditReport = {
   status?: "Closed";
   closed_at?: string;
   closed_by?: string;
+  updated_at?: string;
+  updated_by?: string;
 };
 
 export type TeamMember = {

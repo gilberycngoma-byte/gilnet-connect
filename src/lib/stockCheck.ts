@@ -1,4 +1,10 @@
-import { saleRevenue, type MenuItem, type MenuStockMovement, type Sale } from "./restaurant";
+import {
+  saleDate,
+  saleRevenue,
+  type MenuItem,
+  type MenuStockMovement,
+  type Sale,
+} from "./restaurant";
 import type { PaymentRecord } from "./types";
 
 export type StockDepartment = "Bar" | "Restaurant";
@@ -53,7 +59,7 @@ export function propertyLocalDate(date: Date): string {
 }
 
 export function propertySaleDate(sale: Sale): string {
-  return sale.date ?? propertyLocalDate(new Date(sale.created_at));
+  return saleDate(sale);
 }
 
 export function restaurantStockReport(

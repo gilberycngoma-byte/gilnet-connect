@@ -1,7 +1,7 @@
 {
-  "latestStable": "2.6.2",
-  "releaseNotes": "Night Audit can be assigned to up to two staff members; authorized staff can close and sync audit records.",
+  "latestStable": "2.6.5",
+  "releaseNotes": "Night Audit room sales, supervisor edits, and discounted check-in rates.",
   "forced": false,
   "apkUrl": "https://qyawsbiipskhpstnemno.supabase.co/storage/v1/object/public/installers/GILNET-GPM-CONNECT.apk",
-  "publicUrl": "https://qyawsbiipskhpstnemno.supabase.co/storage/v1/object/public/installers/GILNET-GPM-CONNECT-2.6.2-Setup.exe"
+  "publicUrl": "https://qyawsbiipskhpstnemno.supabase.co/storage/v1/object/public/installers/GILNET-GPM-CONNECT-2.6.5-Setup.exe"
 }

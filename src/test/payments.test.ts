@@ -1,10 +1,52 @@
 import { describe, expect, it, vi } from "vitest";
 import { jsPDF } from "jspdf";
-import { daysRemaining, paidNights, paymentPlanFor, reservationPaymentPlan } from "@/lib/payments";
+import {
+  daysRemaining,
+  paidNights,
+  paymentPlanFor,
+  reservationAtCheckoutDate,
+  reservationPaymentPlan,
+  reservationTotal,
+} from "@/lib/payments";
 import { createInvoiceBarcodeSvg, generateGuestPaymentInvoicePdf } from "@/lib/guestPaymentInvoice";
 import type { Reservation } from "@/lib/types";
 
 describe("guest payment plans", () => {
+  it("recalculates the room bill using nights through an early check-out date", () => {
+    const reservation: Reservation = {
+      id: "early-checkout",
+      property_code: "TEST",
+      guest_name: "Guest",
+      room_number: "01",
+      preferred_room: "01",
+      check_in_date: "2026-10-01",
+      check_out_date: "2026-10-06",
+      num_guests: 1,
+      status: "Confirmed Check-In",
+      payment_status: "Unpaid",
+      total_amount: 500,
+      rate: 100,
+      confirmed_by: "Front Desk",
+      confirmed_at: null,
+      cancellation_reason: null,
+      noShowReason: null,
+      noShowFee: null,
+      noShowAt: null,
+      created_at: "2026-10-01T10:00:00.000Z",
+    };
+
+    const earlyCheckout = reservationAtCheckoutDate(reservation, "2026-10-03");
+
+    expect(earlyCheckout.check_out_date).toBe("2026-10-03");
+    expect(reservationTotal(earlyCheckout)).toBe(200);
+    expect(reservationTotal(reservation)).toBe(500);
+    expect(
+      reservationTotal(
+        reservationAtCheckoutDate({ ...reservation, rate: null, total_amount: 500 }, "2026-10-03"),
+      ),
+    ).toBe(200);
+  });
+
   it("classifies full, partial, and pay-later payments from paid and total amounts", () => {
     expect(paymentPlanFor(100, 100)).toBe("Full");
     expect(paymentPlanFor(25, 100)).toBe("Partial");

@@ -1,20 +1,20 @@
 import { jsPDF } from "jspdf";
 import autoTable from "jspdf-autotable";
 import { money } from "./payments";
-import { saleDate, type Sale } from "./restaurant";
+import { saleDate, serviceDisplayName, type Sale } from "./restaurant";
 
 export function generateRestaurantReceiptPdf(propertyName: string, sale: Sale) {
   const doc = new jsPDF("portrait", "mm", "a5");
   const pageWidth = doc.internal.pageSize.getWidth();
   const receiptNumber = sale.receipt_no?.trim() || sale.id;
   const date = saleDate(sale);
-  const service = sale.service ?? "Restaurant";
+  const service = serviceDisplayName(sale.service);
 
   doc.setFont("helvetica", "bold");
   doc.setFontSize(15);
   doc.text(propertyName, pageWidth / 2, 16, { align: "center", maxWidth: pageWidth - 24 });
   doc.setFontSize(12);
-  doc.text("RESTAURANT RECEIPT", pageWidth / 2, 25, { align: "center" });
+  doc.text(`${service.toUpperCase()} RECEIPT`, pageWidth / 2, 25, { align: "center" });
 
   doc.setFont("helvetica", "normal");
   doc.setFontSize(9);

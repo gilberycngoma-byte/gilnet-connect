@@ -1,7 +1,12 @@
 import { toast } from "sonner";
 import { keys, read, uid, write } from "./db";
 import { syncInBackground } from "./supabaseSync";
-import { assertFinancialDateOpen, businessDate } from "./financialLedger";
+import {
+  assertFinancialDateOpen,
+  assertRoomReservationPaymentAllowed,
+  businessDate,
+  propertyCalendarDate,
+} from "./financialLedger";
 import { can, getCurrentUser } from "./auth";
 import { getAppPreferences } from "./app-preferences";
 import { APP_NAME } from "./version";
@@ -28,6 +33,7 @@ import {
   nextReceiptNo,
   paymentPlanFor,
   reservationPaid,
+  reservationAtCheckoutDate,
   reservationTotal,
   stayTotal,
 } from "./payments";
@@ -101,7 +107,7 @@ function createPaymentRecord(
     | "company_name"
   >,
 ) {
-  assertFinancialDateOpen(reservation.property_code || code());
+  assertRoomReservationPaymentAllowed(reservation.property_code || code(), reservation);
   const paymentDate = now();
   const payment: PaymentRecord = {
     id: uid(),
@@ -1109,6 +1115,7 @@ export function addReservation(input: {
     noShowAt: null,
     created_at: now(),
   };
+  if (amountPaid > 0) assertRoomReservationPaymentAllowed(code(), r);
   write(keys.reservations(code()), [r, ...getReservations()]);
   saveRegisteredGuestId(r.guest_name, r.phone ?? "", input.id_number);
   if (amountPaid > 0 && receiptNo) {
@@ -1137,6 +1144,7 @@ export function walkInCheckIn(input: {
   check_out_date: string;
   check_out_time: string;
   rate: number;
+  discount?: number;
   rate_plan?: Reservation["rate_plan"];
   company_name?: string | null;
   company_room_bill?: boolean;
@@ -1177,11 +1185,11 @@ export function walkInCheckIn(input: {
     throw new Error("Enter a valid same-day Day Rest check-in and check-out time.");
   if (!Number.isFinite(input.rate) || input.rate < 0)
     throw new Error("Enter a valid non-negative room rate.");
-  const total = stayTotal(
-    input.rate,
-    nightsBetween(input.check_in_date, input.check_out_date),
-    input.payment_method,
-  );
+  const discount = input.discount ?? 0;
+  const nights = nightsBetween(input.check_in_date, input.check_out_date);
+  if (!Number.isFinite(discount) || discount < 0 || discount > input.rate * nights)
+    throw new Error("Discount must be between zero and the full room rate.");
+  const total = stayTotal(input.rate, nights, input.payment_method, discount);
   const paid = input.payment_method === "Complimentary" ? 0 : input.amount_paid;
   const balance = Math.max(0, total - paid);
   if (!Number.isFinite(paid) || paid < 0 || paid > total) {
@@ -1229,8 +1237,9 @@ export function walkInCheckIn(input: {
     payment_method: input.payment_method,
     receipt_no: input.receipt_no || null,
     notes: input.notes || null,
-    discount: 0,
+    discount,
   };
+  if (paid > 0) assertRoomReservationPaymentAllowed(code(), r);
   const invoiceNo = paid > 0 ? paymentInvoiceNo(code(), input.receipt_no) : null;
   if (invoiceNo) r.receipt_no = invoiceNo;
   write(keys.reservations(code()), [r, ...getReservations()]);
@@ -1372,6 +1381,11 @@ export function addReservationGroup(input: {
       ...(assignedMembers?.length ? { team_members: assignedMembers } : {}),
     } satisfies Reservation;
   });
+  if (amountPaid > 0) {
+    const firstReservation = created[0];
+    if (!firstReservation) throw new Error("The group booking could not be created.");
+    assertRoomReservationPaymentAllowed(code(), firstReservation);
+  }
   write(keys.reservations(code()), [...created, ...getReservations()]);
   saveRegisteredGuestId(guestName, input.phone, input.id_number);
   if (amountPaid > 0 && invoiceNo) {
@@ -1522,8 +1536,9 @@ export function recordCompanyPayment(
     (!options.payment_due_date || !options.payment_reason?.trim())
   )
     throw new Error("Enter a due date and reason for the outstanding company balance.");
-  assertFinancialDateOpen(session.property_code);
-
+  const firstReservation = billable[0];
+  if (!firstReservation) throw new Error("No company accommodation bill was found.");
+  assertRoomReservationPaymentAllowed(session.property_code, firstReservation);
   const companyName = billable[0]?.company_name?.trim() ?? "";
   if (new Set(billable.map((reservation) => reservation.company_name?.trim())).size > 1)
     throw new Error("Settle company bills separately when a group has multiple companies.");
@@ -1550,8 +1565,6 @@ export function recordCompanyPayment(
     remaining = Math.round((remaining - paidForReservation) * 100) / 100;
   }
 
-  const firstReservation = billable[0];
-  if (!firstReservation) throw new Error("No company accommodation bill was found.");
   const groupId = firstReservation.group_id ?? undefined;
   const payment = createPaymentRecord(
     firstReservation,
@@ -1610,6 +1623,7 @@ export function recordPayment(
   if (balance > 0 && (!options.payment_due_date || !options.payment_reason?.trim())) {
     throw new Error("Enter a payment due date and reason for the outstanding balance.");
   }
+  assertRoomReservationPaymentAllowed(res.property_code || code(), res);
   const invoiceNo = paymentInvoiceNo(res.property_code || code(), receipt);
   updateRes(res.id, {
     amount_paid: paid,
@@ -1866,6 +1880,7 @@ export function recordGroupPayment(
     throw new Error("Enter a due date and reason for the outstanding group balance.");
   const firstReservation = reservations[0];
   if (!firstReservation) throw new Error("The group booking could not be found.");
+  assertRoomReservationPaymentAllowed(firstReservation.property_code || code(), firstReservation);
   const invoiceNo = paymentInvoiceNo(firstReservation.property_code || code(), receipt);
   let remaining = amount;
   const previousPaidById = new Map<string, number>();
@@ -2040,7 +2055,9 @@ export function checkOut(
   }
   if (reservation) {
     const session = me();
-    const total = deferred?.total ?? reservationTotal(reservation);
+    const checkoutDate = propertyCalendarDate(new Date());
+    const checkedOutReservation = reservationAtCheckoutDate(reservation, checkoutDate);
+    const total = deferred?.total ?? reservationTotal(checkedOutReservation);
     if (!Number.isFinite(total) || total < 0) {
       throw new Error("The folio total is invalid; refresh the guest record before checking out.");
     }
@@ -2055,6 +2072,8 @@ export function checkOut(
       throw new Error("Enter a payment due date and reason before checking out with a balance.");
     }
     updateRes(reservation.id, {
+      check_out_date: checkedOutReservation.check_out_date,
+      total_amount: reservationTotal(checkedOutReservation),
       status: "Checked-Out",
       payment_status: paymentNote || "Paid",
       checked_out_at: now(),
@@ -2064,7 +2083,7 @@ export function checkOut(
       payment_due_date: balance > 0 ? (deferred?.payment_due_date ?? null) : null,
       payment_reason: balance > 0 ? (deferred?.payment_reason?.trim() ?? null) : null,
     });
-    updateGuestStay(reservation, total);
+    updateGuestStay(checkedOutReservation, total);
     if (balance > 0) {
       recordActivity(
         `Unpaid checkout approved by ${me()?.role ?? "Staff"}: balance due ${deferred?.payment_due_date}; ${deferred?.payment_reason?.trim()}`,
