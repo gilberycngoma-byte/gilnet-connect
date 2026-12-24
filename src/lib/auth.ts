@@ -656,6 +656,7 @@ export type Action =
   | "out_of_order"
   | "restaurant"
   | "sale_edit"
+  | "sale_price_edit"
   | "menu_manage"
   | "reports"
   | "updates"
@@ -700,6 +701,7 @@ const RULES: Record<Action, Role[]> = {
   reports: DESK,
   undo_noshow: MANAGERS,
   sale_edit: MANAGERS,
+  sale_price_edit: [...MANAGERS, "Front Desk", "Front Desk Supervisor", "Restaurant"],
   updates: MANAGERS,
   billing: MANAGERS,
   night_audit: [...MANAGERS, "Front Desk", "Front Desk Supervisor"],
@@ -713,7 +715,7 @@ const RULES: Record<Action, Role[]> = {
   restaurant: [...DESK, "Restaurant"],
   menu_manage: ["property_admin", "Admin", "Restaurant"],
   stock_check: ["property_admin", "Admin", "Restaurant", "Front Desk"],
-  room_admin: ["Admin"],
+  room_admin: MANAGERS,
   room_add: ["Admin", "Front Desk"],
 };
 

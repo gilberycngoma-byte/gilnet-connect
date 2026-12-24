@@ -53,18 +53,45 @@ describe("sync status notice", () => {
       const { unmount } = render(<SyncStatusNotice code="P1" onSignIn={onSignIn} />);
       expect(screen.queryByRole("alert")).not.toBeInTheDocument();
       expect(screen.queryByRole("button", { name: "Sign in again" })).not.toBeInTheDocument();
+      expect(screen.queryByText(status)).not.toBeInTheDocument();
       unmount();
     }
   });
 
-  it("pushes pending entries and reports success", async () => {
+  it("pushes pending entries silently without changing the button label", async () => {
     const onSignIn = vi.fn();
     write(keys.outbox("P1"), { "rooms:01": { kind: "rooms" } }, false);
-    mocks.synchronizeNow.mockImplementation(async () => {
-      write(keys.outbox("P1"), {}, false);
-      write("gilnet_sync_status", "Cloud synced", false);
-      return "Cloud synced";
+    let finishSync = () => {};
+    mocks.synchronizeNow.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finishSync = () => {
+            write(keys.outbox("P1"), {}, false);
+            write("gilnet_sync_status", "Cloud synced", false);
+            resolve("Cloud synced");
+          };
+        }),
+    );
+
+    render(<SyncStatusNotice code="P1" onSignIn={onSignIn} />);
+    const button = screen.getByRole("button", { name: "Push changes (1)" });
+    fireEvent.click(button);
+    expect(button).toBeDisabled();
+    expect(button).not.toHaveTextContent("Pushing");
+
+    await act(async () => {
+      finishSync();
+      await Promise.resolve();
     });
+
+    expect(mocks.synchronizeNow).toHaveBeenCalledOnce();
+    expect(mocks.toast.success).not.toHaveBeenCalled();
+  });
+
+  it("keeps a fully offline push silent while changes remain saved locally", async () => {
+    const onSignIn = vi.fn();
+    write(keys.outbox("P1"), { "rooms:01": { kind: "rooms" } }, false);
+    mocks.synchronizeNow.mockResolvedValue("Offline · changes saved on this device");
 
     render(<SyncStatusNotice code="P1" onSignIn={onSignIn} />);
     fireEvent.click(screen.getByRole("button", { name: "Push changes (1)" }));
@@ -73,11 +100,12 @@ describe("sync status notice", () => {
       await Promise.resolve();
     });
 
-    expect(mocks.synchronizeNow).toHaveBeenCalledOnce();
-    expect(mocks.toast.success).toHaveBeenCalledWith("Pushed 1 pending change.");
+    expect(mocks.toast.error).not.toHaveBeenCalled();
+    expect(mocks.toast.warning).not.toHaveBeenCalled();
+    expect(mocks.toast.success).not.toHaveBeenCalled();
   });
 
-  it("reports pushed changes while explaining that Night Audit needs authorization", async () => {
+  it("silently pushes eligible changes and warns about restricted Night Audit entries", async () => {
     const onSignIn = vi.fn();
     const auditChange = { kind: "night_audit_reports" };
     write(
@@ -102,15 +130,15 @@ describe("sync status notice", () => {
       await Promise.resolve();
     });
 
-    expect(mocks.toast.success).toHaveBeenCalledWith(
-      "Pushed 1 eligible change. 1 change remains queued; Night Audit requires management or an assignment.",
+    expect(mocks.toast.warning).toHaveBeenCalledWith(
+      "1 change remains queued; Night Audit requires management or an assignment.",
     );
     expect(
       screen.getByText("1 change waiting · Night Audit needs management or assignment"),
     ).toBeInTheDocument();
   });
 
-  it("reports unrelated pushes when a Night Audit report needs correction", async () => {
+  it("warns when a Night Audit report needs correction", async () => {
     const onSignIn = vi.fn();
     const auditChange = { kind: "night_audit_reports" };
     const validationStatus =
@@ -134,12 +162,12 @@ describe("sync status notice", () => {
     });
 
     expect(mocks.toast.warning).toHaveBeenCalledWith(
-      "Pushed 1 eligible change. 1 change remains queued. Night Audit needs attention: A night audit must be closed for a valid business date.",
+      "1 change remains queued. Night Audit needs attention: A night audit must be closed for a valid business date.",
     );
     expect(screen.getByText("1 change waiting · Night Audit needs attention")).toBeInTheDocument();
   });
 
-  it("reports eligible pushes while preserving changes requiring another role", async () => {
+  it("warns when changes require another role", async () => {
     const onSignIn = vi.fn();
     write(
       keys.outbox("P1"),
@@ -160,8 +188,18 @@ describe("sync status notice", () => {
     });
 
     expect(mocks.toast.warning).toHaveBeenCalledWith(
-      "Pushed 1 eligible change. 1 restricted change remains queued.",
+      "1 restricted change remains queued for an authorized role.",
     );
     expect(screen.getByText("1 change waiting · some need role access")).toBeInTheDocument();
+  });
+
+  it("shows the reason a queued record could not sync", () => {
+    const syncError = "Pending sync · rooms: Invalid room status.";
+    write(keys.outbox("P1"), { "rooms:01": { kind: "rooms" } }, false);
+    write("gilnet_sync_status", syncError, false);
+
+    render(<SyncStatusNotice code="P1" onSignIn={vi.fn()} />);
+
+    expect(screen.getByText(syncError)).toBeInTheDocument();
   });
 });

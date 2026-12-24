@@ -14,6 +14,7 @@ const staffDepartmentForRole: Record<StaffRole, StaffDepartment> = {
   Admin: "Admin",
   Manager: "Admin",
   Supervisor: "Admin",
+  "Head of Department": "Admin",
   "Front Desk": "Front Office",
   "Front Desk Supervisor": "Front Office",
   Housekeeping: "Housekeeping",
@@ -140,7 +141,7 @@ const manageStaffServer = createServerFn({ method: "POST" })
           username: authEmail.split("@")[0],
           company_email: companyEmail,
           property_code: caller.property_code,
-          department: deptForRole(data.role),
+          department: data.department ?? deptForRole(data.role),
           ...(isManagement ? {} : { initial_password: initialPassword }),
         },
       });
@@ -173,7 +174,7 @@ const manageStaffServer = createServerFn({ method: "POST" })
         property_code: caller.property_code,
         company_email: companyEmail,
         staff_name: data.name,
-        department: staffDepartmentForRole[data.role],
+        department: data.department ?? staffDepartmentForRole[data.role],
         shift_pattern: data.shift_pattern ?? "Morning",
         role: data.role,
         pin_hash: hashedPin,
@@ -190,7 +191,7 @@ const manageStaffServer = createServerFn({ method: "POST" })
         }
         if (role.error?.code === "23514" || membership.error?.code === "23514") {
           throw new Error(
-            `The staff role database rules are out of date. Apply supabase/migrations/20261208140000_front_desk_supervisor_sync_approvals.sql, then try again. ${role.error?.message ?? membership.error?.message}${cleanupDetail}`,
+            `The staff role database rules are out of date. Apply supabase/migrations/20261222100000_department_head_rest_days.sql, then try again. ${role.error?.message ?? membership.error?.message}${cleanupDetail}`,
           );
         }
         const assignmentError =
@@ -267,7 +268,7 @@ const manageStaffServer = createServerFn({ method: "POST" })
 
       const member = await supabaseAdmin
         .from("staff_members")
-        .select("auth_user_id, pin_hash")
+        .select("auth_user_id, pin_hash, department")
         .eq("auth_user_id", data.id)
         .eq("property_code", caller.property_code)
         .maybeSingle();
@@ -302,7 +303,13 @@ const manageStaffServer = createServerFn({ method: "POST" })
           if (member.data) {
             const update = await supabaseAdmin
               .from("staff_members")
-              .update({ role: data.role, department: staffDepartmentForRole[data.role] })
+              .update({
+                role: data.role,
+                department:
+                  data.role === "Head of Department"
+                    ? (data.department ?? member.data.department ?? "Admin")
+                    : staffDepartmentForRole[data.role],
+              })
               .eq("auth_user_id", data.id);
             if (update.error) throw update.error;
             const { data: authUser, error: authLookupError } =
@@ -312,7 +319,11 @@ const manageStaffServer = createServerFn({ method: "POST" })
             const metadataUpdate = await supabaseAdmin.auth.admin.updateUserById(data.id, {
               user_metadata: {
                 ...(authUser.user.user_metadata ?? {}),
-                department: deptForRole(data.role),
+                department:
+                  data.department ??
+                  (data.role === "Head of Department"
+                    ? member.data.department
+                    : deptForRole(data.role)),
               },
             });
             if (metadataUpdate.error) throw metadataUpdate.error;
@@ -327,6 +338,20 @@ const manageStaffServer = createServerFn({ method: "POST" })
             })
             .eq("auth_user_id", data.id);
           if (assignmentUpdate.error) throw assignmentUpdate.error;
+          if (data.department) {
+            const { data: authUser, error: authLookupError } =
+              await supabaseAdmin.auth.admin.getUserById(data.id);
+            if (authLookupError || !authUser.user) {
+              throw authLookupError ?? new Error("Could not load staff account.");
+            }
+            const metadataUpdate = await supabaseAdmin.auth.admin.updateUserById(data.id, {
+              user_metadata: {
+                ...(authUser.user.user_metadata ?? {}),
+                department: data.department,
+              },
+            });
+            if (metadataUpdate.error) throw metadataUpdate.error;
+          }
         }
         if (member.data && data.email) {
           const companyEmail = data.email?.trim().toLowerCase();

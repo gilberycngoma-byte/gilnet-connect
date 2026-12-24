@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { inspectRoomCleaningTasks, partitionHousekeepingTasks } from "@/lib/housekeepingTaskState";
+import {
+  inspectRoomCleaningTasks,
+  partitionHousekeepingTasks,
+  tasksAssignedToHousekeeper,
+} from "@/lib/housekeepingTaskState";
 import type { HousekeepingTask } from "@/lib/types";
 
 const makeTask = (
@@ -45,5 +49,15 @@ describe("housekeeping task daily state", () => {
     expect(updated[1]).toMatchObject({ status: "Inspected", done_at: "2026-12-05T10:00:00Z" });
     expect(updated[2]).toMatchObject({ status: "Reported" });
     expect(updated[3]).toMatchObject({ status: "Reported" });
+  });
+
+  it("shows staff only tasks assigned to their name, ignoring case and whitespace", () => {
+    const tasks = [
+      makeTask("assigned", "101", "Clean Room"),
+      { ...makeTask("other", "102", "Clean Room"), assigned_to: "John" },
+    ];
+
+    expect(tasksAssignedToHousekeeper(tasks, "  MARTHA ")).toEqual([tasks[0]]);
+    expect(tasksAssignedToHousekeeper(tasks, "")).toEqual([]);
   });
 });

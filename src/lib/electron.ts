@@ -27,8 +27,14 @@ export type GilnetElectron = {
     backup: DriveBackup,
   ) => Promise<PropertyFolderInfo>;
   openPropertyFolder: (propertyId: string) => Promise<void>;
-  onBeforeClose: (callback: () => void) => () => void;
-  completeCloseBackup: () => void;
+  onBeforeClose: (
+    callback: (requestId: number, syncBeforeExit: boolean) => void | Promise<void>,
+  ) => () => void;
+  onCloseApproved: (callback: () => void) => () => void;
+  completeCloseBackup: (
+    requestId: number,
+    result: { success: boolean; error?: string; warning?: string },
+  ) => void;
   driveStatus: () => Promise<DriveStatus>;
   connectDrive: (clientId: string) => Promise<DriveStatus>;
   disconnectDrive: () => Promise<DriveStatus>;

@@ -11,6 +11,7 @@ const roles = [
   "Admin",
   "Manager",
   "Supervisor",
+  "Head of Department",
   "Front Desk",
   "Housekeeping",
   "Maintenance",
@@ -111,6 +112,7 @@ const departmentForRole: Record<StaffRole, string> = {
   Admin: "Admin",
   Manager: "Admin",
   Supervisor: "Admin",
+  "Head of Department": "Admin",
   property_admin: "Admin",
   property_manager: "Admin",
   super_admin: "Admin",
@@ -322,6 +324,7 @@ function generateTemporaryPassword() {
 }
 
 function departmentForMessageRole(role: StaffRole) {
+  if (role === "Head of Department") return "Management";
   if (
     [
       "property_admin",
@@ -401,6 +404,44 @@ function requireManager(caller: Caller) {
 function requireAttendanceAdmin(caller: Caller) {
   if (caller.role !== "Admin")
     throw apiError(403, "Only the property Admin can manage office Wi-Fi.");
+}
+
+async function departmentHeadDepartment(admin: ReturnType<typeof createClient>, caller: Caller) {
+  if (caller.role !== "Head of Department") {
+    throw apiError(403, "Only a Head of Department can schedule department staff.");
+  }
+  const { data, error } = await admin
+    .from("staff_members")
+    .select("department")
+    .eq("auth_user_id", caller.id)
+    .eq("property_code", caller.propertyCode)
+    .eq("active", true)
+    .limit(1)
+    .maybeSingle();
+  if (error) throw error;
+  if (!data?.department) {
+    throw apiError(403, "Head of Department must have an active staff profile and department.");
+  }
+  return data.department;
+}
+
+async function departmentHeadCanManageStaff(
+  admin: ReturnType<typeof createClient>,
+  caller: Caller,
+  staffUserId: string,
+) {
+  const department = await departmentHeadDepartment(admin, caller);
+  const { data, error } = await admin
+    .from("staff_members")
+    .select("auth_user_id")
+    .eq("auth_user_id", staffUserId)
+    .eq("property_code", caller.propertyCode)
+    .eq("department", department)
+    .eq("active", true)
+    .limit(1)
+    .maybeSingle();
+  if (error) throw error;
+  return !!data;
 }
 
 function requestClientIp(request: Request) {
@@ -539,6 +580,7 @@ async function loadAttendanceBoard(
     "Manager",
     "Supervisor",
   ].includes(caller.role);
+  const isDepartmentHead = caller.role === "Head of Department";
   let attendanceQuery = admin
     .from("staff_attendance")
     .select(attendanceSelect)
@@ -567,26 +609,42 @@ async function loadAttendanceBoard(
   if (attendance.error) throw attendance.error;
   if (shifts.error) throw shifts.error;
 
-  const profilesQuery = admin
+  let profilesQuery = admin
     .from("profiles")
     .select("id, name")
     .eq("property_code", caller.propertyCode);
-  const rolesQuery = admin
+  let rolesQuery = admin
     .from("user_roles")
     .select("user_id, role")
     .eq("property_code", caller.propertyCode);
-  const staffQuery = admin
+  let staffQuery = admin
     .from("staff_members")
     .select("auth_user_id, department")
     .eq("property_code", caller.propertyCode)
     .eq("active", true);
-  const [profiles, roleRows, staff] = canManage
-    ? await Promise.all([profilesQuery.order("name"), rolesQuery, staffQuery])
-    : await Promise.all([
-        profilesQuery.eq("id", caller.id),
-        rolesQuery.eq("user_id", caller.id),
-        staffQuery.eq("auth_user_id", caller.id),
-      ]);
+  if (isDepartmentHead) {
+    const department = await departmentHeadDepartment(admin, caller);
+    const { data: departmentStaff, error: departmentStaffError } = await admin
+      .from("staff_members")
+      .select("auth_user_id")
+      .eq("property_code", caller.propertyCode)
+      .eq("department", department)
+      .eq("active", true);
+    if (departmentStaffError) throw departmentStaffError;
+    const staffIds = (departmentStaff ?? []).map((member) => member.auth_user_id);
+    staffQuery = staffQuery.eq("department", department);
+    profilesQuery = profilesQuery.in("id", staffIds);
+    rolesQuery = rolesQuery.in("user_id", staffIds);
+  } else if (!canManage) {
+    profilesQuery = profilesQuery.eq("id", caller.id);
+    rolesQuery = rolesQuery.eq("user_id", caller.id);
+    staffQuery = staffQuery.eq("auth_user_id", caller.id);
+  }
+  const [profiles, roleRows, staff] = await Promise.all([
+    profilesQuery.order("name"),
+    rolesQuery,
+    staffQuery,
+  ]);
   if (profiles.error) throw profiles.error;
   if (roleRows.error) throw roleRows.error;
   if (staff.error) throw staff.error;
@@ -614,6 +672,7 @@ async function loadAttendanceBoard(
         : roster,
     shifts: shifts.data as WorkShift[],
     canManage,
+    canManageShifts: canManage || isDepartmentHead,
   };
 }
 
@@ -893,7 +952,19 @@ async function listWeeklyShiftAssignments(
     .select("staff_user_id, week_start, day_index, shift_pattern, start_time, end_time")
     .eq("property_code", caller.propertyCode)
     .eq("week_start", weekStart);
-  if (
+  if (caller.role === "Head of Department") {
+    const department = await departmentHeadDepartment(admin, caller);
+    const { data: departmentStaff, error: departmentStaffError } = await admin
+      .from("staff_members")
+      .select("auth_user_id")
+      .eq("property_code", caller.propertyCode)
+      .eq("department", department)
+      .eq("active", true);
+    if (departmentStaffError) throw departmentStaffError;
+    const staffIds = (departmentStaff ?? []).map((member) => member.auth_user_id);
+    if (!staffIds.length) return [];
+    query = query.in("staff_user_id", staffIds);
+  } else if (
     ![
       "property_admin",
       "property_manager",
@@ -923,8 +994,13 @@ async function saveWeeklyShiftAssignment(
     "Manager",
     "Supervisor",
   ].includes(caller.role);
-  if (!canManage && input.staff_user_id !== caller.id) {
-    throw apiError(403, "Staff can only indicate their own weekly shift.");
+  const canManageDepartment = caller.role === "Head of Department";
+  if (
+    !canManage &&
+    (!canManageDepartment ||
+      !(await departmentHeadCanManageStaff(admin, caller, input.staff_user_id)))
+  ) {
+    throw apiError(403, "Only a supervisor or your Head of Department can assign shifts.");
   }
   const { error } = await admin.from("staff_shift_assignments").upsert(
     {
@@ -935,7 +1011,7 @@ async function saveWeeklyShiftAssignment(
       shift_pattern: input.shift_pattern,
       start_time: input.start_time,
       end_time: input.end_time,
-      confirmed_by: canManage ? caller.id : null,
+      confirmed_by: canManage || canManageDepartment ? caller.id : null,
       updated_at: new Date().toISOString(),
     },
     { onConflict: "property_code,staff_user_id,week_start,day_index" },
@@ -1029,7 +1105,7 @@ async function manageStaff(
         username: email.split("@")[0],
         company_email: companyEmail,
         property_code: caller.propertyCode,
-        department: departmentForMessageRole(input.role),
+        department: input.department ?? departmentForMessageRole(input.role),
         ...(isManagement ? {} : { initial_password: initialPassword }),
       },
     });
@@ -1077,7 +1153,7 @@ async function manageStaff(
       if (role.error?.code === "23514" || membership.error?.code === "23514") {
         throw apiError(
           500,
-          `The staff role database rules are out of date. Apply drizzle/migrations/0005_staff_role_constraints.sql to Supabase, then try again. ${role.error?.message ?? membership.error?.message}${cleanupDetail}`,
+          `The staff role database rules are out of date. Apply supabase/migrations/20261222100000_department_head_rest_days.sql, then try again. ${role.error?.message ?? membership.error?.message}${cleanupDetail}`,
         );
       }
       const assignmentError =
@@ -1141,7 +1217,7 @@ async function manageStaff(
 
     const member = await admin
       .from("staff_members")
-      .select("auth_user_id")
+      .select("auth_user_id, department")
       .eq("auth_user_id", input.id)
       .eq("property_code", caller.propertyCode)
       .maybeSingle();
@@ -1171,7 +1247,13 @@ async function manageStaff(
         if (member.data) {
           const update = await admin
             .from("staff_members")
-            .update({ role: input.role, department: departmentForRole[input.role] })
+            .update({
+              role: input.role,
+              department:
+                input.role === "Head of Department"
+                  ? (input.department ?? member.data.department ?? "Admin")
+                  : departmentForRole[input.role],
+            })
             .eq("auth_user_id", input.id);
           if (update.error) throw update.error;
           const { data: authUser, error } = await admin.auth.admin.getUserById(input.id);
@@ -1179,7 +1261,11 @@ async function manageStaff(
           const metadataUpdate = await admin.auth.admin.updateUserById(input.id, {
             user_metadata: {
               ...(authUser.user.user_metadata ?? {}),
-              department: departmentForMessageRole(input.role),
+              department:
+                input.department ??
+                (input.role === "Head of Department"
+                  ? member.data.department
+                  : departmentForMessageRole(input.role)),
             },
           });
           if (metadataUpdate.error) throw metadataUpdate.error;
@@ -1194,6 +1280,21 @@ async function manageStaff(
           })
           .eq("auth_user_id", input.id);
         if (assignmentUpdate.error) throw assignmentUpdate.error;
+        if (input.department !== undefined) {
+          const { data: authUser, error: authLookupError } = await admin.auth.admin.getUserById(
+            input.id,
+          );
+          if (authLookupError || !authUser.user) {
+            throw authLookupError ?? new Error("Could not load staff account.");
+          }
+          const metadataUpdate = await admin.auth.admin.updateUserById(input.id, {
+            user_metadata: {
+              ...(authUser.user.user_metadata ?? {}),
+              department: input.department,
+            },
+          });
+          if (metadataUpdate.error) throw metadataUpdate.error;
+        }
       }
       if (member.data && input.email) {
         const companyEmail = input.email.trim().toLowerCase();

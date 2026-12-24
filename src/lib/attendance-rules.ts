@@ -7,6 +7,70 @@ export const SHIFT_WINDOWS = {
   Night: { start: "17:00", end: "07:00" },
 } as const;
 export const WEEKLY_SHIFT_OPTIONS = ["Morning", "Afternoon", "Night", "Off"] as const;
+export const WEEKDAY_NAMES = [
+  "Monday",
+  "Tuesday",
+  "Wednesday",
+  "Thursday",
+  "Friday",
+  "Saturday",
+  "Sunday",
+] as const;
+
+export type PlannedShiftPattern = keyof typeof SHIFT_WINDOWS | "Off";
+export type MonthlyShiftWeekPlan = {
+  week_start: string;
+  shift_pattern: keyof typeof SHIFT_WINDOWS;
+  off_day_indices: number[];
+};
+
+export function expandWeeklyShiftPlan(plan: MonthlyShiftWeekPlan) {
+  const offDays = new Set(plan.off_day_indices);
+  if (
+    !plan.off_day_indices.length ||
+    offDays.size !== plan.off_day_indices.length ||
+    [...offDays].some((day) => !Number.isInteger(day) || day < 0 || day > 6)
+  ) {
+    throw new Error("Choose one or more valid rest days for every week.");
+  }
+
+  return Array.from({ length: 7 }, (_, day_index) => {
+    const shift_pattern: PlannedShiftPattern = offDays.has(day_index) ? "Off" : plan.shift_pattern;
+    const window =
+      shift_pattern === "Off" ? { start: "00:00", end: "00:00" } : SHIFT_WINDOWS[shift_pattern];
+    return {
+      week_start: plan.week_start,
+      day_index,
+      shift_pattern,
+      start_time: window.start,
+      end_time: window.end,
+    };
+  });
+}
+
+export function monthWeekStarts(month: string) {
+  const [yearText, monthText] = month.split("-");
+  const year = Number(yearText);
+  const monthNumber = Number(monthText);
+  if (!/^\d{4}-\d{2}$/.test(month) || !year || monthNumber < 1 || monthNumber > 12) return [];
+  const firstDay = new Date(year, monthNumber - 1, 1, 12);
+  const lastDay = new Date(year, monthNumber, 0, 12);
+  const monday = new Date(firstDay);
+  monday.setDate(firstDay.getDate() - ((firstDay.getDay() + 6) % 7));
+  const weeks: Array<{ week_start: string; label: string }> = [];
+  while (monday <= lastDay) {
+    const sunday = new Date(monday);
+    sunday.setDate(monday.getDate() + 6);
+    const format = (date: Date) =>
+      date.toLocaleDateString(undefined, { day: "numeric", month: "short" });
+    weeks.push({
+      week_start: `${monday.getFullYear()}-${String(monday.getMonth() + 1).padStart(2, "0")}-${String(monday.getDate()).padStart(2, "0")}`,
+      label: `${format(monday)} – ${format(sunday)}`,
+    });
+    monday.setDate(monday.getDate() + 7);
+  }
+  return weeks;
+}
 
 export function lusakaParts(iso: string): { date: string; minutes: number } {
   const shifted = new Date(new Date(iso).getTime() + LUSAKA_OFFSET_MINUTES * 60_000);
@@ -76,6 +140,7 @@ export function defaultDepartmentForRole(role?: string | null): string {
     case "Admin":
     case "Manager":
     case "Supervisor":
+    case "Head of Department":
       return "Admin";
     case "Housekeeping":
       return "Housekeeping";

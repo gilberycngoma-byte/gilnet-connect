@@ -4,6 +4,7 @@ const state = vi.hoisted(() => ({
   values: new Map<string, unknown>(),
   currentUser: vi.fn(),
   getSession: vi.fn(),
+  electronBridge: null as object | null,
   from: vi.fn(),
   rpc: vi.fn(),
   channel: vi.fn(),
@@ -53,7 +54,9 @@ vi.mock("@/lib/app-preferences", () => ({
   getAppPreferences: vi.fn(() => ({ messageNotifications: false, desktopNotifications: false })),
 }));
 vi.mock("@/lib/driveBackup", () => ({ backupToSupabase: vi.fn() }));
-vi.mock("@/lib/electron", () => ({ getElectronBridge: vi.fn(() => null) }));
+vi.mock("@/lib/electron", () => ({
+  getElectronBridge: vi.fn(() => state.electronBridge),
+}));
 vi.mock("@/lib/messages.functions", () => ({ listPrivateMessages: vi.fn(async () => []) }));
 vi.mock("@/lib/privateMessages", () => ({
   isMessageSentByStaff: state.isMessageSentByStaff,
@@ -64,6 +67,8 @@ import { keys } from "@/lib/db";
 import {
   mergeCloudDelta,
   normalizeMessageReceiverForSync,
+  requestPropertyDeviceSync,
+  shouldRetainRemovedHistory,
   shouldRefreshRemoteIndex,
   synchronize,
   synchronizeNow,
@@ -102,6 +107,15 @@ describe("message receiver sync compatibility", () => {
 });
 
 describe("incremental cloud sync helpers", () => {
+  it("only syncs explicitly approved duplicate reservation removals", () => {
+    expect(shouldRetainRemovedHistory("reservations", "duplicate", new Set())).toBe(true);
+    expect(shouldRetainRemovedHistory("reservations", "duplicate", new Set(["duplicate"]))).toBe(
+      false,
+    );
+    expect(shouldRetainRemovedHistory("payments", "payment", new Set(["payment"]))).toBe(true);
+    expect(shouldRetainRemovedHistory("sales", "sale", new Set())).toBe(false);
+  });
+
   it("refreshes the remote index after expiry, invalidation, or a clock rollback", () => {
     const now = 1_000_000;
 
@@ -153,7 +167,11 @@ describe("incremental cloud sync helpers", () => {
 beforeEach(() => {
   remoteRow = defaultRemoteRow;
   state.values.clear();
+  state.electronBridge = null;
   state.nightAuditAssignee = false;
+  state.getSession.mockClear();
+  state.from.mockClear();
+  state.channel.mockClear();
   state.isMessageSentByStaff.mockReset().mockReturnValue(true);
   state.currentUser.mockReturnValue({
     property_code: propertyCode,
@@ -178,7 +196,8 @@ beforeEach(() => {
       order: () => typeof builder;
       range: () => Promise<{ data: (typeof remoteRow)[]; error: null }>;
       maybeSingle: () => Promise<{
-        data: typeof remoteRow | { user_id: string } | null;
+        data:
+          typeof remoteRow | { user_id: string } | { operational_reset_revision: number } | null;
         error: null;
       }>;
     } = {
@@ -199,6 +218,9 @@ beforeEach(() => {
         return { data: columns === "id, revision" ? [] : [remoteRow], error: null };
       },
       async maybeSingle() {
+        if (tableName === "properties") {
+          return { data: { operational_reset_revision: 0 }, error: null };
+        }
         if (tableName === "night_audit_assignees") {
           return {
             data: state.nightAuditAssignee ? { user_id: "staff-1" } : null,
@@ -222,6 +244,116 @@ beforeEach(() => {
 });
 
 describe("sync revision conflicts", () => {
+  it("signals a property-wide refresh and waits for this device's queued changes", async () => {
+    state.rpc.mockImplementation(async (name: string) => {
+      if (name === "gpm_request_property_sync") return { data: 1, error: null };
+      return { data: 2, error: null };
+    });
+    state.values.set(`gilnet_cloud250_remote_index_${propertyCode}`, []);
+    state.values.set(`gilnet_cloud250_remote_pull_at_${propertyCode}`, Date.now());
+    state.values.set(`gilnet_cloud250_remote_change_sequence_${propertyCode}`, 0);
+    state.values.set(`gilnet_cloud250_remote_synced_sequence_${propertyCode}`, 0);
+
+    await expect(requestPropertyDeviceSync()).resolves.toBe("Cloud synced");
+
+    expect(state.rpc).toHaveBeenNthCalledWith(1, "gpm_request_property_sync");
+    expect(state.rpc).toHaveBeenNthCalledWith(2, "gpm_mutate_room", {
+      p_id: "1",
+      p_payload: localChange.payload,
+      p_revision: 1,
+      p_reset_revision: 0,
+      p_deleted: false,
+    });
+    expect(state.values.get(keys.outbox(propertyCode))).toEqual({});
+  });
+
+  it("does not claim to signal devices when the property sync request fails", async () => {
+    state.rpc.mockResolvedValue({
+      data: null,
+      error: { message: "Only the Property Admin can request a property sync." },
+    });
+
+    await expect(requestPropertyDeviceSync()).rejects.toThrow(
+      "Only the Property Admin can request a property sync.",
+    );
+
+    expect(state.rpc).toHaveBeenCalledOnce();
+    expect(state.values.get(keys.outbox(propertyCode))).toEqual({ "rooms:1": localChange });
+  });
+
+  it("pushes only the signed-in property's queued records", async () => {
+    state.values.set(keys.outbox("HOTEL2"), {
+      "rooms:2": {
+        ...localChange,
+        id: "2",
+        payload: { number: "2", status: "Occupied" },
+        localKey: keys.rooms("HOTEL2"),
+      },
+    });
+    state.values.set(`gilnet_cloud250_remote_index_${propertyCode}`, []);
+    state.values.set(`gilnet_cloud250_remote_pull_at_${propertyCode}`, Date.now());
+    state.values.set(`gilnet_cloud250_remote_change_sequence_${propertyCode}`, 0);
+    state.values.set(`gilnet_cloud250_remote_synced_sequence_${propertyCode}`, 0);
+    state.rpc.mockResolvedValue({ data: 2, error: null });
+
+    await synchronizeNow();
+
+    expect(state.rpc).toHaveBeenCalledWith("gpm_mutate_room", {
+      p_id: "1",
+      p_payload: localChange.payload,
+      p_revision: 1,
+      p_reset_revision: 0,
+      p_deleted: false,
+    });
+    expect(state.values.get(keys.outbox("HOTEL2"))).toMatchObject({
+      "rooms:2": { id: "2" },
+    });
+  });
+
+  it("continues syncing other records when one record has a permanent sync error", async () => {
+    const secondChange = {
+      ...localChange,
+      id: "2",
+      payload: { number: "2", status: "Available" },
+    };
+    state.values.set(keys.outbox(propertyCode), {
+      "rooms:1": localChange,
+      "rooms:2": secondChange,
+    });
+    state.values.set(keys.revisions(propertyCode), { "rooms:1": 1, "rooms:2": 1 });
+    state.values.set(`gilnet_cloud250_remote_index_${propertyCode}`, []);
+    state.values.set(`gilnet_cloud250_remote_pull_at_${propertyCode}`, Date.now());
+    state.values.set(`gilnet_cloud250_remote_change_sequence_${propertyCode}`, 0);
+    state.values.set(`gilnet_cloud250_remote_synced_sequence_${propertyCode}`, 0);
+    state.rpc
+      .mockResolvedValueOnce({
+        data: null,
+        error: { message: "Invalid room status." },
+      })
+      .mockResolvedValueOnce({ data: 2, error: null });
+
+    await synchronize();
+
+    expect(state.rpc).toHaveBeenNthCalledWith(1, "gpm_mutate_room", {
+      p_id: "1",
+      p_payload: localChange.payload,
+      p_revision: 1,
+      p_reset_revision: 0,
+      p_deleted: false,
+    });
+    expect(state.rpc).toHaveBeenNthCalledWith(2, "gpm_mutate_room", {
+      p_id: "2",
+      p_payload: secondChange.payload,
+      p_revision: 1,
+      p_reset_revision: 0,
+      p_deleted: false,
+    });
+    expect(state.values.get(keys.outbox(propertyCode))).toEqual({ "rooms:1": localChange });
+    expect(state.values.get("gilnet_sync_status")).toBe(
+      "Pending sync · rooms: Invalid room status.",
+    );
+  });
+
   it("does not fetch cloud data while the app is in the background", async () => {
     const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
 
@@ -233,6 +365,36 @@ describe("sync revision conflicts", () => {
 
     expect(state.getSession).not.toHaveBeenCalled();
     expect(state.from).not.toHaveBeenCalled();
+  });
+
+  it("syncs queued changes while an Electron window is hidden", async () => {
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    const requestCountAtPush: number[] = [];
+    state.electronBridge = {};
+    state.values.set(`gilnet_cloud250_remote_index_${propertyCode}`, []);
+    state.values.set(`gilnet_cloud250_remote_pull_at_${propertyCode}`, Date.now());
+    state.values.set(`gilnet_cloud250_remote_change_sequence_${propertyCode}`, 0);
+    state.values.set(`gilnet_cloud250_remote_synced_sequence_${propertyCode}`, 0);
+    state.rpc.mockImplementation(async () => {
+      requestCountAtPush.push(state.from.mock.calls.length);
+      return { data: 2, error: null };
+    });
+
+    try {
+      await synchronize();
+    } finally {
+      visibility.mockRestore();
+    }
+
+    expect(state.rpc).toHaveBeenCalledWith("gpm_mutate_room", {
+      p_id: "1",
+      p_payload: localChange.payload,
+      p_revision: 1,
+      p_reset_revision: 0,
+      p_deleted: false,
+    });
+    expect(requestCountAtPush).toEqual([1]);
+    expect(state.values.get(keys.outbox(propertyCode))).toEqual({});
   });
 
   it("allows an explicit push while the app is in the background", async () => {
@@ -253,6 +415,7 @@ describe("sync revision conflicts", () => {
       p_id: "1",
       p_payload: localChange.payload,
       p_revision: 1,
+      p_reset_revision: 0,
       p_deleted: false,
     });
     expect(state.values.get(keys.outbox(propertyCode))).toEqual({});
@@ -268,7 +431,7 @@ describe("sync revision conflicts", () => {
 
     expect(state.values.get(keys.outbox(propertyCode))).toEqual({ "rooms:1": localChange });
     expect(state.values.get("gilnet_sync_status")).toBe("Sign in again to sync changes.");
-    expect(state.from).not.toHaveBeenCalled();
+    expect(state.from).not.toHaveBeenCalledWith("operation_rows");
     expect(state.rpc).not.toHaveBeenCalled();
   });
 
@@ -312,10 +475,12 @@ describe("sync revision conflicts", () => {
       p_id: "1",
       p_payload: localChange.payload,
       p_revision: 1,
+      p_reset_revision: 0,
       p_deleted: false,
     });
     expect(state.values.get(keys.outbox(propertyCode))).toEqual({});
-    expect(state.from).not.toHaveBeenCalled();
+    expect(state.from).toHaveBeenCalledWith("properties");
+    expect(state.from).not.toHaveBeenCalledWith("operation_rows");
   });
 
   it("lets Front Desk push room and Night Audit changes", async () => {
@@ -359,6 +524,7 @@ describe("sync revision conflicts", () => {
       p_id: "1",
       p_payload: localChange.payload,
       p_revision: 1,
+      p_reset_revision: 0,
       p_deleted: false,
     });
     expect(state.rpc).toHaveBeenCalledWith("gpm_mutate", {
@@ -366,6 +532,7 @@ describe("sync revision conflicts", () => {
       p_id: "audit-1",
       p_payload: auditChange.payload,
       p_revision: 0,
+      p_reset_revision: 0,
       p_deleted: false,
     });
     expect(state.values.get(keys.outbox(propertyCode))).toEqual({});
@@ -452,6 +619,7 @@ describe("sync revision conflicts", () => {
       p_id: "audit-1",
       p_payload: auditChange.payload,
       p_revision: 0,
+      p_reset_revision: 0,
       p_deleted: false,
     });
     expect(state.values.get(keys.outbox(propertyCode))).toEqual({});
@@ -486,6 +654,7 @@ describe("sync revision conflicts", () => {
         p_id: "maintenance-1",
         p_payload: { ...maintenanceRequest, property_code: propertyCode },
         p_revision: 0,
+        p_reset_revision: 0,
         p_deleted: false,
       }),
     );
@@ -527,6 +696,7 @@ describe("sync revision conflicts", () => {
       p_id: "menu-1",
       p_payload: { ...menuItem, property_code: propertyCode },
       p_revision: 0,
+      p_reset_revision: 0,
       p_deleted: false,
     });
     expect(state.rpc).toHaveBeenCalledWith("gpm_mutate", {
@@ -534,6 +704,7 @@ describe("sync revision conflicts", () => {
       p_id: "sale-1",
       p_payload: { ...sale, property_code: propertyCode },
       p_revision: 0,
+      p_reset_revision: 0,
       p_deleted: false,
     });
     expect(state.rpc).toHaveBeenCalledWith("gpm_mutate", {
@@ -541,6 +712,7 @@ describe("sync revision conflicts", () => {
       p_id: "movement-1",
       p_payload: stockMovement,
       p_revision: 0,
+      p_reset_revision: 0,
       p_deleted: false,
     });
     expect(state.rpc).toHaveBeenCalledWith("gpm_mutate", {
@@ -548,6 +720,7 @@ describe("sync revision conflicts", () => {
       p_id: "handover-1",
       p_payload: { ...cashHandover, property_code: propertyCode },
       p_revision: 0,
+      p_reset_revision: 0,
       p_deleted: false,
     });
   });
@@ -642,6 +815,7 @@ describe("sync revision conflicts", () => {
       p_id: "guest-1",
       p_payload: guestChange.payload,
       p_revision: 0,
+      p_reset_revision: 0,
       p_deleted: false,
     });
     expect(state.rpc).toHaveBeenCalledWith("gpm_mutate", {
@@ -649,6 +823,7 @@ describe("sync revision conflicts", () => {
       p_id: "sale-1",
       p_payload: saleChange.payload,
       p_revision: 0,
+      p_reset_revision: 0,
       p_deleted: false,
     });
     expect(state.values.get(keys.outbox(propertyCode))).toEqual({});
@@ -945,6 +1120,7 @@ describe("sync revision conflicts", () => {
         notes: "Updated on another device",
       },
       p_revision: 2,
+      p_reset_revision: 0,
       p_deleted: false,
     });
     expect(state.values.get(keys.outbox(propertyCode))).toEqual({});

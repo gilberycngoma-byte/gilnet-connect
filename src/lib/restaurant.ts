@@ -689,6 +689,129 @@ export function settleTableOrders(
   });
   return { table_number: table, total, method, settled_at: settledAt };
 }
+export function splitTableOrder(
+  orderId: string,
+  selections: Array<{ item_index: number; quantity: number }>,
+  method: Exclude<SaleMethod, "Pending">,
+  confirmedGuestName = "",
+) {
+  const session = getCurrentUser();
+  if (!session || !can(session.role, "restaurant")) {
+    throw new Error("You cannot split table orders.");
+  }
+  const sales = read<Sale[]>(keys.sales(session.property_code), []);
+  const sale = sales.find((item) => item.id === orderId);
+  if (!sale?.table_number || sale.method !== "Pending") {
+    throw new Error("This order is not part of an active table bill.");
+  }
+  assertFinancialDateOpen(session.property_code, sale.date ?? sale.created_at);
+  if (!selections.length) throw new Error("Choose at least one item quantity to settle.");
+
+  const selectedQuantities = new Map<number, number>();
+  for (const selection of selections) {
+    if (
+      !Number.isInteger(selection.item_index) ||
+      selection.item_index < 0 ||
+      selection.item_index >= sale.items.length ||
+      selectedQuantities.has(selection.item_index) ||
+      !Number.isInteger(selection.quantity) ||
+      selection.quantity < 1 ||
+      selection.quantity > sale.items[selection.item_index].quantity
+    ) {
+      throw new Error("Choose valid item quantities from this order.");
+    }
+    selectedQuantities.set(selection.item_index, selection.quantity);
+  }
+
+  const selectedItems = sale.items.flatMap((item, index) => {
+    const quantity = selectedQuantities.get(index);
+    return quantity ? [{ ...item, quantity }] : [];
+  });
+  const remainingItems = sale.items.flatMap((item, index) => {
+    const quantity = item.quantity - (selectedQuantities.get(index) ?? 0);
+    return quantity ? [{ ...item, quantity }] : [];
+  });
+
+  if (method === "Room Charge") {
+    const roomNumber = sale.room_number;
+    const reservationId = sale.reservation_id;
+    const activeRoom = roomNumber ? occupied(session.property_code, roomNumber) : undefined;
+    const reservation = read<Reservation[]>(keys.reservations(session.property_code), []).find(
+      (entry) => entry.id === reservationId,
+    );
+    if (
+      !roomNumber ||
+      !reservationId ||
+      activeRoom?.reservationId !== reservationId ||
+      !reservation ||
+      reservation.status !== "Confirmed Check-In" ||
+      reservation.room_number !== roomNumber ||
+      !confirmedGuestMatches(reservation, confirmedGuestName)
+    ) {
+      throw new Error("Confirm the active guest or group name before charging the room.");
+    }
+  }
+
+  const settledAt = new Date().toISOString();
+  const settledTotal = method === "Complimentary" ? 0 : orderTotal(selectedItems);
+  let receiptNo = sale.receipt_no ?? sale.id;
+  let nextSales: Sale[];
+
+  if (remainingItems.length) {
+    const property = read<Property | null>(keys.property(session.property_code), null);
+    const usedReceiptNumbers = [
+      ...read<Reservation[]>(keys.reservations(session.property_code), []).map(
+        (reservation) => reservation.receipt_no,
+      ),
+      ...sales.map((existingSale) => existingSale.receipt_no),
+    ];
+    receiptNo = nextReceiptNo(property?.name ?? session.property_code, usedReceiptNumbers);
+    const settledSale: Sale = {
+      ...sale,
+      id: uid(),
+      items: selectedItems,
+      total: settledTotal,
+      method,
+      created_at: settledAt,
+      staff: session.user_name,
+      receipt_no: receiptNo,
+      order_status: "Paid",
+      table_closed_at: settledAt,
+      comments: `Split from ${sale.receipt_no ?? sale.id}.`,
+    };
+    const remainingSale = { ...sale, items: remainingItems, total: orderTotal(remainingItems) };
+    nextSales = sales.flatMap((item) =>
+      item.id === sale.id ? [remainingSale, settledSale] : [item],
+    );
+  } else {
+    nextSales = sales.map((item) =>
+      item.id === sale.id
+        ? {
+            ...sale,
+            items: selectedItems,
+            total: settledTotal,
+            method,
+            order_status: "Paid",
+            table_closed_at: settledAt,
+          }
+        : item,
+    );
+  }
+
+  write(keys.sales(session.property_code), nextSales);
+  recordActivity(`Table order items settled: Table ${sale.table_number}`, {
+    roomNumber: sale.room_number,
+    amount: settledTotal,
+  });
+  const remainingTotal = remainingItems.length ? orderTotal(remainingItems) : 0;
+  return {
+    table_number: sale.table_number,
+    total: settledTotal,
+    remaining_total: remainingTotal,
+    receipt_no: receiptNo,
+    settled_at: settledAt,
+  };
+}
 export function transferTableOrders(fromTable: string, toTable: string) {
   const session = getCurrentUser();
   if (!session || !can(session.role, "restaurant")) {
@@ -761,6 +884,47 @@ export function updateSale(id: string, patch: Partial<Sale>) {
   );
   recordActivity("Sale updated", { roomNumber: sale.room_number });
 }
+export function correctSaleAmount(id: string, prices: number[], reason: string) {
+  const session = getCurrentUser();
+  if (!session || (!can(session.role, "sale_price_edit") && !can(session.role, "sale_edit"))) {
+    throw new Error("You cannot correct sale amounts.");
+  }
+  const note = reason.trim();
+  if (note.length < 3 || note.length > 500) {
+    throw new Error("Enter a correction reason between 3 and 500 characters.");
+  }
+  const sales = read<Sale[]>(keys.sales(session.property_code), []);
+  const sale = sales.find((item) => item.id === id);
+  if (!sale) throw new Error("Sale not found.");
+  if (
+    prices.length !== sale.items.length ||
+    prices.some((price) => !Number.isFinite(price) || price < 0)
+  ) {
+    throw new Error("Enter a valid non-negative price for every sale item.");
+  }
+  if (prices.every((price, index) => price === sale.items[index].price)) {
+    throw new Error("Change at least one item price before saving.");
+  }
+  assertFinancialDateOpen(session.property_code, sale.date ?? sale.created_at);
+  const items = sale.items.map((item, index) => ({ ...item, price: prices[index] }));
+  const total = sale.method === "Complimentary" ? 0 : orderTotal(items);
+  const correctionNote = `Amount correction by ${session.user_name} (${session.role}) at ${new Date().toISOString()}: ${note}`;
+  const updated: Sale = {
+    ...sale,
+    items,
+    total,
+    comments: [sale.comments?.trim(), correctionNote].filter(Boolean).join("\n"),
+  };
+  write(
+    keys.sales(session.property_code),
+    sales.map((item) => (item.id === id ? updated : item)),
+  );
+  recordActivity(`Sale amount corrected from ${sale.total} to ${total}: ${note}`, {
+    roomNumber: sale.room_number,
+    amount: total,
+  });
+  return updated;
+}
 export function deleteSale(id: string) {
   const s = getCurrentUser();
   if (!s || !can(s.role, "sale_edit"))
@@ -778,6 +942,79 @@ export function deleteSale(id: string) {
     sales.filter((x) => x.id !== id),
   );
   if (sale) recordActivity("Sale deleted", { roomNumber: sale.room_number, amount: sale.total });
+}
+export function refundNightAuditSale(id: string, reason: string) {
+  const session = getCurrentUser();
+  if (!session || !can(session.role, "night_audit"))
+    throw new Error("Night Audit access is required to refund a sale.");
+  const note = reason.trim();
+  if (note.length < 5 || note.length > 500)
+    throw new Error("Enter a refund reason between 5 and 500 characters.");
+
+  const sales = read<Sale[]>(keys.sales(session.property_code), []);
+  const sale = sales.find((item) => item.id === id);
+  if (!sale) throw new Error("Sale not found; refresh the audit and try again.");
+  if (sale.method === "Room Charge" || sale.method === "Pending" || sale.method === "Complimentary")
+    throw new Error("Only paid restaurant sales can be refunded from Night Audit.");
+  assertFinancialDateOpen(session.property_code, sale.date ?? sale.created_at);
+  applyInventoryDeltas(
+    session.property_code,
+    inventoryDeltas(sale.items, read<MenuItem[]>(keys.menu(session.property_code), []), 1),
+  );
+
+  const payments = read<PaymentRecord[]>(keys.payments(session.property_code), []);
+  const refund: PaymentRecord = {
+    id: uid(),
+    property_code: session.property_code,
+    guest_id: sale.reservation_id ?? sale.room_number ?? "walk-in",
+    ...(sale.reservation_id ? { reservation_id: sale.reservation_id } : {}),
+    guest_name: sale.room_number ? `Room ${sale.room_number}` : "Walk-in guest",
+    room_number: sale.room_number ?? "",
+    amount: -Math.round(sale.total * 100) / 100,
+    method: sale.method,
+    date: new Date().toISOString(),
+    received_by: session.user_name,
+    correction_id: uid(),
+    correction_of: sale.id,
+    correction_type: "refund",
+    correction_reason: note,
+  };
+  write(
+    keys.sales(session.property_code),
+    sales.filter((item) => item.id !== id),
+  );
+  write(keys.payments(session.property_code), [refund, ...payments]);
+  recordActivity(`Night Audit restaurant sale refunded (${sale.id}): ${note}`, {
+    roomNumber: sale.room_number,
+    amount: sale.total,
+  });
+  return refund;
+}
+
+export function cancelNightAuditSale(id: string, reason: string) {
+  const session = getCurrentUser();
+  if (!session || !can(session.role, "night_audit"))
+    throw new Error("Night Audit access is required to cancel a sale entry.");
+  const note = reason.trim();
+  if (note.length < 5 || note.length > 500)
+    throw new Error("Enter a cancellation reason between 5 and 500 characters.");
+  const sales = read<Sale[]>(keys.sales(session.property_code), []);
+  const sale = sales.find((item) => item.id === id);
+  if (!sale) throw new Error("Sale not found; refresh the audit and try again.");
+  assertFinancialDateOpen(session.property_code, sale.date ?? sale.created_at);
+  applyInventoryDeltas(
+    session.property_code,
+    inventoryDeltas(sale.items, read<MenuItem[]>(keys.menu(session.property_code), []), 1),
+  );
+  write(
+    keys.sales(session.property_code),
+    sales.filter((item) => item.id !== id),
+  );
+  recordActivity(`Night Audit sale entry cancelled (${sale.id}): ${note}`, {
+    roomNumber: sale.room_number,
+    amount: sale.total,
+  });
+  return sale;
 }
 export function roomFolio(reservation: Reservation, sales: Sale[]) {
   return (

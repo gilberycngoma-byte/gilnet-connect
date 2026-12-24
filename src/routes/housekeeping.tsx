@@ -6,13 +6,15 @@ import { AppShell } from "@/components/gpm/AppShell";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { useSession } from "@/lib/auth";
+import { can, useSession } from "@/lib/auth";
 import { keys, uid, useStored, write } from "@/lib/db";
 import {
   ASSIGNABLE_TASKS,
   inspectRoomCleaningTasks,
+  isRoomCleaningTask,
   partitionHousekeepingTasks,
   ROOM_TASKS,
+  tasksAssignedToHousekeeper,
 } from "@/lib/housekeepingTaskState";
 import { money } from "@/lib/payments";
 import { roomsWithActiveReservations } from "@/lib/room-occupancy";
@@ -47,7 +49,12 @@ type KanbanColumn = {
 const COLUMNS: KanbanColumn[] = [
   { title: "Dirty", status: "Dirty", tone: "bg-amber-50 border-amber-200" },
   { title: "Cleaning", status: "Cleaning", tone: "bg-sky-50 border-sky-200" },
-  { title: "Inspected", status: "Inspected", tone: "bg-violet-50 border-violet-200" },
+  {
+    title: "Ready for inspection",
+    status: "Ready for Inspection",
+    tone: "bg-violet-50 border-violet-200",
+  },
+  { title: "Inspected", status: "Inspected", tone: "bg-emerald-50 border-emerald-200" },
   { title: "Vacant", status: "Available", tone: "bg-emerald-50 border-emerald-200" },
   { title: "Maintenance", status: "Out of Order", tone: "bg-red-50 border-red-200" },
 ];
@@ -108,7 +115,7 @@ function Housekeeping() {
   const lostFound = useStored<LostFoundItem[]>(keys.lostFound(code), []);
   const menu = useStored<MenuItem[]>(keys.menu(code), []);
   const [search, setSearch] = useState("");
-  const [taskRoom, setTaskRoom] = useState("");
+  const [selectedTaskRooms, setSelectedTaskRooms] = useState<string[]>([]);
   const [taskText, setTaskText] = useState<HousekeepingTask["task"]>("Clean Room");
   const [assignedTo, setAssignedTo] = useState("");
   const [priority, setPriority] = useState<Priority>("Medium");
@@ -162,6 +169,12 @@ function Housekeeping() {
     ...(session?.role === "Housekeeping" && session.user_name ? [session.user_name] : []),
   ].filter((name, index, names) => names.indexOf(name) === index);
   const { active: activeTasks, archived: archivedTasks } = partitionHousekeepingTasks(tasks);
+  const isHousekeeper = session?.role === "Housekeeping";
+  const canAssignTasks = can(session?.role, "room_admin");
+  const canInspectTasks = canAssignTasks || session?.role === "Front Desk Supervisor";
+  const visibleTasks = isHousekeeper
+    ? tasksAssignedToHousekeeper(activeTasks, session.user_name)
+    : activeTasks;
   const displayRooms = useMemo(
     () => roomsWithActiveReservations(rooms, reservations),
     [rooms, reservations],
@@ -186,13 +199,44 @@ function Housekeeping() {
     [displayRooms, reservations],
   );
   const selectedWorkRoom = occupiedRooms.find((entry) => entry.room.number === workRoom);
+  const occupiedRoomNumbers = new Set(occupiedRooms.map(({ room }) => room.number));
+  const assignableRooms = displayRooms.filter((room) => room.status !== "Out of Order");
+  const readyRooms = displayRooms.filter(
+    (room) =>
+      (room.status === "Inspected" || room.status === "Available") &&
+      !occupiedRoomNumbers.has(room.number),
+  );
+  const frontDeskRooms = displayRooms.filter(
+    (room) =>
+      room.status !== "Out of Order" &&
+      room.status !== "Occupied" &&
+      !occupiedRoomNumbers.has(room.number),
+  );
+  const tasksToday = tasks.filter((task) => task.created_at.slice(0, 10) === localDate());
+  const completedTasksToday = tasksToday.filter(
+    (task) => task.status === "Done" || task.status === "Inspected",
+  ).length;
+  const checkoutsToday = occupiedRooms.filter((entry) => entry.stayType === "Check-out").length;
+  const stayoversToday = occupiedRooms.length - checkoutsToday;
+  const vacantRooms = displayRooms.filter(
+    (room) => !occupiedRoomNumbers.has(room.number) && room.status !== "Out of Order",
+  ).length;
 
   const setRoomStatus = (roomNumber: string, status: RoomStatus) => {
+    const isInspectionDecision = status === "Inspected" || status === "Available";
+    if (isInspectionDecision && !canInspectTasks) {
+      toast.error("Only a supervisor can pass inspection or mark a room vacant.");
+      return;
+    }
+    if (!isInspectionDecision && !isHousekeeper && !canAssignTasks && !canInspectTasks) {
+      toast.error("Housekeeping staff or a supervisor must update room cleaning status.");
+      return;
+    }
     write(
       keys.rooms(code),
       rooms.map((room) => (room.number === roomNumber ? { ...room, status } : room)),
     );
-    if (status === "Available") {
+    if (status === "Inspected" || status === "Available") {
       const completedAt = new Date().toISOString();
       const updatedTasks = inspectRoomCleaningTasks(tasks, roomNumber, completedAt);
       if (updatedTasks.some((task, index) => task !== tasks[index])) {
@@ -202,39 +246,91 @@ function Housekeeping() {
   };
 
   const addTask = () => {
-    if (!taskRoom.trim() || !assignedTo.trim()) return;
-    const task: HousekeepingTask = {
+    const roomNumbers = selectedTaskRooms.filter((number) =>
+      assignableRooms.some((room) => room.number === number),
+    );
+    if (!roomNumbers.length || !assignedTo.trim()) {
+      toast.error("Select at least one room and a housekeeper.");
+      return;
+    }
+    const createdAt = new Date().toISOString();
+    const newTasks: HousekeepingTask[] = roomNumbers.map((room_number) => ({
       id: uid(),
       property_code: code,
-      room_number: taskRoom.trim(),
+      room_number,
       task: taskText,
       assigned_to: assignedTo.trim(),
       status: "Reported",
       priority,
-      created_at: new Date().toISOString(),
-    };
-    write(keys.housekeepingTasks(code), [task, ...tasks]);
-    setTaskRoom("");
+      created_at: createdAt,
+    }));
+    write(keys.housekeepingTasks(code), [...newTasks, ...tasks]);
+    setSelectedTaskRooms([]);
     setAssignedTo("");
-    toast.success("Housekeeping task assigned");
+    toast.success(
+      `Assigned ${taskText} to ${newTasks.length} room${newTasks.length === 1 ? "" : "s"}`,
+    );
   };
 
   const updateTask = (id: string, status: HousekeepingTask["status"]) => {
-    write(
-      keys.housekeepingTasks(code),
-      tasks.map((task) =>
-        task.id === id
-          ? {
-              ...task,
-              status,
-              done_at:
-                status === "Done" || status === "Inspected"
-                  ? new Date().toISOString()
-                  : task.done_at,
-            }
-          : task,
-      ),
+    const task = tasks.find((item) => item.id === id);
+    if (!task) return;
+    const ownsTask =
+      isHousekeeper &&
+      task.assigned_to.trim().toLocaleLowerCase() ===
+        (session?.user_name ?? "").trim().toLocaleLowerCase();
+    if (
+      (status === "Inspected" && !canInspectTasks) ||
+      (status !== "Inspected" && !canAssignTasks && !ownsTask && !canInspectTasks)
+    ) {
+      toast.error("You do not have permission to change this housekeeping task.");
+      return;
+    }
+    const completedAt = new Date().toISOString();
+    const updatedTasks = tasks.map((item) =>
+      item.id === id
+        ? {
+            ...item,
+            status,
+            done_at:
+              status === "Reported"
+                ? null
+                : status === "Done" || status === "Inspected"
+                  ? completedAt
+                  : item.done_at,
+          }
+        : item,
     );
+    write(keys.housekeepingTasks(code), updatedTasks);
+    if (isRoomCleaningTask(task.task) && !occupiedRoomNumbers.has(task.room_number)) {
+      const room = rooms.find((item) => item.number === task.room_number);
+      if (status === "In Progress" && room?.status === "Dirty") {
+        setRoomStatus(task.room_number, "Cleaning");
+      } else if (status === "Done") {
+        const unfinishedCleaningTasks = updatedTasks.filter(
+          (item) =>
+            item.room_number === task.room_number &&
+            isRoomCleaningTask(item.task) &&
+            item.status !== "Done" &&
+            item.status !== "Inspected",
+        );
+        if (!unfinishedCleaningTasks.length) {
+          setRoomStatus(task.room_number, "Ready for Inspection");
+        }
+      } else if (status === "Reported") {
+        setRoomStatus(task.room_number, "Cleaning");
+      } else if (status === "Inspected") {
+        const uninspectedCleaningTasks = updatedTasks.filter(
+          (item) =>
+            item.room_number === task.room_number &&
+            isRoomCleaningTask(item.task) &&
+            item.status !== "Inspected",
+        );
+        if (!uninspectedCleaningTasks.length) {
+          setRoomStatus(task.room_number, "Inspected");
+        }
+      }
+    }
   };
 
   const addLostFound = () => {
@@ -343,7 +439,26 @@ function Housekeeping() {
         </div>
       </div>
 
-      <div className="grid gap-3 overflow-x-auto lg:grid-cols-5">
+      <div className="mb-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+        {[
+          { label: "Check-outs", value: checkoutsToday, tone: "text-red-600" },
+          { label: "Stayovers / service", value: stayoversToday, tone: "text-amber-600" },
+          { label: "Vacant rooms", value: vacantRooms, tone: "text-emerald-600" },
+          {
+            label: "Tasks completed today",
+            value: `${completedTasksToday} / ${tasksToday.length}`,
+            tone: "text-primary",
+          },
+          { label: "Ready to sell", value: readyRooms.length, tone: "text-emerald-600" },
+        ].map((item) => (
+          <article key={item.label} className="rounded-xl border bg-card p-4 shadow-sm">
+            <p className={`text-2xl font-bold ${item.tone}`}>{item.value}</p>
+            <p className="text-xs text-muted-foreground">{item.label}</p>
+          </article>
+        ))}
+      </div>
+
+      <div className="grid gap-3 overflow-x-auto lg:grid-cols-6">
         {COLUMNS.map((column) => {
           const columnRooms = filteredRooms.filter((room) => room.status === column.status);
           return (
@@ -364,7 +479,7 @@ function Housekeeping() {
                     <p className="mt-1 text-xs text-muted-foreground">
                       {room.type} · {room.floor ?? "Floor 1"}
                     </p>
-                    {room.status === "Dirty" && (
+                    {room.status === "Dirty" && (isHousekeeper || canAssignTasks) && (
                       <Button
                         size="sm"
                         className="mt-3 w-full"
@@ -373,25 +488,57 @@ function Housekeeping() {
                         Start Cleaning
                       </Button>
                     )}
-                    {room.status === "Cleaning" && (
+                    {room.status === "Cleaning" && (isHousekeeper || canAssignTasks) && (
                       <Button
                         size="sm"
                         variant="outline"
                         className="mt-3 w-full"
-                        onClick={() => setRoomStatus(room.number, "Inspected")}
+                        onClick={() => setRoomStatus(room.number, "Ready for Inspection")}
                       >
-                        <ClipboardCheck className="h-4 w-4" /> Done
+                        <ClipboardCheck className="h-4 w-4" /> Request inspection
                       </Button>
                     )}
-                    {room.status === "Inspected" && (
-                      <Button
-                        size="sm"
-                        className="mt-3 w-full"
-                        onClick={() => setRoomStatus(room.number, "Available")}
-                      >
-                        <CheckCircle2 className="h-4 w-4" /> Inspect / Vacant
-                      </Button>
+                    {room.status === "Cleaning" && !isHousekeeper && !canAssignTasks && (
+                      <p className="mt-3 text-xs text-muted-foreground">Cleaning in progress.</p>
                     )}
+                    {room.status === "Ready for Inspection" && canInspectTasks && (
+                      <div className="mt-3 grid gap-2">
+                        <Button
+                          size="sm"
+                          className="w-full"
+                          onClick={() => setRoomStatus(room.number, "Inspected")}
+                        >
+                          <ClipboardCheck className="h-4 w-4" /> Pass inspection
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="w-full"
+                          onClick={() => setRoomStatus(room.number, "Cleaning")}
+                        >
+                          Fail · Return to cleaning
+                        </Button>
+                      </div>
+                    )}
+                    {room.status === "Ready for Inspection" && !canInspectTasks && (
+                      <p className="mt-3 text-xs font-medium text-violet-700">
+                        Waiting for supervisor inspection.
+                      </p>
+                    )}
+                    {room.status === "Inspected" &&
+                      (canInspectTasks ? (
+                        <Button
+                          size="sm"
+                          className="mt-3 w-full"
+                          onClick={() => setRoomStatus(room.number, "Available")}
+                        >
+                          <CheckCircle2 className="h-4 w-4" /> Mark vacant
+                        </Button>
+                      ) : (
+                        <p className="mt-3 text-xs font-medium text-emerald-700">
+                          Passed inspection · Ready to sell
+                        </p>
+                      ))}
                     {room.status === "Out of Order" && (
                       <p className="mt-3 text-xs text-muted-foreground">
                         Maintenance must release this room before cleaning.
@@ -407,6 +554,48 @@ function Housekeeping() {
           );
         })}
       </div>
+
+      <section className="mt-6 rounded-2xl border bg-card p-5">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 className="font-bold">Front Desk · Ready to Sell</h2>
+            <p className="mt-1 text-sm text-muted-foreground">
+              Rooms become ready only after a supervisor passes inspection.
+            </p>
+          </div>
+          <span className="rounded-full bg-emerald-100 px-3 py-1 text-xs font-semibold text-emerald-800">
+            {readyRooms.length} ready
+          </span>
+        </div>
+        <div className="mt-4 grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+          {frontDeskRooms.map((room) => {
+            const ready = room.status === "Inspected" || room.status === "Available";
+            return (
+              <article
+                key={room.number}
+                className={`rounded-xl border p-3 ${ready ? "border-emerald-300 bg-emerald-50" : "border-red-200 bg-red-50"}`}
+              >
+                <p className="font-semibold">Room {room.number}</p>
+                <p
+                  className={`mt-1 text-xs font-bold ${ready ? "text-emerald-700" : "text-red-700"}`}
+                >
+                  {ready ? "READY TO SELL" : "NOT READY"}
+                </p>
+                <p className="mt-1 text-xs text-muted-foreground">
+                  {ready
+                    ? "Passed inspection"
+                    : room.status === "Ready for Inspection"
+                      ? "Waiting for inspection"
+                      : room.status}
+                </p>
+              </article>
+            );
+          })}
+          {!frontDeskRooms.length && (
+            <p className="text-sm text-muted-foreground">No vacant rooms are available to sell.</p>
+          )}
+        </div>
+      </section>
 
       <section className="mt-8 rounded-2xl border bg-card p-5">
         <div className="flex flex-wrap items-start justify-between gap-3">
@@ -445,7 +634,7 @@ function Housekeeping() {
           )}
         </div>
         <div className="mt-6 grid gap-5 lg:grid-cols-2">
-          <div className="space-y-3">
+          <div className="space-y-4">
             <div className="grid gap-3 sm:grid-cols-2">
               <div>
                 <Label htmlFor="report-room">Assigned room</Label>
@@ -517,19 +706,27 @@ function Housekeeping() {
               </div>
             </div>
             {selectedWorkRoom && (
-              <p className="rounded-lg bg-muted p-3 text-sm">
-                Room {workRoom} is a <b>{selectedWorkRoom.stayType}</b> today.
+              <p className="rounded-xl border border-primary/20 bg-primary/5 p-3 text-sm">
+                Selected: <b>Room {workRoom}</b> · {selectedWorkRoom.stayType} today
               </p>
             )}
-            <fieldset>
-              <legend className="mb-2 text-sm font-medium">
-                Completed work (tick each task done)
-              </legend>
+            <fieldset className="rounded-xl border bg-background p-4">
+              <legend className="px-2 text-sm font-semibold">Completed work</legend>
+              <p className="mb-3 text-xs text-muted-foreground">
+                Tick each task completed in this room.
+                {completedTasks.length ? ` ${completedTasks.length} selected.` : ""}
+              </p>
               <div className="grid gap-2 sm:grid-cols-2">
                 {ROOM_TASKS.map((item) => (
-                  <label key={item} className="flex items-center gap-2 text-sm">
+                  <label
+                    key={item}
+                    className={`flex min-h-11 cursor-pointer items-start gap-2 rounded-lg border p-3 text-sm transition-colors hover:bg-muted/50 ${
+                      completedTasks.includes(item) ? "border-primary/50 bg-primary/5" : ""
+                    }`}
+                  >
                     <input
                       type="checkbox"
+                      className="mt-0.5 h-4 w-4 shrink-0 accent-primary"
                       checked={completedTasks.includes(item)}
                       onChange={(event) =>
                         setCompletedTasks((current) =>
@@ -544,22 +741,26 @@ function Housekeeping() {
                 ))}
               </div>
             </fieldset>
-            <Button onClick={saveShiftReport} disabled={!workRoom}>
+            <Button className="w-full sm:w-auto" onClick={saveShiftReport} disabled={!workRoom}>
               Save room shift report
             </Button>
           </div>
           <div className="space-y-5">
-            <fieldset>
-              <legend className="mb-2 text-sm font-medium">
-                Room amenities stocked (select quantity)
-              </legend>
+            <fieldset className="rounded-xl border bg-background p-4">
+              <legend className="px-2 text-sm font-semibold">Room amenities stocked</legend>
+              <p className="mb-3 text-xs text-muted-foreground">
+                Select the quantity left in the room.
+              </p>
               <div className="grid gap-2 sm:grid-cols-2">
                 {ROOM_AMENITIES.map((item) => (
-                  <label key={item} className="flex items-center justify-between gap-2 text-sm">
-                    {item}
+                  <label
+                    key={item}
+                    className="flex min-h-11 items-center justify-between gap-3 rounded-lg border px-3 py-2 text-sm"
+                  >
+                    <span className="min-w-0">{item}</span>
                     <select
                       aria-label={`${item} quantity`}
-                      className="h-8 rounded-md border bg-background px-2"
+                      className="h-9 w-36 shrink-0 rounded-md border bg-background px-2 text-sm"
                       value={amenityQuantities[item] ?? 0}
                       onChange={(event) =>
                         setAmenityQuantities((current) => ({
@@ -578,12 +779,13 @@ function Housekeeping() {
                 ))}
               </div>
             </fieldset>
-            <fieldset>
-              <legend className="mb-2 text-sm font-medium">
-                Minibar check (items to review at Front Desk)
-              </legend>
+            <fieldset className="rounded-xl border bg-background p-4">
+              <legend className="px-2 text-sm font-semibold">Minibar check</legend>
+              <p className="mb-3 text-xs text-muted-foreground">
+                Record consumed quantities for Front Desk review.
+              </p>
               {!menu.some((item) => item.is_minibar) ? (
-                <p className="text-sm text-muted-foreground">
+                <p className="rounded-lg bg-muted/50 p-3 text-sm text-muted-foreground">
                   No minibar items are configured in menu and stock.
                 </p>
               ) : (
@@ -593,15 +795,18 @@ function Housekeeping() {
                     .map((item) => (
                       <label
                         key={item.id}
-                        className="flex items-center justify-between gap-2 text-sm"
+                        className="flex min-h-14 items-center justify-between gap-3 rounded-lg border px-3 py-2 text-sm"
                       >
-                        <span>
-                          {item.name} · {money(item.price)}
-                          {item.stock != null ? ` · stock ${item.stock}` : ""}
+                        <span className="min-w-0">
+                          <span className="block truncate font-medium">{item.name}</span>
+                          <span className="block text-xs text-muted-foreground">
+                            {money(item.price)}
+                            {item.stock != null ? ` · stock ${item.stock}` : ""}
+                          </span>
                         </span>
                         <Input
                           aria-label={`${item.name} consumed quantity`}
-                          className="h-8 w-20"
+                          className="h-9 w-20 shrink-0"
                           type="number"
                           min="0"
                           step="1"
@@ -618,34 +823,45 @@ function Housekeeping() {
                 </div>
               )}
             </fieldset>
-            <fieldset>
-              <legend className="mb-2 text-sm font-medium">Missing or damaged room items</legend>
+            <fieldset className="rounded-xl border bg-background p-4">
+              <legend className="px-2 text-sm font-semibold">Missing or damaged items</legend>
+              <p className="mb-3 text-xs text-muted-foreground">
+                Leave items set to OK unless something needs attention.
+              </p>
               <div className="grid gap-2 sm:grid-cols-2">
-                {ROOM_INVENTORY.map((item) => (
-                  <label key={item} className="flex items-center justify-between gap-2 text-sm">
-                    {item}
-                    <select
-                      aria-label={`${item} condition`}
-                      className="h-8 rounded-md border bg-background px-2"
-                      value={roomIssueStatuses[item] ?? ""}
-                      onChange={(event) =>
-                        setRoomIssueStatuses((current) => ({
-                          ...current,
-                          [item]: event.target.value as "" | "Damaged" | "Missing",
-                        }))
-                      }
+                {ROOM_INVENTORY.map((item) => {
+                  const condition = roomIssueStatuses[item] ?? "";
+                  return (
+                    <label
+                      key={item}
+                      className="flex min-h-11 items-center justify-between gap-3 rounded-lg border px-3 py-2 text-sm"
                     >
-                      <option value="">OK</option>
-                      <option value="Damaged">Damaged</option>
-                      <option value="Missing">Missing</option>
-                    </select>
-                  </label>
-                ))}
+                      <span className="min-w-0">{item}</span>
+                      <select
+                        aria-label={`${item} condition`}
+                        className={`h-9 w-32 shrink-0 rounded-md border bg-background px-2 text-sm ${
+                          condition ? "border-amber-500 text-amber-700" : ""
+                        }`}
+                        value={condition}
+                        onChange={(event) =>
+                          setRoomIssueStatuses((current) => ({
+                            ...current,
+                            [item]: event.target.value as "" | "Damaged" | "Missing",
+                          }))
+                        }
+                      >
+                        <option value="">OK</option>
+                        <option value="Damaged">Damaged</option>
+                        <option value="Missing">Missing</option>
+                      </select>
+                    </label>
+                  );
+                })}
               </div>
               {roomIssueStatuses["Other item"] && (
                 <Input
                   aria-label="Other room item"
-                  className="mt-2"
+                  className="mt-3"
                   value={otherIssueName}
                   onChange={(event) => setOtherIssueName(event.target.value)}
                   placeholder="Name the missing or damaged item"
@@ -654,27 +870,32 @@ function Housekeeping() {
             </fieldset>
           </div>
         </div>
-        <div className="mt-6 border-t pt-4">
-          <h3 className="font-semibold">Housekeeping shift reports</h3>
-          <div className="mt-3 space-y-2">
+        <details className="mt-6 rounded-xl border p-4">
+          <summary className="cursor-pointer font-semibold">
+            Housekeeping shift reports
+            <span className="ml-2 text-xs font-normal text-muted-foreground">
+              {shiftReports.length}
+            </span>
+          </summary>
+          <div className="mt-4 space-y-2">
             {shiftReports.slice(0, 20).map((report) => (
-              <article key={report.id} className="rounded-xl border p-3 text-sm">
+              <article key={report.id} className="rounded-xl border bg-background p-3 text-sm">
                 <p className="font-semibold">
                   Room {report.room_number} · {report.stay_type} · {report.work_date} ·{" "}
                   {report.shift}
                 </p>
-                <p className="text-xs text-muted-foreground">
+                <p className="mt-1 text-xs text-muted-foreground">
                   Assigned to {report.assigned_to} · Worked by {report.worked_by}
                 </p>
-                <p className="mt-1">Completed: {report.completed_tasks.join(", ")}</p>
-                <p className="mt-1">
+                <p className="mt-2">Completed: {report.completed_tasks.join(", ")}</p>
+                <p className="mt-1 text-xs text-muted-foreground">
                   Amenities:{" "}
                   {Object.entries(report.amenities)
                     .map(([item, quantity]) => `${item} × ${quantity}`)
                     .join(", ") || "None recorded"}
                 </p>
                 {report.room_issues.length > 0 && (
-                  <p className="mt-1 text-destructive">
+                  <p className="mt-1 text-sm text-destructive">
                     Room issues:{" "}
                     {report.room_issues
                       .map((issue) => `${issue.item} — ${issue.condition}`)
@@ -684,105 +905,174 @@ function Housekeeping() {
               </article>
             ))}
             {!shiftReports.length && (
-              <p className="text-sm text-muted-foreground">No shift reports recorded.</p>
+              <p className="rounded-lg bg-muted/50 p-3 text-sm text-muted-foreground">
+                No shift reports recorded.
+              </p>
             )}
           </div>
-        </div>
+        </details>
       </section>
 
       <div className="mt-8 grid gap-5 lg:grid-cols-2">
         <section className="rounded-2xl border bg-card p-5">
-          <h2 className="font-bold">Assign housekeeping task</h2>
+          <h2 className="font-bold">
+            {isHousekeeper ? "My assigned rooms" : "Supervisor live task board"}
+          </h2>
           <p className="mt-1 text-xs text-muted-foreground">
-            Inspected tasks clear from the daily list; completed records stay saved below.
+            Cleaning tasks stay open until a supervisor passes inspection.
           </p>
           {staffLoadError && (
             <p role="alert" className="mt-2 text-sm text-destructive">
               Could not load staff names: {staffLoadError}
             </p>
           )}
-          <div className="mt-4 grid gap-3 sm:grid-cols-2">
-            <div>
-              <Label htmlFor="task-room">Room</Label>
-              <Input
-                id="task-room"
-                className="mt-1"
-                value={taskRoom}
-                onChange={(event) => setTaskRoom(event.target.value)}
-              />
-            </div>
-            <div>
-              <Label htmlFor="task-assignee">Assigned to</Label>
-              <Input
-                id="task-assignee"
-                className="mt-1"
-                value={assignedTo}
-                onChange={(event) => setAssignedTo(event.target.value)}
-              />
-            </div>
-            <div>
-              <Label htmlFor="task-type">Task</Label>
-              <select
-                id="task-type"
-                className="mt-1 h-9 w-full rounded-md border bg-background px-3 text-sm"
-                value={taskText}
-                onChange={(event) => setTaskText(event.target.value as HousekeepingTask["task"])}
-              >
-                {ASSIGNABLE_TASKS.map((item) => (
-                  <option key={item}>{item}</option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <Label htmlFor="task-priority">Priority</Label>
-              <select
-                id="task-priority"
-                className="mt-1 h-9 w-full rounded-md border bg-background px-3 text-sm"
-                value={priority}
-                onChange={(event) => setPriority(event.target.value as Priority)}
-              >
-                {["Low", "Medium", "High", "Urgent"].map((item) => (
-                  <option key={item}>{item}</option>
-                ))}
-              </select>
-            </div>
-          </div>
-          <Button className="mt-4" onClick={addTask}>
-            Assign task
-          </Button>
-          <div className="mt-5 space-y-2">
-            {activeTasks.map((task) => (
-              <article
-                key={task.id}
-                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border p-3 text-sm"
-              >
-                <div>
-                  <p className="font-semibold">
-                    Room {task.room_number} · {task.task}
-                  </p>
-                  <p className="text-xs text-muted-foreground">
-                    {task.assigned_to} · {task.priority} · {task.status}
-                  </p>
+          {canAssignTasks && (
+            <div className="mt-4 rounded-xl border p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <Label>Assign rooms</Label>
+                <div className="flex gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setSelectedTaskRooms(assignableRooms.map((room) => room.number))}
+                  >
+                    Select all
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setSelectedTaskRooms([])}
+                  >
+                    Clear
+                  </Button>
                 </div>
-                {task.status === "Reported" && (
-                  <Button size="sm" onClick={() => updateTask(task.id, "In Progress")}>
-                    Start
-                  </Button>
+              </div>
+              <div className="mt-2 grid max-h-48 gap-2 overflow-y-auto rounded-lg bg-muted/40 p-3 sm:grid-cols-2">
+                {assignableRooms.map((room) => (
+                  <label key={room.number} className="flex items-center gap-2 text-sm">
+                    <input
+                      type="checkbox"
+                      checked={selectedTaskRooms.includes(room.number)}
+                      onChange={(event) =>
+                        setSelectedTaskRooms((current) =>
+                          event.target.checked
+                            ? [...current, room.number]
+                            : current.filter((number) => number !== room.number),
+                        )
+                      }
+                    />
+                    <span>
+                      Room {room.number} · {room.status}
+                    </span>
+                  </label>
+                ))}
+                {!assignableRooms.length && (
+                  <p className="text-sm text-muted-foreground">No rooms can be assigned.</p>
                 )}
-                {task.status === "In Progress" && (
-                  <Button size="sm" variant="outline" onClick={() => updateTask(task.id, "Done")}>
-                    Done
-                  </Button>
-                )}
-                {task.status === "Done" && (
-                  <Button size="sm" onClick={() => updateTask(task.id, "Inspected")}>
-                    Inspect
-                  </Button>
-                )}
-              </article>
-            ))}
-            {!activeTasks.length && (
-              <p className="text-sm text-muted-foreground">No open housekeeping tasks.</p>
+              </div>
+              <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                <div>
+                  <Label htmlFor="task-assignee">Assigned to</Label>
+                  <Input
+                    id="task-assignee"
+                    className="mt-1"
+                    list="housekeeping-staff-list"
+                    value={assignedTo}
+                    onChange={(event) => setAssignedTo(event.target.value)}
+                    placeholder="Select a housekeeper"
+                  />
+                </div>
+                <div>
+                  <Label htmlFor="task-type">Task</Label>
+                  <select
+                    id="task-type"
+                    className="mt-1 h-9 w-full rounded-md border bg-background px-3 text-sm"
+                    value={taskText}
+                    onChange={(event) =>
+                      setTaskText(event.target.value as HousekeepingTask["task"])
+                    }
+                  >
+                    {ASSIGNABLE_TASKS.map((item) => (
+                      <option key={item}>{item}</option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <Label htmlFor="task-priority">Priority</Label>
+                  <select
+                    id="task-priority"
+                    className="mt-1 h-9 w-full rounded-md border bg-background px-3 text-sm"
+                    value={priority}
+                    onChange={(event) => setPriority(event.target.value as Priority)}
+                  >
+                    {["Low", "Medium", "High", "Urgent"].map((item) => (
+                      <option key={item}>{item}</option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+              <Button className="mt-4" onClick={addTask} disabled={!selectedTaskRooms.length}>
+                Assign to {selectedTaskRooms.length || "selected"} room
+                {selectedTaskRooms.length === 1 ? "" : "s"}
+              </Button>
+            </div>
+          )}
+          <div className="mt-5 space-y-2">
+            {visibleTasks.map((task) => {
+              const ownsTask =
+                isHousekeeper &&
+                task.assigned_to.trim().toLocaleLowerCase() ===
+                  (session?.user_name ?? "").trim().toLocaleLowerCase();
+              const canWorkTask = canAssignTasks || ownsTask;
+              return (
+                <article
+                  key={task.id}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl border p-3 text-sm"
+                >
+                  <div>
+                    <p className="font-semibold">
+                      Room {task.room_number} · {task.task}
+                    </p>
+                    <p className="text-xs text-muted-foreground">
+                      {task.assigned_to} · {task.priority} · {task.status}
+                    </p>
+                  </div>
+                  {task.status === "Reported" && canWorkTask && (
+                    <Button size="sm" onClick={() => updateTask(task.id, "In Progress")}>
+                      Start
+                    </Button>
+                  )}
+                  {task.status === "In Progress" && canWorkTask && (
+                    <Button size="sm" variant="outline" onClick={() => updateTask(task.id, "Done")}>
+                      Done
+                    </Button>
+                  )}
+                  {task.status === "Done" && canInspectTasks && (
+                    <div className="flex gap-2">
+                      <Button size="sm" onClick={() => updateTask(task.id, "Inspected")}>
+                        Pass inspection
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => updateTask(task.id, "Reported")}
+                      >
+                        Fail · Reassign
+                      </Button>
+                    </div>
+                  )}
+                  {task.status === "Done" && !canInspectTasks && (
+                    <span className="text-xs text-amber-700">Waiting for inspection</span>
+                  )}
+                </article>
+              );
+            })}
+            {!visibleTasks.length && (
+              <p className="text-sm text-muted-foreground">
+                {isHousekeeper ? "No rooms are assigned to you." : "No open housekeeping tasks."}
+              </p>
             )}
           </div>
           {!!archivedTasks.length && (
@@ -803,12 +1093,15 @@ function Housekeeping() {
 
         <section className="rounded-2xl border bg-card p-5">
           <h2 className="font-bold">Lost &amp; Found</h2>
-          <div className="mt-4 grid gap-3 sm:grid-cols-[1fr_140px_160px_auto]">
+          <p className="mt-1 text-sm text-muted-foreground">
+            Log found belongings, then mark them claimed when returned.
+          </p>
+          <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-[1.2fr_0.8fr_0.9fr_auto]">
             <div>
               <Label htmlFor="lost-item">Item</Label>
               <select
                 id="lost-item"
-                className="mt-1 h-9 w-full rounded-md border bg-background px-3 text-sm"
+                className="mt-1 h-10 w-full rounded-md border bg-background px-3 text-sm"
                 value={lostItem}
                 onChange={(event) => setLostItem(event.target.value)}
               >
@@ -831,7 +1124,7 @@ function Housekeeping() {
               <Label htmlFor="lost-room">Room</Label>
               <select
                 id="lost-room"
-                className="mt-1 h-9 w-full rounded-md border bg-background px-3 text-sm"
+                className="mt-1 h-10 w-full rounded-md border bg-background px-3 text-sm"
                 value={lostRoom}
                 onChange={(event) => setLostRoom(event.target.value)}
               >
@@ -845,21 +1138,23 @@ function Housekeeping() {
               <Label htmlFor="found-date">Found date</Label>
               <Input
                 id="found-date"
-                className="mt-1"
+                className="mt-1 h-10"
                 type="date"
                 value={foundDate}
                 onChange={(event) => setFoundDate(event.target.value)}
               />
             </div>
             <div className="flex items-end">
-              <Button onClick={addLostFound}>Record</Button>
+              <Button className="h-10 w-full" onClick={addLostFound}>
+                Record item
+              </Button>
             </div>
           </div>
           <div className="mt-5 space-y-2">
             {lostFound.map((item) => (
               <article
                 key={item.id}
-                className="flex items-center justify-between rounded-xl border p-3 text-sm"
+                className="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-background p-3 text-sm"
               >
                 <div>
                   <p className="font-semibold">{item.item}</p>
@@ -887,7 +1182,9 @@ function Housekeeping() {
               </article>
             ))}
             {!lostFound.length && (
-              <p className="text-sm text-muted-foreground">No lost &amp; found items.</p>
+              <p className="rounded-lg border border-dashed p-4 text-sm text-muted-foreground">
+                No lost &amp; found items yet.
+              </p>
             )}
           </div>
         </section>

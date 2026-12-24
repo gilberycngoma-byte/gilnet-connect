@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { expectedTenderTotals, parseTenderTotals, tenderVariance } from "@/lib/financialClose";
+import {
+  checkoutClearanceSummary,
+  expectedTenderTotals,
+  nightAuditStaysForDate,
+  parseTenderTotals,
+  tenderVariance,
+  unclosedNightAuditDates,
+} from "@/lib/financialClose";
 import {
   assertFinancialDateOpen,
   assertRoomReservationPaymentAllowed,
@@ -8,7 +15,7 @@ import {
   previousCalendarDate,
 } from "@/lib/financialLedger";
 import { keys, write } from "@/lib/db";
-import type { PaymentRecord } from "@/lib/types";
+import type { PaymentRecord, Reservation } from "@/lib/types";
 import type { Sale } from "@/lib/restaurant";
 
 const sale = (overrides: Partial<Sale>): Sale => ({
@@ -35,7 +42,117 @@ const payment = (overrides: Partial<PaymentRecord>): PaymentRecord => ({
   ...overrides,
 });
 
+const reservation = (overrides: Partial<Reservation>): Reservation => ({
+  id: "reservation-1",
+  property_code: "TEST",
+  guest_name: "Guest",
+  room_number: "5",
+  preferred_room: null,
+  check_in_date: "2026-12-09",
+  check_out_date: "2026-12-10",
+  num_guests: 1,
+  status: "Checked-Out",
+  payment_status: "Unpaid",
+  total_amount: 300,
+  confirmed_by: "Front Desk",
+  confirmed_at: "2026-12-09T12:00:00.000Z",
+  checked_out_at: "2026-12-10T10:00:00.000Z",
+  cancellation_reason: null,
+  noShowReason: null,
+  noShowFee: null,
+  noShowAt: null,
+  created_at: "2026-12-01T10:00:00.000Z",
+  ...overrides,
+});
+
 describe("financial close totals", () => {
+  it("calculates cleared folios and identifies rooms still owed for a checkout date", () => {
+    expect(
+      checkoutClearanceSummary(
+        [
+          reservation({ id: "due", amount_paid: 100, company_amount_paid: 50 }),
+          reservation({
+            id: "paid",
+            room_number: "6",
+            total_amount: 200,
+            amount_paid: 200,
+          }),
+          reservation({
+            id: "other-day",
+            room_number: "7",
+            checked_out_at: "2026-12-11T10:00:00.000Z",
+          }),
+          reservation({
+            id: "cancelled",
+            room_number: "8",
+            status: "Cancelled",
+            checked_out_at: null,
+          }),
+          reservation({
+            id: "cancelled-after-checkout",
+            room_number: "9",
+            status: "Cancelled",
+            total_amount: 10,
+          }),
+        ],
+        [
+          sale({
+            id: "room-charge",
+            total: 20,
+            method: "Room Charge",
+            reservation_id: "due",
+          }),
+        ],
+        "2026-12-10",
+      ),
+    ).toEqual({
+      amountDue: 530,
+      amountPaid: 350,
+      unpaidAmount: 180,
+      remainingRooms: ["5", "9"],
+    });
+  });
+
+  it("lists checked-in stays and departures in the selected audit date room catalog", () => {
+    const inHouse = reservation({
+      id: "in-house",
+      status: "Confirmed Check-In",
+      check_in_date: "2026-12-09",
+      check_out_date: "2026-12-12",
+      checked_out_at: null,
+    });
+    const departed = reservation({
+      id: "departed",
+      room_number: "6",
+      check_in_date: "2026-12-09",
+      check_out_date: "2026-12-10",
+      checked_out_at: "2026-12-10T10:00:00.000Z",
+    });
+    const dayRest = reservation({
+      id: "day-rest",
+      room_number: "7",
+      rate_plan: "Day Rest",
+      check_in_date: "2026-12-10",
+      check_out_date: "2026-12-10",
+      confirmed_at: "2026-12-10T10:00:00.000Z",
+      checked_out_at: null,
+    });
+    const future = reservation({
+      id: "future",
+      room_number: "8",
+      status: "Reserved",
+      confirmed_by: null,
+      confirmed_at: null,
+      check_in_date: "2026-12-11",
+    });
+
+    expect(nightAuditStaysForDate([inHouse, departed, dayRest, future], "2026-12-10")).toEqual([
+      inHouse,
+      departed,
+      dayRest,
+    ]);
+  });
+
   it("counts only collected tenders for the selected property-local date", () => {
     expect(
       expectedTenderTotals(
@@ -63,6 +180,109 @@ describe("financial close totals", () => {
     ).toEqual({ Cash: 118, Mobile: 25, Card: 50, Bank: 0 });
   });
 
+  it("subtracts refund corrections from received tender totals", () => {
+    expect(
+      expectedTenderTotals(
+        [],
+        [
+          payment({
+            id: "cash-refund",
+            amount: -35,
+            method: "Cash",
+            date: "2026-11-28T12:00:00.000Z",
+            correction_type: "refund",
+          }),
+          payment({
+            id: "card-refund",
+            amount: -20,
+            method: "Visa/Card",
+            date: "2026-11-28T13:00:00.000Z",
+            correction_type: "refund",
+          }),
+        ],
+        "2026-11-28",
+      ),
+    ).toEqual({ Cash: -35, Mobile: 0, Card: -20, Bank: 0 });
+  });
+
+  it("excludes voided payments and bookkeeping corrections from received tender totals", () => {
+    const voidedPayment = payment({
+      id: "voided-payment",
+      amount: 80,
+      date: "2026-11-27T10:00:00.000Z",
+    });
+    const voidRecord = payment({
+      id: "void-record",
+      amount: 0,
+      date: "2026-11-28T10:00:00.000Z",
+      correction_id: "void-1",
+      correction_of: "voided-payment",
+      correction_type: "void",
+    });
+    const reallocatedPayment = payment({
+      id: "reallocated-payment",
+      amount: 40,
+      date: "2026-11-27T11:00:00.000Z",
+    });
+    const correctionDetails = {
+      correction_id: "move-1",
+      correction_of: "reallocated-payment",
+    };
+
+    expect(
+      expectedTenderTotals(
+        [],
+        [
+          voidedPayment,
+          voidRecord,
+          reallocatedPayment,
+          payment({
+            id: "reversal",
+            amount: -40,
+            date: "2026-11-28T12:00:00.000Z",
+            correction_type: "reversal",
+            ...correctionDetails,
+          }),
+          payment({
+            id: "reallocation",
+            amount: 40,
+            method: "Mobile",
+            date: "2026-11-28T12:00:00.000Z",
+            correction_type: "reallocation",
+            ...correctionDetails,
+          }),
+        ],
+        "2026-11-27",
+      ),
+    ).toEqual({ Cash: 40, Mobile: 0, Card: 0, Bank: 0 });
+    expect(
+      expectedTenderTotals(
+        [],
+        [
+          voidedPayment,
+          voidRecord,
+          reallocatedPayment,
+          payment({
+            id: "reversal",
+            amount: -40,
+            date: "2026-11-28T12:00:00.000Z",
+            correction_type: "reversal",
+            ...correctionDetails,
+          }),
+          payment({
+            id: "reallocation",
+            amount: 40,
+            method: "Mobile",
+            date: "2026-11-28T12:00:00.000Z",
+            correction_type: "reallocation",
+            ...correctionDetails,
+          }),
+        ],
+        "2026-11-28",
+      ),
+    ).toEqual({ Cash: 0, Mobile: 0, Card: 0, Bank: 0 });
+  });
+
   it("reports actual minus expected tender variances", () => {
     expect(
       tenderVariance(
@@ -70,6 +290,29 @@ describe("financial close totals", () => {
         { Cash: 90, Mobile: 50, Card: 30, Bank: 0 },
       ),
     ).toEqual({ Cash: -10, Mobile: 0, Card: 5, Bank: 0 });
+  });
+
+  it("lists every unclosed business date through the selected close date", () => {
+    expect(
+      unclosedNightAuditDates(
+        [sale({ date: "2026-12-10" })],
+        [payment({ date: "2026-12-12T10:00:00.000Z" })],
+        [],
+        [
+          {
+            id: "closed-11",
+            date: "2026-12-11",
+            rooms_sold: 0,
+            occupancy: 0,
+            revenue: 0,
+            check_ins: 0,
+            check_outs: 0,
+            status: "Closed",
+          },
+        ],
+        "2026-12-13",
+      ),
+    ).toEqual(["2026-12-13", "2026-12-12", "2026-12-10"]);
   });
 
   it("requires all cash-up channels and blocks locally closed financial dates", () => {

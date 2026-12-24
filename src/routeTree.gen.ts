@@ -30,6 +30,7 @@ import { Route as MessagesRouteImport } from './routes/messages'
 import { Route as NightAuditRouteImport } from './routes/night-audit'
 import { Route as NoticesRouteImport } from './routes/notices'
 import { Route as PaymentRouteImport } from './routes/payment'
+import { Route as PaymentsRouteImport } from './routes/payments'
 import { Route as PropertiesRouteImport } from './routes/properties'
 import { Route as ReportsRouteImport } from './routes/reports'
 import { Route as ReservationsRouteImport } from './routes/reservations'
@@ -155,6 +156,11 @@ const PaymentRoute = PaymentRouteImport.update({
   path: '/payment',
   getParentRoute: () => rootRouteImport,
 } as any)
+const PaymentsRoute = PaymentsRouteImport.update({
+  id: '/payments',
+  path: '/payments',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const PropertiesRoute = PropertiesRouteImport.update({
   id: '/properties',
   path: '/properties',
@@ -274,6 +280,7 @@ export interface FileRoutesByFullPath {
   '/night-audit': typeof NightAuditRoute
   '/notices': typeof NoticesRoute
   '/payment': typeof PaymentRoute
+  '/payments': typeof PaymentsRoute
   '/properties': typeof PropertiesRoute
   '/reports': typeof ReportsRoute
   '/reservations': typeof ReservationsRoute
@@ -316,6 +323,7 @@ export interface FileRoutesByTo {
   '/night-audit': typeof NightAuditRoute
   '/notices': typeof NoticesRoute
   '/payment': typeof PaymentRoute
+  '/payments': typeof PaymentsRoute
   '/properties': typeof PropertiesRoute
   '/reports': typeof ReportsRoute
   '/reservations': typeof ReservationsRoute
@@ -359,6 +367,7 @@ export interface FileRoutesById {
   '/night-audit': typeof NightAuditRoute
   '/notices': typeof NoticesRoute
   '/payment': typeof PaymentRoute
+  '/payments': typeof PaymentsRoute
   '/properties': typeof PropertiesRoute
   '/reports': typeof ReportsRoute
   '/reservations': typeof ReservationsRoute
@@ -403,6 +412,7 @@ export interface FileRouteTypes {
     | '/night-audit'
     | '/notices'
     | '/payment'
+    | '/payments'
     | '/properties'
     | '/reports'
     | '/reservations'
@@ -445,6 +455,7 @@ export interface FileRouteTypes {
     | '/night-audit'
     | '/notices'
     | '/payment'
+    | '/payments'
     | '/properties'
     | '/reports'
     | '/reservations'
@@ -487,6 +498,7 @@ export interface FileRouteTypes {
     | '/night-audit'
     | '/notices'
     | '/payment'
+    | '/payments'
     | '/properties'
     | '/reports'
     | '/reservations'
@@ -530,6 +542,7 @@ export interface RootRouteChildren {
   NightAuditRoute: typeof NightAuditRoute
   NoticesRoute: typeof NoticesRoute
   PaymentRoute: typeof PaymentRoute
+  PaymentsRoute: typeof PaymentsRoute
   PropertiesRoute: typeof PropertiesRoute
   ReportsRoute: typeof ReportsRoute
   ReservationsRoute: typeof ReservationsRoute
@@ -700,6 +713,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof PaymentRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/payments': {
+      id: '/payments'
+      path: '/payments'
+      fullPath: '/payments'
+      preLoaderRoute: typeof PaymentsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/properties': {
       id: '/properties'
       path: '/properties'
@@ -858,6 +878,7 @@ const rootRouteChildren: RootRouteChildren = {
   NightAuditRoute: NightAuditRoute,
   NoticesRoute: NoticesRoute,
   PaymentRoute: PaymentRoute,
+  PaymentsRoute: PaymentsRoute,
   PropertiesRoute: PropertiesRoute,
   ReportsRoute: ReportsRoute,
   ReservationsRoute: ReservationsRoute,

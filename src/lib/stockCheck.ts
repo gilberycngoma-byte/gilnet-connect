@@ -211,18 +211,28 @@ export function stockLedger(
 }
 
 export function departmentPayments(payments: PaymentRecord[], sales: Sale[]): DepartmentPayment[] {
-  const roomPayments = payments.map((payment) => ({
-    id: `payment-${payment.id}`,
-    date: payment.date,
-    department: "Accommodation" as const,
-    staff: payment.received_by || "Staff",
-    purpose: payment.group_name
-      ? `${payment.group_name} · Rooms ${(payment.room_numbers ?? []).join(", ")}`
-      : `${payment.guest_name || "Guest"}${payment.room_number ? ` · Room ${payment.room_number}` : ""}`,
-    method: payment.method,
-    amount: payment.amount,
-    receipt: payment.invoice_no || payment.reference || "—",
-  }));
+  const voidedPaymentIds = new Set(
+    payments
+      .filter((payment) => payment.correction_type === "void" && payment.correction_of)
+      .map((payment) => payment.correction_of),
+  );
+  const roomPayments = payments
+    .filter(
+      (payment) =>
+        !payment.correction_type && !payment.correction_of && !voidedPaymentIds.has(payment.id),
+    )
+    .map((payment) => ({
+      id: `payment-${payment.id}`,
+      date: payment.date,
+      department: "Accommodation" as const,
+      staff: payment.received_by || "Staff",
+      purpose: payment.group_name
+        ? `${payment.group_name} · Rooms ${(payment.room_numbers ?? []).join(", ")}`
+        : `${payment.guest_name || "Guest"}${payment.room_number ? ` · Room ${payment.room_number}` : ""}`,
+      method: payment.method,
+      amount: payment.amount,
+      receipt: payment.invoice_no || payment.reference || "—",
+    }));
   const pointOfSalePayments = sales
     .filter(
       (sale) =>

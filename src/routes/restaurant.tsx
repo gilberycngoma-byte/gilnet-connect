@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import { AppShell } from "@/components/gpm/AppShell";
 import { MenuInventoryDialog } from "@/components/gpm/MenuInventoryDialog";
 import { RestaurantStockTrackingTable } from "@/components/gpm/RestaurantStockTrackingTable";
+import { SaleAmountCorrectionDialog } from "@/components/gpm/SaleAmountCorrectionDialog";
 import {
   Accordion,
   AccordionContent,
@@ -37,6 +38,7 @@ import {
   settleTableOrders,
   settleTableBill,
   settleOrder,
+  splitTableOrder,
   serviceDisplayName,
   transferTableOrders,
   updateSale,
@@ -82,6 +84,16 @@ const L = ({ htmlFor, children }: { htmlFor: string; children: ReactNode }) => (
   </Label>
 );
 
+function guestConfirmationMatches(reservation: Reservation | undefined, name: string) {
+  const confirmation = name.trim().toLowerCase();
+  return (
+    !!confirmation &&
+    [reservation?.guest_name, reservation?.group_name]
+      .filter((guestName): guestName is string => !!guestName)
+      .some((guestName) => guestName.trim().toLowerCase() === confirmation)
+  );
+}
+
 function Restaurant() {
   const session = useSession();
   const code = session?.property_code ?? "";
@@ -114,6 +126,8 @@ function Restaurant() {
   const [receiptNo, setReceiptNo] = useState("");
   const [tableNumber, setTableNumber] = useState("");
   const [editing, setEditing] = useState<Sale | null>(null);
+  const [editingAmount, setEditingAmount] = useState<Sale | null>(null);
+  const [splitting, setSplitting] = useState<Sale | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [tableSettlementMethods, setTableSettlementMethods] = useState<
     Record<string, Exclude<SaleMethod, "Pending">>
@@ -151,15 +165,6 @@ function Restaurant() {
   const reservationForRoom = (roomNumber: string) => {
     const activeRoom = occupied.find((entry) => entry.number === roomNumber);
     return reservations.find((entry) => entry.id === activeRoom?.reservationId);
-  };
-  const guestConfirmationMatches = (reservation: Reservation | undefined, name: string) => {
-    const confirmation = name.trim().toLowerCase();
-    return (
-      !!confirmation &&
-      [reservation?.guest_name, reservation?.group_name]
-        .filter((guestName): guestName is string => !!guestName)
-        .some((guestName) => guestName.trim().toLowerCase() === confirmation)
-    );
   };
   const openTableBills = activeTableBills(sales);
   const breakfastList = reservations.filter(
@@ -846,6 +851,14 @@ function Restaurant() {
                               </div>
                             </div>
                             <div className="mt-2 flex gap-2">
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                onClick={() => setSplitting(order)}
+                              >
+                                Split items
+                              </Button>
                               {(["Preparing", "Served"] as const).map((status) => (
                                 <Button
                                   key={status}
@@ -1114,6 +1127,11 @@ function Restaurant() {
                               </button>
                             </>
                           )}
+                          {can(role, "sale_price_edit") && (
+                            <Button size="sm" variant="outline" onClick={() => setEditingAmount(s)}>
+                              Edit amount
+                            </Button>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -1148,6 +1166,13 @@ function Restaurant() {
         )}
       </Accordion>
       <EditSale sale={editing} onClose={() => setEditing(null)} />
+      <SaleAmountCorrectionDialog sale={editingAmount} onClose={() => setEditingAmount(null)} />
+      <SplitTableOrderDialog
+        sale={splitting}
+        rooms={rooms}
+        reservations={reservations}
+        onClose={() => setSplitting(null)}
+      />
       <MenuDialog open={menuOpen} onOpenChange={setMenuOpen} menu={menu} />
     </AppShell>
   );
@@ -1291,6 +1316,160 @@ function EditSale({ sale, onClose }: { sale: Sale | null; onClose: () => void })
           }}
         >
           Save changes
+        </Button>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function SplitTableOrderDialog({
+  sale,
+  rooms,
+  reservations,
+  onClose,
+}: {
+  sale: Sale | null;
+  rooms: Room[];
+  reservations: Reservation[];
+  onClose: () => void;
+}) {
+  const [quantities, setQuantities] = useState<string[]>([]);
+  const [method, setMethod] = useState<Exclude<SaleMethod, "Pending">>("Cash");
+  const [guestConfirmation, setGuestConfirmation] = useState("");
+
+  useEffect(() => {
+    setQuantities(sale?.items.map(() => "0") ?? []);
+    setMethod("Cash");
+    setGuestConfirmation("");
+  }, [sale]);
+
+  const reservation = reservations.find((entry) => entry.id === sale?.reservation_id);
+  const roomIsActive =
+    !!sale?.room_number &&
+    rooms.some(
+      (room) => room.number === sale.room_number && room.reservationId === sale.reservation_id,
+    );
+  const canChargeToRoom =
+    roomIsActive &&
+    reservation?.status === "Confirmed Check-In" &&
+    reservation.room_number === sale?.room_number;
+  const selectedQuantities = quantities.map((quantity) => (quantity.trim() ? Number(quantity) : 0));
+  const validQuantities =
+    !!sale &&
+    selectedQuantities.length === sale.items.length &&
+    selectedQuantities.every(
+      (quantity, index) =>
+        Number.isInteger(quantity) && quantity >= 0 && quantity <= sale.items[index].quantity,
+    );
+  const selectedItems = sale
+    ? selectedQuantities.flatMap((quantity, index) =>
+        quantity > 0 ? [{ item_index: index, quantity }] : [],
+      )
+    : [];
+  const selectedValue = sale
+    ? selectedItems.reduce(
+        (sum, selection) => sum + sale.items[selection.item_index].price * selection.quantity,
+        0,
+      )
+    : 0;
+  const roomConfirmationValid = guestConfirmationMatches(reservation, guestConfirmation);
+
+  return (
+    <Dialog
+      open={!!sale}
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
+    >
+      <DialogContent className="max-h-[85vh] overflow-y-auto rounded-3xl">
+        <DialogHeader>
+          <DialogTitle>Split table order</DialogTitle>
+        </DialogHeader>
+        <p className="text-sm text-muted-foreground">
+          Select item quantities to settle now. Any remaining quantity stays on the open table bill.
+        </p>
+        {sale?.items.map((item, index) => (
+          <div
+            key={`${item.name}-${index}`}
+            className="grid grid-cols-[1fr_6rem] items-center gap-3 rounded-xl border p-3"
+          >
+            <div>
+              <p className="font-medium">{item.name}</p>
+              <p className="text-xs text-muted-foreground">
+                {money(item.price)} each · {money(item.price * item.quantity)} total ·{" "}
+                {item.quantity} available
+              </p>
+            </div>
+            <Input
+              aria-label={`Quantity of ${item.name} to settle`}
+              type="number"
+              min="0"
+              max={item.quantity}
+              step="1"
+              value={quantities[index] ?? "0"}
+              onChange={(event) =>
+                setQuantities((current) =>
+                  current.map((quantity, itemIndex) =>
+                    itemIndex === index ? event.target.value : quantity,
+                  ),
+                )
+              }
+            />
+          </div>
+        ))}
+        <Label htmlFor="split-payment-method">Settle selected items with</Label>
+        <select
+          id="split-payment-method"
+          className={field}
+          value={method}
+          onChange={(event) => setMethod(event.target.value as Exclude<SaleMethod, "Pending">)}
+        >
+          {PAYMENT_METHODS.map((paymentMethod) => (
+            <option key={paymentMethod}>{paymentMethod}</option>
+          ))}
+          {canChargeToRoom && <option value="Room Charge">Charge to room bill</option>}
+        </select>
+        {method === "Room Charge" && (
+          <div>
+            <Label htmlFor="split-guest-confirmation">Confirm guest or group name</Label>
+            <Input
+              id="split-guest-confirmation"
+              value={guestConfirmation}
+              onChange={(event) => setGuestConfirmation(event.target.value)}
+            />
+          </div>
+        )}
+        <div className="flex justify-between rounded-lg bg-muted/50 p-3 text-sm">
+          <span>
+            Selected value
+            {method === "Complimentary" ? " · waived" : ""}
+          </span>
+          <b>{money(method === "Complimentary" ? 0 : selectedValue)}</b>
+        </div>
+        <Button
+          disabled={
+            !validQuantities ||
+            selectedItems.length === 0 ||
+            (method === "Room Charge" && !roomConfirmationValid)
+          }
+          onClick={() => {
+            if (!sale) return;
+            try {
+              const result = splitTableOrder(sale.id, selectedItems, method, guestConfirmation);
+              toast.success(
+                result.remaining_total > 0
+                  ? `Settled ${money(result.total)} · ${money(result.remaining_total)} remains due on Table ${result.table_number}.`
+                  : `Order settled · ${money(result.total)}.`,
+              );
+              onClose();
+            } catch (error) {
+              toast.error(
+                error instanceof Error ? error.message : "Could not split this table order.",
+              );
+            }
+          }}
+        >
+          Settle selected items
         </Button>
       </DialogContent>
     </Dialog>

@@ -6,6 +6,7 @@ export type Role =
   | "Admin"
   | "Manager"
   | "Supervisor"
+  | "Head of Department"
   | "Front Desk"
   | "Front Desk Supervisor"
   | "Housekeeping"
@@ -15,6 +16,7 @@ export const STAFF_ROLES = [
   "Admin",
   "Manager",
   "Supervisor",
+  "Head of Department",
   "Front Desk",
   "Front Desk Supervisor",
   "Housekeeping",
@@ -30,6 +32,7 @@ export const ROLES: Role[] = [
   "Admin",
   "Manager",
   "Supervisor",
+  "Head of Department",
   "Front Desk",
   "Front Desk Supervisor",
   "Housekeeping",
@@ -66,9 +69,11 @@ export const deptForRole = (r?: Role | string): Department =>
   r === "Manager" ||
   r === "Supervisor"
     ? "Management"
-    : r === "Front Desk Supervisor"
-      ? "Front Desk"
-      : ((r as Department) ?? "Front Desk");
+    : r === "Head of Department"
+      ? "Management"
+      : r === "Front Desk Supervisor"
+        ? "Front Desk"
+        : ((r as Department) ?? "Front Desk");
 
 export const DEPARTMENTS = [
   "Front Desk",
@@ -106,10 +111,18 @@ export type Property = {
   image_url?: string | null;
   profile_image_url?: string | null;
   created_by?: string | null;
+  operational_reset_revision?: number;
+  operational_sync_revision?: number;
 };
 
 export type RoomStatus =
-  "Available" | "Occupied" | "Dirty" | "Cleaning" | "Inspected" | "Out of Order";
+  | "Available"
+  | "Occupied"
+  | "Dirty"
+  | "Cleaning"
+  | "Ready for Inspection"
+  | "Inspected"
+  | "Out of Order";
 export type Room = {
   number: string;
   type: string;
@@ -181,8 +194,11 @@ export type PaymentRecord = {
   company_name?: string | null;
   correction_id?: string;
   correction_of?: string;
-  correction_type?: "reversal" | "reallocation";
+  correction_type?: "reversal" | "reallocation" | "void" | "refund";
   correction_reason?: string;
+  audit_verified_at?: string;
+  audit_verified_by?: string;
+  audit_replacement_for?: string;
 };
 
 export type TenderTotals = {
@@ -415,6 +431,11 @@ export type Reservation = {
   checked_out_at?: string | null;
   checked_out_by?: string | null;
   checked_out_role?: string | null;
+  cancelled_at?: string | null;
+  cancelled_by?: string | null;
+  rate_corrected_at?: string | null;
+  rate_corrected_by?: string | null;
+  rate_correction_reason?: string | null;
   stay_extensions?: StayExtension[];
   payment_plan?: PaymentPlan;
   payment_due_date?: string | null;

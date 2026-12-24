@@ -141,7 +141,7 @@ export function read<T>(key: string, fallback: T): T {
   }
 }
 
-export function write<T>(key: string, value: T, sync = true) {
+export function write<T>(key: string, value: T, sync = true, allowDeletedIds: string[] = []) {
   if (typeof window === "undefined") return;
   const storage = getStorage();
   const previous = read<unknown>(key, null);
@@ -166,7 +166,17 @@ export function write<T>(key: string, value: T, sync = true) {
   }
   cache.delete(key);
   if (typeof window !== "undefined") {
-    window.dispatchEvent(new CustomEvent(EVENT, { detail: { key, value, previous, sync } }));
+    window.dispatchEvent(
+      new CustomEvent(EVENT, {
+        detail: {
+          key,
+          value,
+          previous,
+          sync,
+          ...(allowDeletedIds.length ? { allowDeletedIds } : {}),
+        },
+      }),
+    );
   }
 }
 

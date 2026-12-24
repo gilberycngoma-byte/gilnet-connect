@@ -25,15 +25,24 @@ contextBridge.exposeInMainWorld("gilnetElectron", {
     ipcRenderer.invoke("gilnet-property-backup", propertyId, propertyName, backup),
   openPropertyFolder: (propertyId) => ipcRenderer.invoke("gilnet-open-property-folder", propertyId),
   onBeforeClose: (callback) => {
-    const listener = () => callback();
-    ipcRenderer.send("gilnet-register-before-close");
+    const listener = (_event, requestId, syncBeforeExit) => callback(requestId, syncBeforeExit);
     ipcRenderer.on("gilnet-before-close", listener);
+    ipcRenderer.send("gilnet-register-before-close");
     return () => {
       ipcRenderer.removeListener("gilnet-before-close", listener);
       ipcRenderer.send("gilnet-unregister-before-close");
     };
   },
-  completeCloseBackup: () => ipcRenderer.send("gilnet-backup-complete"),
+  onCloseApproved: (callback) => {
+    const listener = () => {
+      callback();
+      ipcRenderer.send("gilnet-close-approved-ack");
+    };
+    ipcRenderer.on("gilnet-close-approved", listener);
+    return () => ipcRenderer.removeListener("gilnet-close-approved", listener);
+  },
+  completeCloseBackup: (requestId, result) =>
+    ipcRenderer.send("gilnet-backup-complete", requestId, result),
   driveStatus: () => ipcRenderer.invoke("gilnet-drive-status"),
   connectDrive: (clientId) => ipcRenderer.invoke("gilnet-drive-connect", clientId),
   disconnectDrive: () => ipcRenderer.invoke("gilnet-drive-disconnect"),

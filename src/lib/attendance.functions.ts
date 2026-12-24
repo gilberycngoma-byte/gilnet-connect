@@ -3,9 +3,16 @@ import { supabase } from "@/integrations/supabase/client";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { invokeGpmMobileApi, usesGpmMobileApi } from "@/lib/gpmMobileApi";
 import { STAFF_DEPARTMENTS } from "./types";
-import { defaultDepartmentForRole, lusakaParts } from "./attendance-rules";
+import {
+  defaultDepartmentForRole,
+  expandWeeklyShiftPlan,
+  lusakaParts,
+  SHIFT_WINDOWS,
+  type MonthlyShiftWeekPlan,
+} from "./attendance-rules";
 import { z } from "zod";
 import { getCurrentUser } from "./auth";
+import type { Database } from "@/integrations/supabase/types";
 
 export const ATTENDANCE_SHIFT_PATTERNS = ["Morning", "Afternoon", "Night"] as const;
 export type AttendanceShiftPattern = (typeof ATTENDANCE_SHIFT_PATTERNS)[number];
@@ -18,9 +25,26 @@ function isAttendanceCheckInMethod(value: string): value is AttendanceRow["check
   return value === "Wi-Fi" || value === "Manual";
 }
 
+function normalizeAttendanceRow(
+  row: Database["public"]["Tables"]["staff_attendance"]["Row"],
+): AttendanceRow {
+  if (!isAttendanceShiftPattern(row.shift_pattern)) {
+    throw new Error("The attendance record contains an unsupported shift pattern.");
+  }
+  if (!isAttendanceCheckInMethod(row.check_in_method)) {
+    throw new Error("The attendance record contains an unsupported check-in method.");
+  }
+  return {
+    ...row,
+    shift_pattern: row.shift_pattern,
+    check_in_method: row.check_in_method,
+  };
+}
+
 const DATE = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Choose a valid date.");
 const TIME = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Choose a valid reporting time.");
 const MANAGERS = ["property_admin", "property_manager", "Admin", "Manager", "Supervisor"];
+const SCHEDULE_MANAGERS = [...MANAGERS, "Head of Department"];
 
 async function getCaller(
   supabase: typeof import("@/integrations/supabase/client").supabase,
@@ -75,6 +99,7 @@ export type AttendanceBoard = {
   roster: AttendanceRosterMember[];
   shifts: WorkShift[];
   canManage: boolean;
+  canManageShifts: boolean;
 };
 
 export type WeeklyShiftAssignment = {
@@ -97,6 +122,7 @@ const attendanceBoardServer = createServerFn({ method: "GET" })
   .handler(async ({ data, context }): Promise<AttendanceBoard> => {
     const caller = await getCaller(context.supabase, context.userId);
     const canManage = MANAGERS.includes(caller.role);
+    const isDepartmentHead = caller.role === "Head of Department";
     let rowsQuery = context.supabase
       .from("staff_attendance")
       .select(attendanceSelect)
@@ -167,7 +193,7 @@ const attendanceBoardServer = createServerFn({ method: "GET" })
 
     const roleById = new Map(roles.data.map((row) => [row.user_id, row.role]));
     const departmentById = new Map(staff.data.map((row) => [row.auth_user_id, row.department]));
-    const roster = profiles.data.map((profile) => {
+    let roster = profiles.data.map((profile) => {
       const role = roleById.get(profile.id) ?? "Front Desk";
       return {
         id: profile.id,
@@ -176,6 +202,13 @@ const attendanceBoardServer = createServerFn({ method: "GET" })
         department: departmentById.get(profile.id) ?? defaultDepartmentForRole(role),
       };
     });
+    if (isDepartmentHead) {
+      const { data: departmentRoster, error: rosterError } = await context.supabase.rpc(
+        "gpm_department_head_schedule_roster",
+      );
+      if (rosterError) throw rosterError;
+      roster = departmentRoster;
+    }
 
     return {
       date: data.date,
@@ -187,6 +220,7 @@ const attendanceBoardServer = createServerFn({ method: "GET" })
         : roster,
       shifts: shifts.data as WorkShift[],
       canManage,
+      canManageShifts: canManage || isDepartmentHead,
     };
   });
 
@@ -407,11 +441,7 @@ const listWeeklyShiftsServer = createServerFn({ method: "GET" })
       .select("staff_user_id, week_start, day_index, shift_pattern, start_time, end_time")
       .eq("property_code", caller.property_code)
       .eq("week_start", data.week_start);
-    if (
-      !["property_admin", "property_manager", "Admin", "Manager", "Supervisor"].includes(
-        caller.role,
-      )
-    ) {
+    if (!SCHEDULE_MANAGERS.includes(caller.role)) {
       query = query.eq("staff_user_id", context.userId);
     }
     const { data: rows, error } = await query;
@@ -424,15 +454,18 @@ const saveWeeklyShiftServer = createServerFn({ method: "POST" })
   .validator(weeklyAssignmentSchema)
   .handler(async ({ data, context }): Promise<{ ok: true }> => {
     const caller = await getCaller(context.supabase, context.userId);
-    const canManage = [
-      "property_admin",
-      "property_manager",
-      "Admin",
-      "Manager",
-      "Supervisor",
-    ].includes(caller.role);
-    if (!canManage && data.staff_user_id !== context.userId) {
-      throw new Error("Staff can only indicate their own weekly shift.");
+    const canManage = MANAGERS.includes(caller.role);
+    const canManageDepartment = caller.role === "Head of Department";
+    let canManageTarget = canManage;
+    if (!canManage && canManageDepartment) {
+      const { data: allowed, error } = await context.supabase.rpc("gpm_is_department_head_staff", {
+        p_staff_user_id: data.staff_user_id,
+      });
+      if (error) throw error;
+      canManageTarget = allowed;
+    }
+    if (!canManageTarget) {
+      throw new Error("Only a supervisor or your Head of Department can assign shifts.");
     }
     const { error } = await context.supabase.from("staff_shift_assignments").upsert(
       {
@@ -443,7 +476,7 @@ const saveWeeklyShiftServer = createServerFn({ method: "POST" })
         shift_pattern: data.shift_pattern,
         start_time: data.start_time,
         end_time: data.end_time,
-        confirmed_by: canManage ? context.userId : null,
+        confirmed_by: canManage || canManageDepartment ? context.userId : null,
         updated_at: new Date().toISOString(),
       },
       { onConflict: "property_code,staff_user_id,week_start,day_index" },
@@ -457,6 +490,22 @@ export async function listWeeklyShiftAssignments({
 }: {
   data: { week_start: string };
 }): Promise<WeeklyShiftAssignment[]> {
+  const session = getCurrentUser();
+  if (session?.role === "Front Desk" && session.frontdesk_operator_id) {
+    const { data: staffUserId, error: operatorError } = await supabase.rpc(
+      "gpm_frontdesk_operator_staff_id",
+      { p_operator_id: session.frontdesk_operator_id },
+    );
+    if (operatorError) throw operatorError;
+    const { data: assignments, error } = await supabase
+      .from("staff_shift_assignments")
+      .select("staff_user_id, week_start, day_index, shift_pattern, start_time, end_time")
+      .eq("property_code", session.property_code)
+      .eq("staff_user_id", staffUserId)
+      .eq("week_start", data.week_start);
+    if (error) throw error;
+    return (assignments ?? []) as unknown as WeeklyShiftAssignment[];
+  }
   if (usesGpmMobileApi()) {
     try {
       return await invokeGpmMobileApi<WeeklyShiftAssignment[]>({
@@ -477,11 +526,7 @@ export async function listWeeklyShiftAssignments({
         .select("staff_user_id, week_start, day_index, shift_pattern, start_time, end_time")
         .eq("property_code", session.property_code)
         .eq("week_start", data.week_start);
-      if (
-        !["property_admin", "property_manager", "Admin", "Manager", "Supervisor"].includes(
-          session.role,
-        )
-      ) {
+      if (!SCHEDULE_MANAGERS.includes(session.role)) {
         query = query.eq("staff_user_id", session.staff_id ?? session.token);
       }
       const { data: rows, error: queryError } = await query;
@@ -512,15 +557,19 @@ export async function saveWeeklyShiftAssignment({
       }
       const session = getCurrentUser();
       if (!session) throw new Error("Please sign in again to save shifts.");
-      const canManage = [
-        "property_admin",
-        "property_manager",
-        "Admin",
-        "Manager",
-        "Supervisor",
-      ].includes(session.role);
-      if (!canManage && data.staff_user_id !== (session.staff_id ?? session.token)) {
-        throw new Error("Staff can only indicate their own weekly shift.");
+      const canManage = MANAGERS.includes(session.role);
+      const canManageDepartment = session.role === "Head of Department";
+      let canManageTarget = canManage;
+      if (!canManage && canManageDepartment) {
+        const { data: allowed, error: authorizationError } = await supabase.rpc(
+          "gpm_is_department_head_staff",
+          { p_staff_user_id: data.staff_user_id },
+        );
+        if (authorizationError) throw authorizationError;
+        canManageTarget = allowed;
+      }
+      if (!canManageTarget) {
+        throw new Error("Only a supervisor or your Head of Department can assign shifts.");
       }
       const { error: upsertError } = await supabase.from("staff_shift_assignments").upsert(
         {
@@ -540,6 +589,95 @@ export async function saveWeeklyShiftAssignment({
     }
   }
   return saveWeeklyShiftServer({ data });
+}
+
+export async function saveMonthlyWeeklyShiftPlan({
+  data,
+}: {
+  data: {
+    staff_user_id: string;
+    weeks: MonthlyShiftWeekPlan[];
+  };
+}): Promise<void> {
+  const session = getCurrentUser();
+  if (!session) throw new Error("Please sign in again to save shifts.");
+  if (
+    !/^[0-9a-f-]{36}$/i.test(data.staff_user_id) ||
+    data.weeks.length < 1 ||
+    data.weeks.length > 6
+  ) {
+    throw new Error("Choose a valid staff member and month.");
+  }
+  const canManage = MANAGERS.includes(session.role);
+  const canManageDepartment = session.role === "Head of Department";
+  let canManageTarget = canManage;
+  if (!canManage && canManageDepartment) {
+    const { data: allowed, error } = await supabase.rpc("gpm_is_department_head_staff", {
+      p_staff_user_id: data.staff_user_id,
+    });
+    if (error) throw error;
+    canManageTarget = allowed;
+  }
+  if (!canManageTarget) {
+    throw new Error("Only a supervisor or your Head of Department can assign shifts.");
+  }
+  const seenWeeks = new Set<string>();
+  const assignments = data.weeks.flatMap((week) => {
+    const { week_start, shift_pattern } = week;
+    if (
+      !DATE.safeParse(week_start).success ||
+      seenWeeks.has(week_start) ||
+      !isAttendanceShiftPattern(shift_pattern)
+    ) {
+      throw new Error("The monthly shift plan contains an invalid week or shift.");
+    }
+    seenWeeks.add(week_start);
+    return expandWeeklyShiftPlan(week).map((assignment) => ({
+      property_code: session.property_code,
+      staff_user_id: data.staff_user_id,
+      ...assignment,
+      confirmed_by: canManage || canManageDepartment ? session.token : null,
+      updated_at: new Date().toISOString(),
+    }));
+  });
+  const { error } = await supabase
+    .from("staff_shift_assignments")
+    .upsert(assignments, { onConflict: "property_code,staff_user_id,week_start,day_index" });
+  if (error) throw error;
+}
+
+export async function frontDeskOperatorStaffId(operatorId: string): Promise<string> {
+  const { data, error } = await supabase.rpc("gpm_frontdesk_operator_staff_id", {
+    p_operator_id: operatorId,
+  });
+  if (error) throw error;
+  return data;
+}
+
+export async function frontDeskOperatorAttendance(date: string): Promise<AttendanceRow | null> {
+  const { data, error } = await supabase.rpc("gpm_frontdesk_operator_attendance", {
+    p_date: date,
+  });
+  if (error) throw error;
+  return data[0] ? normalizeAttendanceRow(data[0]) : null;
+}
+
+export async function startFrontDeskOperatorShift(
+  operatorId: string,
+  pin: string,
+): Promise<AttendanceRow> {
+  const { data, error } = await supabase.rpc("gpm_start_frontdesk_operator_shift", {
+    p_operator_id: operatorId,
+    p_pin: pin,
+  });
+  if (error) throw error;
+  return normalizeAttendanceRow(data);
+}
+
+export async function checkOutFrontDeskOperator(): Promise<AttendanceRow> {
+  const { data, error } = await supabase.rpc("gpm_frontdesk_operator_check_out");
+  if (error) throw error;
+  return normalizeAttendanceRow(data);
 }
 
 export const currentAttendanceDate = () => lusakaParts(new Date().toISOString()).date;

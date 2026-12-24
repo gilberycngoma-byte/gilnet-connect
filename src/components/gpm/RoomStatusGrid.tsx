@@ -70,6 +70,7 @@ const ROOM_STYLE: Record<RoomStatus, string> = {
   Occupied: "border border-room-occupied bg-room-occupied text-white",
   Dirty: "border border-room-dirty bg-room-dirty text-slate-950",
   Cleaning: "border border-room-dirty bg-room-dirty text-slate-950",
+  "Ready for Inspection": "border border-violet-500 bg-violet-600 text-white",
   "Out of Order": "border border-room-ooo bg-room-ooo text-white",
 };
 const ROOM_LABEL: Record<RoomStatus, string> = {
@@ -78,6 +79,7 @@ const ROOM_LABEL: Record<RoomStatus, string> = {
   Occupied: "Occupied",
   Dirty: "Needs Cleaning",
   Cleaning: "Cleaning",
+  "Ready for Inspection": "Ready for inspection",
   "Out of Order": "Out of Order",
 };
 const SERVICES: ServiceKind[] = [
@@ -91,6 +93,7 @@ const LEGEND: [RoomStatus, string][] = [
   ["Available", "Vacant"],
   ["Occupied", "Occupied"],
   ["Cleaning", "Cleaning"],
+  ["Ready for Inspection", "Awaiting inspection"],
   ["Out of Order", "Out of Order"],
 ];
 
@@ -178,11 +181,15 @@ export function RoomStatusGrid({
       const status =
         room.status === "Available"
           ? "Ready"
-          : room.status === "Dirty" || room.status === "Cleaning"
-            ? "Cleaning"
-            : room.status === "Out of Order"
-              ? "Maintenance"
-              : "In house";
+          : room.status === "Inspected"
+            ? "Ready"
+            : room.status === "Ready for Inspection"
+              ? "Awaiting inspection"
+              : room.status === "Dirty" || room.status === "Cleaning"
+                ? "Cleaning"
+                : room.status === "Out of Order"
+                  ? "Maintenance"
+                  : "In house";
       return (
         <button
           type="button"
@@ -561,20 +568,21 @@ function RoomActionDialog({
                       className="rounded-full"
                       onClick={() => setView("edit")}
                     >
-                      Edit Room Details
+                      Edit Amount / Room Details
                     </Button>
                   )}
-                  {room.status === "Available" && can(role, "checkin") && (
-                    <Button
-                      className="rounded-full"
-                      onClick={() => {
-                        close();
-                        navigate({ to: "/frontdesk", search: { room: room.number } });
-                      }}
-                    >
-                      Check in guest
-                    </Button>
-                  )}
+                  {(room.status === "Available" || room.status === "Inspected") &&
+                    can(role, "checkin") && (
+                      <Button
+                        className="rounded-full"
+                        onClick={() => {
+                          close();
+                          navigate({ to: "/frontdesk", search: { room: room.number } });
+                        }}
+                      >
+                        Check in guest
+                      </Button>
+                    )}
                   {reserved && can(role, "checkin") && (
                     <Button
                       variant="secondary"
@@ -745,7 +753,7 @@ function RoomActionDialog({
                     />
                   </div>
                   <div className="grid gap-2">
-                    <Label htmlFor="edit-room-price">Default rate per night</Label>
+                    <Label htmlFor="edit-room-price">Default room amount per night</Label>
                     <Input
                       id="edit-room-price"
                       type="number"
@@ -757,7 +765,7 @@ function RoomActionDialog({
                     />
                   </div>
                   <Button type="submit" className="rounded-full">
-                    Save Room Details
+                    Save Amount / Room Details
                   </Button>
                 </form>
               )}

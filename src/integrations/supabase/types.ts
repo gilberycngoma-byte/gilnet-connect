@@ -478,6 +478,8 @@ export type Database = {
           name: string;
           owner: string | null;
           owner_id: string | null;
+          operational_reset_revision: number;
+          operational_sync_revision: number;
           phone: string;
           property_type: string;
           plan: string;
@@ -500,6 +502,8 @@ export type Database = {
           name: string;
           owner?: string | null;
           owner_id?: string | null;
+          operational_reset_revision?: number;
+          operational_sync_revision?: number;
           phone?: string;
           property_type?: string;
           plan?: string;
@@ -522,6 +526,8 @@ export type Database = {
           name?: string;
           owner?: string | null;
           owner_id?: string | null;
+          operational_reset_revision?: number;
+          operational_sync_revision?: number;
           phone?: string;
           property_type?: string;
           plan?: string;
@@ -737,6 +743,65 @@ export type Database = {
           },
         ];
       };
+      admin_hub_audit_logs: {
+        Row: {
+          action: string;
+          actor_email: string | null;
+          actor_user_id: string | null;
+          created_at: string;
+          id: string;
+          summary: string;
+          target_id: string | null;
+          target_type: string;
+        };
+        Insert: {
+          action: string;
+          actor_email?: string | null;
+          actor_user_id?: string | null;
+          created_at?: string;
+          id?: string;
+          summary: string;
+          target_id?: string | null;
+          target_type: string;
+        };
+        Update: {
+          action?: string;
+          actor_email?: string | null;
+          actor_user_id?: string | null;
+          created_at?: string;
+          id?: string;
+          summary?: string;
+          target_id?: string | null;
+          target_type?: string;
+        };
+        Relationships: [];
+      };
+      gpm_user_presence: {
+        Row: {
+          last_seen_at: string;
+          property_code: string;
+          user_id: string;
+        };
+        Insert: {
+          last_seen_at?: string;
+          property_code: string;
+          user_id: string;
+        };
+        Update: {
+          last_seen_at?: string;
+          property_code?: string;
+          user_id?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "gpm_user_presence_property_code_fkey";
+            columns: ["property_code"];
+            isOneToOne: false;
+            referencedRelation: "properties";
+            referencedColumns: ["code"];
+          },
+        ];
+      };
     };
     Views: {
       [_ in never]: never;
@@ -751,6 +816,10 @@ export type Database = {
         };
         Returns: string;
       };
+      gpm_touch_presence: {
+        Args: Record<string, never>;
+        Returns: boolean;
+      };
       gpm_mutate: {
         Args: {
           p_deleted?: boolean;
@@ -758,6 +827,7 @@ export type Database = {
           p_kind: string;
           p_payload: Json;
           p_revision: number;
+          p_reset_revision: number;
         };
         Returns: number;
       };
@@ -767,8 +837,17 @@ export type Database = {
           p_id: string;
           p_payload: Json;
           p_revision: number;
+          p_reset_revision: number;
         };
         Returns: number;
+      };
+      gpm_request_property_sync: {
+        Args: Record<string, never>;
+        Returns: number;
+      };
+      gpm_reset_own_property_data: {
+        Args: Record<string, never>;
+        Returns: Json;
       };
       gpm_approve_sync_override: {
         Args: {
@@ -799,6 +878,39 @@ export type Database = {
       gpm_authenticate_frontdesk_operator: {
         Args: { p_operator_id: string; p_pin: string };
         Returns: boolean;
+      };
+      gpm_frontdesk_operator_staff_id: {
+        Args: { p_operator_id: string };
+        Returns: string;
+      };
+      gpm_start_frontdesk_operator_shift: {
+        Args: { p_operator_id: string; p_pin: string };
+        Returns: Database["public"]["Tables"]["staff_attendance"]["Row"];
+      };
+      gpm_frontdesk_operator_attendance: {
+        Args: { p_date: string };
+        Returns: Database["public"]["Tables"]["staff_attendance"]["Row"][];
+      };
+      gpm_frontdesk_operator_check_out: {
+        Args: Record<string, never>;
+        Returns: Database["public"]["Tables"]["staff_attendance"]["Row"];
+      };
+      gpm_department_head_department: {
+        Args: Record<string, never>;
+        Returns: string;
+      };
+      gpm_is_department_head_staff: {
+        Args: { p_staff_user_id: string };
+        Returns: boolean;
+      };
+      gpm_department_head_schedule_roster: {
+        Args: Record<string, never>;
+        Returns: Array<{
+          id: string;
+          name: string;
+          department: string;
+          role: string;
+        }>;
       };
       gpm_mark_frontdesk_operator_on_duty: {
         Args: Record<string, never>;

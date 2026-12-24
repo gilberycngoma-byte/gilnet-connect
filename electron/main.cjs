@@ -4,9 +4,11 @@ const {
   dialog,
   ipcMain,
   Menu,
+  nativeImage,
   safeStorage,
   screen,
   shell,
+  Tray,
 } = require("electron");
 const fsSync = require("node:fs");
 const fs = require("node:fs/promises");
@@ -54,14 +56,20 @@ let mainWindow = null;
 let serviceKeyWindow = null;
 let floatingBubbleWindow = null;
 let floatingBubbleDimTimer = null;
+let tray = null;
 let localAppServer = null;
-let closeRequested = false;
 let closeBackupReady = false;
 let authCallbackListenerReady = false;
 let pendingAuthCallback = findAuthCallback(process.argv);
 let authProtocolRegistered = false;
 let isQuitting = false;
 let closeBackupTimeout = null;
+let closeRequestSequence = 0;
+let pendingCloseBackup = null;
+let closeFlow = null;
+let trayCloseFlow = null;
+let closeApprovalTimeout = null;
+let pendingCloseApproval = null;
 autoUpdater.autoDownload = false;
 autoUpdater.autoInstallOnAppQuit = false;
 autoUpdater.autoInstallOnAppStartup = false;
@@ -134,6 +142,34 @@ function closeFloatingBubbleWindow() {
   if (floatingBubbleWindow && !floatingBubbleWindow.isDestroyed()) {
     floatingBubbleWindow.close();
   }
+}
+
+function showMainWindow() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+  if (floatingBubbleSignedIn && Object.values(floatingBubbleOptions).some(Boolean)) {
+    createFloatingBubbleWindow();
+  }
+}
+
+function createTray() {
+  const iconPath = path.join(__dirname, "..", "public", "icon-512.png");
+  const icon = nativeImage.createFromPath(iconPath);
+  if (icon.isEmpty()) throw new Error(`The system-tray icon could not be loaded: ${iconPath}`);
+
+  tray = new Tray(icon.resize({ width: 16, height: 16 }));
+  tray.setToolTip("GILNET GPM CONNECT is syncing in the background");
+  tray.setContextMenu(
+    Menu.buildFromTemplate([
+      { label: "Open GILNET GPM CONNECT", click: showMainWindow },
+      { type: "separator" },
+      { label: "Quit", click: () => app.quit() },
+    ]),
+  );
+  tray.on("click", showMainWindow);
+  tray.on("double-click", showMainWindow);
 }
 
 function createFloatingBubbleWindow() {
@@ -554,13 +590,22 @@ ipcMain.handle("gilnet-open-property-folder", async (event, propertyId) => {
   if (error) throw new Error(`Could not open the property folder: ${error}`);
 });
 
-ipcMain.on("gilnet-backup-complete", (event) => {
+ipcMain.on("gilnet-backup-complete", (event, requestId, result) => {
   assertTrustedRenderer(event);
-  if (!closeRequested) return;
-  closeRequested = false;
+  if (!pendingCloseBackup || requestId !== pendingCloseBackup.requestId) return;
   if (closeBackupTimeout) clearTimeout(closeBackupTimeout);
-  isQuitting = true;
-  app.quit();
+  closeBackupTimeout = null;
+  const resolve = pendingCloseBackup.resolve;
+  pendingCloseBackup = null;
+  resolve(
+    result && typeof result.success === "boolean"
+      ? {
+          success: result.success,
+          ...(typeof result.error === "string" ? { error: result.error } : {}),
+          ...(typeof result.warning === "string" ? { warning: result.warning } : {}),
+        }
+      : { success: false, error: "The backup response was invalid." },
+  );
 });
 ipcMain.on("gilnet-register-before-close", (event) => {
   assertTrustedRenderer(event);
@@ -570,6 +615,148 @@ ipcMain.on("gilnet-unregister-before-close", (event) => {
   assertTrustedRenderer(event);
   closeBackupReady = false;
 });
+ipcMain.on("gilnet-close-approved-ack", (event) => {
+  assertTrustedRenderer(event);
+  if (!pendingCloseApproval) return;
+  if (closeApprovalTimeout) clearTimeout(closeApprovalTimeout);
+  closeApprovalTimeout = null;
+  const resolve = pendingCloseApproval;
+  pendingCloseApproval = null;
+  resolve(true);
+});
+
+function requestRendererCloseBackup(syncBeforeExit = false) {
+  if (!closeBackupReady || !mainWindow || mainWindow.isDestroyed()) {
+    return Promise.resolve({
+      success: false,
+      error: "The property backup service is not ready. Keep the app open and try again.",
+    });
+  }
+  const requestId = ++closeRequestSequence;
+  return new Promise((resolve) => {
+    pendingCloseBackup = { requestId, resolve };
+    closeBackupTimeout = setTimeout(() => {
+      if (pendingCloseBackup?.requestId !== requestId) return;
+      pendingCloseBackup = null;
+      closeBackupTimeout = null;
+      resolve({ success: false, error: "The property backup timed out." });
+    }, 60_000);
+    mainWindow.webContents.send("gilnet-before-close", requestId, syncBeforeExit);
+  });
+}
+
+function approveRendererClose() {
+  if (!closeBackupReady || !mainWindow || mainWindow.isDestroyed()) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    pendingCloseApproval = resolve;
+    closeApprovalTimeout = setTimeout(() => {
+      if (!pendingCloseApproval) return;
+      const finish = pendingCloseApproval;
+      pendingCloseApproval = null;
+      closeApprovalTimeout = null;
+      finish(false);
+    }, 5000);
+    mainWindow.webContents.send("gilnet-close-approved");
+  });
+}
+
+async function confirmCloseAfterBackup() {
+  if (closeFlow) return closeFlow;
+  closeFlow = (async () => {
+    const result = await requestRendererCloseBackup(true);
+    if (result.warning) {
+      const options = {
+        type: "warning",
+        title: "Property backup warning",
+        message: "The property backup completed with a warning.",
+        detail: result.warning,
+        buttons: ["Continue"],
+        defaultId: 0,
+      };
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        await dialog.showMessageBox(mainWindow, options);
+      } else {
+        await dialog.showMessageBox(options);
+      }
+    }
+    if (!result.success) {
+      const options = {
+        type: "warning",
+        title: "Property backup failed",
+        message: "The property backup could not be completed.",
+        detail: result.error || "The backup service did not return a result.",
+        buttons: ["Quit without backup", "Cancel"],
+        defaultId: 1,
+        cancelId: 1,
+      };
+      const response =
+        mainWindow && !mainWindow.isDestroyed()
+          ? await dialog.showMessageBox(mainWindow, options)
+          : await dialog.showMessageBox(options);
+      if (response.response !== 0) return false;
+    }
+
+    isQuitting = true;
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      if (!(await approveRendererClose())) {
+        isQuitting = false;
+        await dialog.showMessageBox(mainWindow, {
+          type: "warning",
+          title: "Could not safely close",
+          message: "The app did not finish preparing to close.",
+          detail: "Your session is still open. Please try closing it again.",
+          buttons: ["Continue"],
+          defaultId: 0,
+        });
+        return false;
+      }
+      mainWindow.close();
+    } else {
+      app.quit();
+    }
+    return true;
+  })().finally(() => {
+    closeFlow = null;
+  });
+  return closeFlow;
+}
+
+async function hideToTrayAfterBackup() {
+  if (trayCloseFlow) return trayCloseFlow;
+  trayCloseFlow = (async () => {
+    const result = await requestRendererCloseBackup();
+    if (result.warning) {
+      await dialog.showMessageBox(mainWindow, {
+        type: "warning",
+        title: "Property backup warning",
+        message: "The property backup completed with a warning.",
+        detail: result.warning,
+        buttons: ["Continue"],
+        defaultId: 0,
+      });
+    }
+    if (!result.success) {
+      const response = await dialog.showMessageBox(mainWindow, {
+        type: "warning",
+        title: "Property backup failed",
+        message: "The property backup could not be completed.",
+        detail: result.error || "The backup service did not return a result.",
+        buttons: ["Hide to tray without backup", "Cancel"],
+        defaultId: 1,
+        cancelId: 1,
+      });
+      if (response.response !== 0) return false;
+    }
+
+    closeFloatingBubbleWindow();
+    mainWindow.hide();
+    logStartup("Main window hidden; background synchronization remains active");
+    return true;
+  })().finally(() => {
+    trayCloseFlow = null;
+  });
+  return trayCloseFlow;
+}
 
 ipcMain.handle("gilnet-drive-status", (event) => {
   assertTrustedRenderer(event);
@@ -602,10 +789,7 @@ if (!hasSingleInstanceLock) {
     logStartup("A second instance requested the main window");
     const authCallback = findAuthCallback(argv);
     if (authCallback) queueAuthCallback(authCallback);
-    if (!mainWindow || mainWindow.isDestroyed()) return;
-    if (mainWindow.isMinimized()) mainWindow.restore();
-    mainWindow.show();
-    mainWindow.focus();
+    showMainWindow();
   });
 
   app
@@ -660,10 +844,12 @@ if (!hasSingleInstanceLock) {
           contextIsolation: true,
           nodeIntegration: false,
           sandbox: true,
+          backgroundThrottling: false,
           preload: path.join(__dirname, "preload.cjs"),
         },
       });
       mainWindow = main;
+      createTray();
       logStartup("Main and splash windows were created");
       main.webContents.on("did-start-loading", () => {
         authCallbackListenerReady = false;
@@ -671,7 +857,7 @@ if (!hasSingleInstanceLock) {
       main.on("close", (event) => {
         if (isQuitting) return;
         event.preventDefault();
-        main.minimize();
+        void hideToTrayAfterBackup();
       });
 
       const showOfflineFallback = () => {
@@ -753,11 +939,21 @@ if (!hasSingleInstanceLock) {
     });
 
   app.on("window-all-closed", () => app.quit());
-  app.on("before-quit", () => {
+  app.on("activate", showMainWindow);
+  app.on("before-quit", (event) => {
+    if (!isQuitting) {
+      event.preventDefault();
+      void confirmCloseAfterBackup();
+      return;
+    }
     logStartup("Electron app is quitting");
-    isQuitting = true;
+    if (tray) {
+      tray.destroy();
+      tray = null;
+    }
     closeFloatingBubbleWindow();
     if (closeBackupTimeout) clearTimeout(closeBackupTimeout);
+    if (closeApprovalTimeout) clearTimeout(closeApprovalTimeout);
     if (localAppServer) {
       void localAppServer
         .close()

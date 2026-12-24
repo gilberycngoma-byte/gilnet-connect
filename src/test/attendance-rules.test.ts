@@ -3,11 +3,13 @@ import {
   attendanceForDateOrOpenShift,
   attendanceState,
   defaultDepartmentForRole,
+  expandWeeklyShiftPlan,
   ipMatches,
   isOnCompanyNetwork,
   isLate,
   lateMinutes,
   lusakaParts,
+  monthWeekStarts,
   SHIFT_WINDOWS,
   workedHours,
 } from "@/lib/attendance-rules";
@@ -17,6 +19,44 @@ describe("attendance rules", () => {
     expect(SHIFT_WINDOWS.Morning).toEqual({ start: "07:00", end: "17:00" });
     expect(SHIFT_WINDOWS.Afternoon).toEqual({ start: "14:00", end: "22:00" });
     expect(SHIFT_WINDOWS.Night).toEqual({ start: "17:00", end: "07:00" });
+  });
+  it("builds calendar-week schedules across month boundaries", () => {
+    expect(monthWeekStarts("2026-12").map((week) => week.week_start)).toEqual([
+      "2026-11-30",
+      "2026-12-07",
+      "2026-12-14",
+      "2026-12-21",
+      "2026-12-28",
+    ]);
+    expect(monthWeekStarts("2026-08")).toHaveLength(6);
+    expect(monthWeekStarts("2026-13")).toEqual([]);
+  });
+  it("applies multiple rest days to the weekly shift without changing other work days", () => {
+    const plan = expandWeeklyShiftPlan({
+      week_start: "2026-12-07",
+      shift_pattern: "Night",
+      off_day_indices: [1, 4],
+    });
+
+    expect(plan).toHaveLength(7);
+    expect(plan[0]).toMatchObject({
+      shift_pattern: "Night",
+      start_time: "17:00",
+      end_time: "07:00",
+    });
+    expect(plan[1]).toMatchObject({
+      shift_pattern: "Off",
+      start_time: "00:00",
+      end_time: "00:00",
+    });
+    expect(plan[4]?.shift_pattern).toBe("Off");
+    expect(() =>
+      expandWeeklyShiftPlan({
+        week_start: "2026-12-07",
+        shift_pattern: "Morning",
+        off_day_indices: [2, 2],
+      }),
+    ).toThrow("Choose one or more valid rest days for every week.");
   });
   it("uses Lusaka local date and time independent of device timezone", () => {
     expect(lusakaParts("2026-11-14T05:05:00Z")).toEqual({

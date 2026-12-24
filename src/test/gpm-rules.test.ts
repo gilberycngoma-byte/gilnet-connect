@@ -5,10 +5,15 @@ import {
   addRoom,
   addReservation,
   addReservationGroup,
+  cancelReservation,
   checkOut,
+  correctReservationRoomRate,
   confirmCheckIn,
   confirmCheckInGroup,
+  confirmNightAuditPayment,
   correctMisappliedPayment,
+  voidNightAuditPayment,
+  extendStay,
   nextRoomNumber,
   moveReservation,
   relocateCheckedInGuest,
@@ -16,6 +21,7 @@ import {
   recordCompanyPayment,
   recordGroupPayment,
   recordPayment,
+  removeDuplicateStay,
   reservationDateRangesOverlap,
   updateRoomDetails,
   updateReservationGuestDetails,
@@ -28,6 +34,8 @@ import {
   activeTableBills,
   addMenuStock,
   createMenuItem,
+  cancelNightAuditSale,
+  correctSaleAmount,
   deleteSale,
   orderTotal,
   postHousekeepingMinibar,
@@ -36,6 +44,7 @@ import {
   settleTableBill,
   settleTableOrders,
   settleOrder,
+  splitTableOrder,
   serviceDisplayName,
   transferTableOrders,
   SERVICES,
@@ -44,7 +53,7 @@ import {
   updateSale,
   updateTableOrderStatus,
 } from "@/lib/restaurant";
-import type { GuestProfile, Reservation, Room } from "@/lib/types";
+import type { GuestProfile, PaymentRecord, Reservation, Room } from "@/lib/types";
 
 vi.mock("@/lib/activity", () => ({ savePropertyActivity: vi.fn() }));
 
@@ -120,6 +129,239 @@ describe("GPM operational rules", () => {
         rate_plan: "Day Rest",
       }),
     ).toThrow("Day Rest bookings must be same-day");
+  });
+  it("cancels an in-house stay without checking it out and releases its room", () => {
+    const reservation: Reservation = {
+      id: "cancel-in-house",
+      property_code: "TEST",
+      guest_name: "Leaving Guest",
+      room_number: "014",
+      preferred_room: null,
+      check_in_date: "2030-01-01",
+      check_out_date: "2030-01-05",
+      num_guests: 1,
+      status: "Confirmed Check-In",
+      payment_status: "Paid",
+      total_amount: 400,
+      confirmed_by: "Tester",
+      confirmed_at: "2030-01-01T12:00:00.000Z",
+      cancellation_reason: null,
+      noShowReason: null,
+      noShowFee: null,
+      noShowAt: null,
+      created_at: "2030-01-01T10:00:00.000Z",
+    };
+    write(keys.rooms("TEST"), [
+      {
+        number: "14",
+        type: "Standard",
+        status: "Occupied",
+        guestName: reservation.guest_name,
+        reservationId: reservation.id,
+      },
+    ]);
+    write(keys.reservations("TEST"), [reservation]);
+
+    cancelReservation(reservation, "Guest decided to leave early");
+
+    const cancelled = read<Reservation[]>(keys.reservations("TEST"), [])[0];
+    expect(cancelled).toMatchObject({
+      status: "Cancelled",
+      cancellation_reason: "Guest decided to leave early",
+      cancelled_by: "Tester",
+    });
+    expect(cancelled).not.toHaveProperty("checked_out_at");
+    expect(read<Room[]>(keys.rooms("TEST"), [])[0]).toMatchObject({
+      status: "Dirty",
+      guestName: null,
+      reservationId: null,
+    });
+  });
+  it("corrects an in-house room rate, recalculates the folio, and updates the room default", () => {
+    const reservation: Reservation = {
+      id: "correct-rate",
+      property_code: "TEST",
+      guest_name: "Rate Guest",
+      room_number: "15",
+      preferred_room: null,
+      check_in_date: "2030-01-01",
+      check_out_date: "2030-01-03",
+      num_guests: 1,
+      status: "Confirmed Check-In",
+      payment_status: "Unpaid",
+      total_amount: 200,
+      rate: 100,
+      amount_paid: 100,
+      payment_method: "Cash",
+      confirmed_by: "Tester",
+      confirmed_at: "2030-01-01T12:00:00.000Z",
+      cancellation_reason: null,
+      noShowReason: null,
+      noShowFee: null,
+      noShowAt: null,
+      created_at: "2030-01-01T10:00:00.000Z",
+    };
+    write(keys.rooms("TEST"), [
+      {
+        number: "15",
+        type: "Standard",
+        status: "Occupied",
+        price: 100,
+        reservationId: reservation.id,
+      },
+    ]);
+    write(keys.reservations("TEST"), [reservation]);
+
+    correctReservationRoomRate(reservation, 150, "Correct rate entered at check-in");
+
+    expect(read<Reservation[]>(keys.reservations("TEST"), [])[0]).toMatchObject({
+      rate: 150,
+      total_amount: 300,
+      amount_paid: 100,
+      rate_correction_reason: "Correct rate entered at check-in",
+    });
+    expect(read<Room[]>(keys.rooms("TEST"), [])[0]?.price).toBe(150);
+  });
+  it("reconciles room-charge settlements when a rate correction changes folio allocation", () => {
+    const reservation: Reservation = {
+      id: "rate-with-room-charge",
+      property_code: "TEST",
+      guest_name: "Rate Guest",
+      room_number: "15",
+      preferred_room: null,
+      check_in_date: "2030-01-01",
+      check_out_date: "2030-01-03",
+      num_guests: 1,
+      status: "Confirmed Check-In",
+      payment_status: "Paid",
+      total_amount: 100,
+      rate: 50,
+      amount_paid: 120,
+      payment_method: "Cash",
+      confirmed_by: "Tester",
+      confirmed_at: "2030-01-01T12:00:00.000Z",
+      cancellation_reason: null,
+      noShowReason: null,
+      noShowFee: null,
+      noShowAt: null,
+      created_at: "2030-01-01T10:00:00.000Z",
+    };
+    const roomCharge: Sale = {
+      id: "settled-room-charge",
+      items: [{ name: "Laundry", price: 20, quantity: 1 }],
+      total: 20,
+      method: "Room Charge",
+      room_number: "15",
+      reservation_id: reservation.id,
+      created_at: "2030-01-02T10:00:00.000Z",
+      staff: "Tester",
+      settled_amount: 20,
+      settled_at: "2030-01-02T11:00:00.000Z",
+      settlement_receipt_no: "PAY-1",
+    };
+    write(keys.rooms("TEST"), [
+      {
+        number: "15",
+        type: "Standard",
+        status: "Occupied",
+        price: 50,
+        reservationId: reservation.id,
+      },
+    ]);
+    write(keys.reservations("TEST"), [reservation]);
+    write(keys.sales("TEST"), [roomCharge]);
+
+    correctReservationRoomRate(reservation, 60, "Correct rate entered at check-in");
+
+    expect(read<Sale[]>(keys.sales("TEST"), [])[0]).toMatchObject({
+      settled_amount: 0,
+      settled_at: null,
+      settlement_receipt_no: null,
+    });
+    expect(read<Reservation[]>(keys.reservations("TEST"), [])[0]).toMatchObject({
+      total_amount: 120,
+      payment_status: "Unpaid",
+    });
+  });
+  it("deletes only newer duplicate checkouts without linked financial records", () => {
+    const retained: Reservation = {
+      id: "retained-stay",
+      property_code: "TEST",
+      guest_name: "Same Guest",
+      phone: "0977000011",
+      room_number: "16",
+      preferred_room: null,
+      check_in_date: "2030-01-01",
+      check_out_date: "2030-01-03",
+      num_guests: 1,
+      status: "Checked-Out",
+      payment_status: "Unpaid",
+      total_amount: 200,
+      confirmed_by: "Tester",
+      confirmed_at: "2030-01-01T12:00:00.000Z",
+      checked_out_at: "2030-01-03T09:00:00.000Z",
+      cancellation_reason: null,
+      noShowReason: null,
+      noShowFee: null,
+      noShowAt: null,
+      created_at: "2030-01-01T10:00:00.000Z",
+    };
+    const duplicate = { ...retained, id: "duplicate-stay", created_at: "2030-01-02T10:00:00.000Z" };
+    write(keys.reservations("TEST"), [retained, duplicate]);
+
+    expect(removeDuplicateStay(duplicate.id, retained.id)).toBe("deleted");
+    expect(read<Reservation[]>(keys.reservations("TEST"), []).map((item) => item.id)).toEqual([
+      retained.id,
+    ]);
+  });
+  it("retains duplicate checkout history as Cancelled when financial records are linked", () => {
+    const retained: Reservation = {
+      id: "linked-retained",
+      property_code: "TEST",
+      guest_name: "Same Guest",
+      phone: "0977000011",
+      room_number: "17",
+      preferred_room: null,
+      check_in_date: "2030-01-01",
+      check_out_date: "2030-01-03",
+      num_guests: 1,
+      status: "Checked-Out",
+      payment_status: "Paid",
+      total_amount: 200,
+      confirmed_by: "Tester",
+      confirmed_at: "2030-01-01T12:00:00.000Z",
+      checked_out_at: "2030-01-03T09:00:00.000Z",
+      cancellation_reason: null,
+      noShowReason: null,
+      noShowFee: null,
+      noShowAt: null,
+      created_at: "2030-01-01T10:00:00.000Z",
+    };
+    const duplicate = {
+      ...retained,
+      id: "linked-duplicate",
+      created_at: "2030-01-02T10:00:00.000Z",
+    };
+    write(keys.reservations("TEST"), [retained, duplicate]);
+    write(keys.payments("TEST"), [
+      {
+        id: "linked-payment",
+        property_code: "TEST",
+        guest_id: duplicate.id,
+        reservation_id: duplicate.id,
+        room_number: "17",
+        amount: 100,
+        method: "Cash",
+        date: "2030-01-03T10:00:00.000Z",
+        received_by: "Tester",
+      },
+    ]);
+
+    expect(removeDuplicateStay(duplicate.id, retained.id)).toBe("retained");
+    expect(read<Reservation[]>(keys.reservations("TEST"), [])).toMatchObject([
+      { id: retained.id, status: "Checked-Out" },
+      { id: duplicate.id, status: "Cancelled" },
+    ]);
   });
   it("shows and stores the discounted total for a walk-in check-in", () => {
     write(keys.rooms("TEST"), [{ number: "1", type: "Standard", status: "Available", price: 100 }]);
@@ -723,6 +965,229 @@ describe("GPM operational rules", () => {
       { amount: 50, invoice_no: "TEST-001", balance_after: 150 },
     ]);
   });
+  it("voids a false room payment with a reason and restores the room balance", () => {
+    const reservation: Reservation = {
+      id: "void-payment-stay",
+      property_code: "TEST",
+      guest_name: "Guest",
+      room_number: "12",
+      preferred_room: null,
+      check_in_date: "2030-10-01",
+      check_out_date: "2030-10-03",
+      num_guests: 1,
+      status: "Checked-Out",
+      payment_status: "Partial",
+      total_amount: 100,
+      amount_paid: 40,
+      confirmed_by: "Tester",
+      confirmed_at: "2030-10-01T10:00:00.000Z",
+      checked_out_at: "2030-10-03T10:00:00.000Z",
+      cancellation_reason: null,
+      noShowReason: null,
+      noShowFee: null,
+      noShowAt: null,
+      created_at: "2030-10-01T10:00:00.000Z",
+    };
+    const originalPayment: PaymentRecord = {
+      id: "false-payment",
+      property_code: "TEST",
+      guest_id: reservation.id,
+      reservation_id: reservation.id,
+      guest_name: reservation.guest_name,
+      room_number: "12",
+      amount: 40,
+      method: "Cash",
+      invoice_no: "TEST-VOID-1",
+      date: "2030-10-03T10:00:00.000Z",
+      received_by: "Tester",
+    };
+    write(keys.reservations("TEST"), [reservation]);
+    write(keys.payments("TEST"), [originalPayment]);
+
+    const voidEntry = voidNightAuditPayment(originalPayment.id, "Duplicate false payment");
+
+    expect(voidEntry).toMatchObject({
+      amount: 0,
+      correction_of: originalPayment.id,
+      correction_type: "void",
+      correction_reason: "Duplicate false payment",
+    });
+    expect(read<Reservation[]>(keys.reservations("TEST"), [])[0]).toMatchObject({
+      amount_paid: 0,
+      payment_status: "Unpaid",
+    });
+    expect(read<PaymentRecord[]>(keys.payments("TEST"), [])).toEqual([voidEntry, originalPayment]);
+
+    const replacementPayment = recordPayment(
+      read<Reservation[]>(keys.reservations("TEST"), [])[0]!,
+      40,
+      "Mobile",
+      "TEST-VOID-REPLACEMENT",
+      {
+        total: 100,
+        payment_due_date: "2030-10-04",
+        payment_reason: "Balance after actual payment",
+        audit_replacement_for: originalPayment.id,
+      },
+    );
+    expect(replacementPayment).toMatchObject({
+      amount: 40,
+      method: "Mobile",
+      audit_replacement_for: originalPayment.id,
+      audit_verified_by: "Tester",
+    });
+    expect(replacementPayment.audit_verified_at).toBeTruthy();
+    expect(() =>
+      recordPayment(
+        read<Reservation[]>(keys.reservations("TEST"), [])[0]!,
+        10,
+        "Cash",
+        "TEST-VOID-REPLACEMENT-2",
+        {
+          total: 100,
+          payment_due_date: "2030-10-04",
+          payment_reason: "Balance after actual payment",
+          audit_replacement_for: originalPayment.id,
+        },
+      ),
+    ).toThrow("A true replacement payment has already been added.");
+  });
+  it("persists Night Audit confirmation for a genuine payment", () => {
+    const payment: PaymentRecord = {
+      id: "true-payment",
+      property_code: "TEST",
+      guest_id: "true-payment-stay",
+      room_number: "12",
+      amount: 40,
+      method: "Cash",
+      date: "2030-10-03T10:00:00.000Z",
+      received_by: "Tester",
+    };
+    write(keys.payments("TEST"), [payment]);
+
+    const confirmed = confirmNightAuditPayment(payment.id);
+
+    expect(confirmed).toMatchObject({
+      id: payment.id,
+      audit_verified_by: "Tester",
+    });
+    expect(confirmed.audit_verified_at).toBeTruthy();
+    expect(read<PaymentRecord[]>(keys.payments("TEST"), [])).toEqual([confirmed]);
+    expect(confirmNightAuditPayment(payment.id)).toEqual(confirmed);
+  });
+  it("reverses a voided company payment from the company-paid balance", () => {
+    const reservation: Reservation = {
+      id: "void-company-payment-stay",
+      property_code: "TEST",
+      guest_name: "Guest",
+      room_number: "13",
+      preferred_room: null,
+      check_in_date: "2030-10-01",
+      check_out_date: "2030-10-03",
+      num_guests: 1,
+      status: "Checked-Out",
+      payment_status: "Paid",
+      total_amount: 100,
+      amount_paid: 0,
+      company_room_bill: true,
+      company_amount_paid: 100,
+      confirmed_by: "Tester",
+      confirmed_at: "2030-10-01T10:00:00.000Z",
+      checked_out_at: "2030-10-03T10:00:00.000Z",
+      cancellation_reason: null,
+      noShowReason: null,
+      noShowFee: null,
+      noShowAt: null,
+      created_at: "2030-10-01T10:00:00.000Z",
+    };
+    const originalPayment: PaymentRecord = {
+      id: "false-company-payment",
+      property_code: "TEST",
+      guest_id: reservation.id,
+      reservation_id: reservation.id,
+      guest_name: reservation.guest_name,
+      room_number: "13",
+      amount: 100,
+      method: "Bank",
+      billing_party: "Company",
+      invoice_no: "TEST-VOID-COMPANY-1",
+      date: "2030-10-03T10:00:00.000Z",
+      received_by: "Tester",
+    };
+    write(keys.reservations("TEST"), [reservation]);
+    write(keys.payments("TEST"), [originalPayment]);
+
+    const voidEntry = voidNightAuditPayment(originalPayment.id, "Duplicate company payment");
+
+    expect(voidEntry).toMatchObject({
+      amount: 0,
+      correction_of: originalPayment.id,
+      correction_type: "void",
+    });
+    expect(read<Reservation[]>(keys.reservations("TEST"), [])[0]).toMatchObject({
+      company_amount_paid: 0,
+      payment_status: "Unpaid",
+    });
+    expect(voidEntry.balance_after).toBe(100);
+  });
+  it("removes false sales from the open audit and restores tracked stock", () => {
+    write(keys.menu("TEST"), [
+      { id: "m-audit", name: "Water", category: "Bar", price: 10, stock: 5 },
+    ]);
+    const sale = settleOrder(
+      [{ name: "Water", menu_item_id: "m-audit", price: 10, quantity: 2 }],
+      "Cash",
+      "TEST-AUDIT-SALE",
+    );
+    expect(read<MenuItem[]>(keys.menu("TEST"), [])[0]?.stock).toBe(3);
+
+    expect(() => cancelNightAuditSale(sale.id, "No")).toThrow("cancellation reason");
+    cancelNightAuditSale(sale.id, "Duplicate false entry");
+
+    expect(read<Sale[]>(keys.sales("TEST"), [])).toEqual([]);
+    expect(read<MenuItem[]>(keys.menu("TEST"), [])[0]?.stock).toBe(5);
+  });
+  it("includes extended nights in legacy stay totals without a stored nightly rate", () => {
+    const reservation: Reservation = {
+      id: "legacy-extension",
+      property_code: "TEST",
+      guest_name: "Guest",
+      room_number: "12",
+      preferred_room: null,
+      check_in_date: "2030-10-01",
+      check_out_date: "2030-10-03",
+      num_guests: 1,
+      status: "Confirmed Check-In",
+      payment_status: "Unpaid",
+      total_amount: 200,
+      discount: 20,
+      confirmed_by: "Tester",
+      confirmed_at: "2030-10-01T10:00:00.000Z",
+      cancellation_reason: null,
+      noShowReason: null,
+      noShowFee: null,
+      noShowAt: null,
+      created_at: "2030-10-01T10:00:00.000Z",
+    };
+    const room: Room = {
+      number: "12",
+      type: "Standard",
+      status: "Occupied",
+      price: 110,
+      reservationId: reservation.id,
+    };
+    write(keys.reservations("TEST"), [reservation]);
+    write(keys.rooms("TEST"), [room]);
+
+    extendStay(room, "2030-10-05", "11:00", "Guest requested two more nights", "2030-10-05");
+
+    const updated = read<Reservation[]>(keys.reservations("TEST"), [])[0];
+    expect(updated).toMatchObject({
+      check_out_date: "2030-10-05",
+      total_amount: 420,
+      stay_extensions: [{ reason: "Guest requested two more nights" }],
+    });
+  });
   it("reverses and reapplies a misapplied payment with an auditable reason", () => {
     const source = addReservation({
       guest_name: "Wrong guest",
@@ -1072,7 +1537,9 @@ describe("GPM operational rules", () => {
     expect(() => addRoom({ number: "16", type: "Standard", floor: "1", price: 0 })).toThrow(
       "Only Admin or Front Desk",
     );
-    expect(can("Manager", "room_admin")).toBe(false);
+    expect(can("Manager", "room_admin")).toBe(true);
+    expect(can("property_admin", "room_admin")).toBe(true);
+    expect(can("super_admin", "room_admin")).toBe(true);
     write(keys.session, {
       property_code: "TEST",
       user_name: "Desk",
@@ -1140,9 +1607,14 @@ describe("GPM operational rules", () => {
     write(keys.rooms("TEST"), [room]);
     write(keys.reservations("TEST"), [reservation]);
 
-    expect(() => checkOut(room, "Unpaid", { total: 200 })).toThrow(
-      "Enter a payment due date and reason",
-    );
+    expect(() => checkOut(room, "Unpaid", { total: 200 })).toThrow("valid payment due date");
+    expect(() =>
+      checkOut(room, "Unpaid", {
+        total: 200,
+        payment_due_date: "2020-01-01",
+        payment_reason: "Company transfer pending",
+      }),
+    ).toThrow("on or after check-out");
     checkOut(room, "Unpaid", {
       total: 200,
       payment_due_date: "2030-01-05",
@@ -1618,6 +2090,55 @@ describe("GPM operational rules", () => {
     ).toMatchObject([{ table_number: "5", total: 20 }]);
     expect(second.table_number).toBe("4");
   });
+  it("splits a table order by item quantity and leaves the remaining amount open", () => {
+    const order = settleOrder(
+      [
+        { name: "Meal", price: 25, quantity: 2 },
+        { name: "Juice", price: 10, quantity: 1 },
+      ],
+      "Pending",
+      "",
+      { service: "Restaurant", table_number: "6" },
+    );
+
+    const result = splitTableOrder(order.id, [{ item_index: 0, quantity: 1 }], "Cash");
+    const sales = read<Sale[]>(keys.sales("TEST"), []);
+    const settledSale = sales.find((sale) => sale.id !== order.id);
+
+    expect(result).toMatchObject({
+      table_number: "6",
+      total: 25,
+      remaining_total: 35,
+      receipt_no: "TESTL-0002",
+    });
+    expect(settledSale).toMatchObject({
+      method: "Cash",
+      total: 25,
+      order_status: "Paid",
+      items: [{ name: "Meal", quantity: 1 }],
+    });
+    expect(sales.find((sale) => sale.id === order.id)).toMatchObject({
+      method: "Pending",
+      total: 35,
+      items: [
+        { name: "Meal", quantity: 1 },
+        { name: "Juice", quantity: 1 },
+      ],
+    });
+    expect(activeTableBills(sales)).toMatchObject([{ table_number: "6", total: 35 }]);
+    expect(saleRevenue(settledSale!)).toBe(25);
+  });
+  it("rejects split quantities that exceed the items on the open order", () => {
+    const order = settleOrder([{ name: "Meal", price: 25, quantity: 1 }], "Pending", "", {
+      service: "Restaurant",
+      table_number: "6",
+    });
+
+    expect(() => splitTableOrder(order.id, [{ item_index: 0, quantity: 2 }], "Cash")).toThrow(
+      "valid item quantities",
+    );
+    expect(read<Sale[]>(keys.sales("TEST"), [])).toHaveLength(1);
+  });
   it("keeps POS locked after Night Audit while allowing paid room reservations", () => {
     const closedDate = businessDate();
     write(keys.nightAuditReports("TEST"), [{ id: "close-1", date: closedDate, status: "Closed" }]);
@@ -1703,6 +2224,61 @@ describe("GPM operational rules", () => {
 
     deleteSale(sale.id);
     expect(JSON.parse(localStorage.getItem(keys.menu("TEST")) ?? "[]")[0].stock).toBe(5);
+  });
+  it("lets Restaurant and Front Desk correct sale prices with a recorded reason", () => {
+    const sale = settleOrder(
+      [
+        { name: "Meal", price: 25, quantity: 2 },
+        { name: "Juice", price: 10, quantity: 1 },
+      ],
+      "Cash",
+      "",
+    );
+
+    write(keys.session, {
+      property_code: "TEST",
+      user_name: "Desk",
+      user_email: "desk@example.com",
+      role: "Front Desk",
+      remember: true,
+      login_time: new Date().toISOString(),
+      token: "desk",
+    });
+    const corrected = correctSaleAmount(
+      sale.id,
+      [30, 12],
+      "The menu price was entered incorrectly.",
+    );
+
+    expect(corrected).toMatchObject({
+      method: "Cash",
+      total: 72,
+      items: [
+        { name: "Meal", quantity: 2, price: 30 },
+        { name: "Juice", quantity: 1, price: 12 },
+      ],
+    });
+    expect(corrected.comments).toContain("The menu price was entered incorrectly.");
+    expect(can("Front Desk", "sale_price_edit")).toBe(true);
+    expect(can("Restaurant", "sale_price_edit")).toBe(true);
+    expect(can("Housekeeping", "sale_price_edit")).toBe(false);
+  });
+  it("requires a correction reason and rejects unauthorized sale amount edits", () => {
+    const sale = settleOrder([{ name: "Meal", price: 25, quantity: 1 }], "Cash", "");
+    expect(() => correctSaleAmount(sale.id, [30], "")).toThrow("correction reason");
+
+    write(keys.session, {
+      property_code: "TEST",
+      user_name: "Housekeeping",
+      user_email: "housekeeping@example.com",
+      role: "Housekeeping",
+      remember: true,
+      login_time: new Date().toISOString(),
+      token: "housekeeping",
+    });
+    expect(() => correctSaleAmount(sale.id, [30], "Wrong amount")).toThrow(
+      "cannot correct sale amounts",
+    );
   });
   it("deducts recipe ingredients per sold quantity and restores them when a sale is voided", () => {
     const steak = createMenuItem({

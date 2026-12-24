@@ -200,4 +200,28 @@ describe("property stock check ledgers", () => {
       },
     ]);
   });
+
+  it("omits voided payment entries and their corrections from collected payment totals", () => {
+    const original: PaymentRecord = {
+      id: "payment-void",
+      property_code: "TEST",
+      guest_id: "guest-1",
+      room_number: "4",
+      amount: 100,
+      method: "Cash",
+      date: "2026-11-25T10:00:00.000Z",
+      received_by: "Front Desk Staff",
+    };
+    const voidRecord: PaymentRecord = {
+      ...original,
+      id: "payment-void-correction",
+      amount: 0,
+      correction_id: "void-1",
+      correction_of: original.id,
+      correction_type: "void",
+      correction_reason: "Duplicate false payment",
+    };
+
+    expect(departmentPayments([original, voidRecord], [])).toEqual([]);
+  });
 });

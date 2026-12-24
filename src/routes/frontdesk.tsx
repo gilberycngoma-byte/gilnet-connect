@@ -1,8 +1,19 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useMemo, useState, type ComponentProps } from "react";
 import { toast } from "sonner";
-import { BedDouble, Download, History, LogIn, LogOut, Phone, Printer, Users } from "lucide-react";
+import {
+  BedDouble,
+  Download,
+  History,
+  LogIn,
+  LogOut,
+  Phone,
+  Printer,
+  Trash2,
+  Users,
+} from "lucide-react";
 import { AppShell, ViaFooter } from "@/components/gpm/AppShell";
+import { SaleAmountCorrectionDialog } from "@/components/gpm/SaleAmountCorrectionDialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -17,12 +28,14 @@ import {
 import {
   cancelReservation,
   checkOut,
+  correctReservationRoomRate,
   correctMisappliedPayment,
   getReservations,
   getRooms,
   recordPayment,
   recordGroupPayment,
   recordCompanyPayment,
+  removeDuplicateStay,
   updateReservationGuestDetails,
   walkInCheckIn,
   walkInTeamCheckIn,
@@ -57,6 +70,7 @@ import {
 } from "@/lib/restaurant";
 import { generateRestaurantReceiptPdf } from "@/lib/restaurantReceipt";
 import { searchGuestStayHistory } from "@/lib/guestStayHistory";
+import { earlierDuplicateOf } from "@/lib/duplicateStay";
 import { roomNumbersMatch, roomsWithActiveReservations } from "@/lib/room-occupancy";
 import { propertyCalendarDate } from "@/lib/financialLedger";
 import { APP_NAME } from "@/lib/version";
@@ -181,7 +195,18 @@ function FrontDesk() {
   const [paymentGroup, setPaymentGroup] = useState<Reservation[]>([]);
   const [paymentCorrectionOnly, setPaymentCorrectionOnly] = useState(false);
   const [editFor, setEditFor] = useState<Reservation | null>(null);
+  const [rateReviewFor, setRateReviewFor] = useState<Reservation | null>(null);
+  const [rateReviewValue, setRateReviewValue] = useState("");
+  const [rateReviewReason, setRateReviewReason] = useState("");
+  const [folioReviewFor, setFolioReviewFor] = useState<Reservation | null>(null);
+  const [saleAmountCorrectionFor, setSaleAmountCorrectionFor] = useState<Sale | null>(null);
+  const [duplicateReview, setDuplicateReview] = useState<{
+    duplicate: Reservation;
+    retained: Reservation;
+  } | null>(null);
   const [outFor, setOutFor] = useState<Reservation | null>(null);
+  const [cancelStayFor, setCancelStayFor] = useState<Reservation | null>(null);
+  const [cancelStayReason, setCancelStayReason] = useState("");
   const [checkoutGroup, setCheckoutGroup] = useState<Reservation[]>([]);
   const [teamCheckInOpen, setTeamCheckInOpen] = useState(false);
   const [contactName, setContactName] = useState("");
@@ -270,6 +295,67 @@ function FrontDesk() {
           ? item.group_id === reservation.group_id
           : item.id === reservation.id),
     );
+  const checkedOutGroupFor = (reservation: Reservation) =>
+    reservation.group_id
+      ? reservations.filter(
+          (item) => item.status === "Checked-Out" && item.group_id === reservation.group_id,
+        )
+      : [reservation];
+  const isPrimaryCheckoutGroupEntry = (reservation: Reservation) =>
+    !reservation.group_id ||
+    checkedOutGroupFor(reservation)
+      .map((item) => item.id)
+      .sort()[0] === reservation.id;
+  const checkoutGroupBalance = (reservation: Reservation) =>
+    checkedOutGroupFor(reservation).reduce(
+      (balance, item) =>
+        balance +
+        Math.max(
+          0,
+          roomFolio(item, sales) - reservationPaid(item) - (item.company_amount_paid ?? 0),
+        ),
+      0,
+    );
+  const hasFinancialLinks = (reservationId: string) => {
+    const reservation = reservations.find((item) => item.id === reservationId);
+    return (
+      payments.some(
+        (payment) =>
+          payment.reservation_id === reservationId ||
+          payment.guest_id === reservationId ||
+          payment.reservation_ids?.includes(reservationId),
+      ) ||
+      sales.some((sale) => sale.reservation_id === reservationId) ||
+      (reservation != null &&
+        (reservationPaid(reservation) > 0 || (reservation.company_amount_paid ?? 0) > 0))
+    );
+  };
+  const rateReviewNights = rateReviewFor
+    ? rateReviewFor.rate_plan === "Day Rest"
+      ? 1
+      : nightsBetween(rateReviewFor.check_in_date, rateReviewFor.check_out_date)
+    : 0;
+  const rateReviewTotal = rateReviewFor
+    ? stayTotal(
+        Number(rateReviewValue),
+        rateReviewNights,
+        rateReviewFor.payment_method,
+        rateReviewFor.discount ?? 0,
+      )
+    : 0;
+  const rateReviewBalance = rateReviewFor
+    ? Math.max(
+        0,
+        roomFolio(rateReviewFor, sales) -
+          reservationTotal(rateReviewFor) +
+          rateReviewTotal -
+          reservationPaid(rateReviewFor) -
+          (rateReviewFor.company_amount_paid ?? 0),
+      )
+    : 0;
+  const duplicateHasFinancialLinks = duplicateReview
+    ? hasFinancialLinks(duplicateReview.duplicate.id)
+    : false;
   const shownGuestContacts = useMemo(() => {
     const query = contactSearch.trim().toLowerCase();
     return [...profiles]
@@ -513,6 +599,29 @@ function FrontDesk() {
       setEditFor(null);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Could not update guest details.");
+    }
+  };
+  const openRateReview = (reservation: Reservation) => {
+    const assignedRoom = reservation.room_number ?? reservation.preferred_room;
+    const roomRate = rooms.find((item) => roomNumbersMatch(item.number, assignedRoom))?.price;
+    const nights =
+      reservation.rate_plan === "Day Rest"
+        ? 1
+        : nightsBetween(reservation.check_in_date, reservation.check_out_date);
+    setRateReviewFor(reservation);
+    setRateReviewValue(String(reservation.rate ?? roomRate ?? reservation.total_amount / nights));
+    setRateReviewReason("");
+  };
+  const saveRateCorrection = () => {
+    if (!rateReviewFor) return;
+    try {
+      correctReservationRoomRate(rateReviewFor, Number(rateReviewValue), rateReviewReason);
+      toast.success("Reservation and room default rate updated.");
+      setRateReviewFor(null);
+      setRateReviewValue("");
+      setRateReviewReason("");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not correct the room rate.");
     }
   };
   const addLaundry = () => {
@@ -1193,6 +1302,16 @@ function FrontDesk() {
                     <td className="p-3 font-bold">{money(Math.max(0, folio - p))}</td>
                     <td className="p-3">
                       <div className="flex justify-end gap-2">
+                        {can(session?.role, "frontdesk") && (
+                          <Button size="sm" variant="outline" onClick={() => openRateReview(r)}>
+                            Review rate
+                          </Button>
+                        )}
+                        {can(session?.role, "sale_price_edit") && (
+                          <Button size="sm" variant="outline" onClick={() => setFolioReviewFor(r)}>
+                            Review charges
+                          </Button>
+                        )}
                         <Button size="sm" variant="outline" onClick={() => setEditFor(r)}>
                           Edit guest
                         </Button>
@@ -1217,6 +1336,19 @@ function FrontDesk() {
                         >
                           {r.group_id ? "Check out team" : "Check-Out"}
                         </Button>
+                        {can(session?.role, "frontdesk") && (
+                          <Button
+                            size="sm"
+                            variant="destructive"
+                            onClick={() => {
+                              setCancelStayFor(r);
+                              setCancelStayReason("");
+                            }}
+                          >
+                            <Trash2 className="mr-1 h-4 w-4" aria-hidden="true" />
+                            Cancel stay
+                          </Button>
+                        )}
                       </div>
                     </td>
                   </tr>
@@ -1310,122 +1442,112 @@ function FrontDesk() {
                   </td>
                 </tr>
               ) : (
-                guestStayHistory.map((reservation) => (
-                  <tr key={reservation.id} className="border-b last:border-0">
-                    <td className="p-3">
-                      <p className="font-semibold">
-                        {reservation.group_name ?? reservation.guest_name}
-                      </p>
-                      {reservation.team_members?.map((member) => (
-                        <p key={member.id} className="text-xs text-muted-foreground">
-                          {member.name} · {member.title}
-                          {member.isLeader ? " · Team leader" : ""}
+                guestStayHistory.map((reservation) => {
+                  const duplicateOf = earlierDuplicateOf(reservation, reservations);
+                  return (
+                    <tr key={reservation.id} className="border-b last:border-0">
+                      <td className="p-3">
+                        <p className="font-semibold">
+                          {reservation.group_name ?? reservation.guest_name}
                         </p>
-                      ))}
-                    </td>
-                    <td className="p-3">{reservation.phone || "—"}</td>
-                    <td className="p-3">
-                      {reservation.room_number || reservation.preferred_room
-                        ? roomLabel(reservation.room_number ?? reservation.preferred_room ?? "")
-                        : "—"}
-                    </td>
-                    <td className="p-3">
-                      {formatHistoryDateTime(
-                        reservation.confirmed_at,
-                        `${reservation.check_in_date} · time not recorded`,
-                      )}
-                    </td>
-                    <td className="p-3">
-                      {reservation.confirmed_by ?? "Not recorded"}
-                      {reservation.confirmed_role ? ` · ${reservation.confirmed_role}` : ""}
-                    </td>
-                    <td className="p-3">
-                      {formatHistoryDateTime(
-                        reservation.checked_out_at,
-                        reservation.status === "Checked-Out"
-                          ? `${reservation.check_out_date} · time not recorded`
-                          : "Not checked out",
-                      )}
-                    </td>
-                    <td className="p-3">
-                      {reservation.checked_out_by ?? "Not recorded"}
-                      {reservation.checked_out_role ? ` · ${reservation.checked_out_role}` : ""}
-                    </td>
-                    <td className="p-3">{reservation.status}</td>
-                    <td className="p-3">
-                      <div className="flex flex-wrap gap-2">
-                        <Button size="sm" variant="outline" onClick={() => setEditFor(reservation)}>
-                          Edit guest
-                        </Button>
-                        {can(session?.role, "frontdesk") &&
-                          payments.some(
-                            (payment) =>
-                              (payment.reservation_id ?? payment.guest_id) === reservation.id,
-                          ) && (
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              onClick={() => {
-                                setPaymentCorrectionOnly(true);
-                                setPaymentGroup([]);
-                                setPayFor(reservation);
-                              }}
-                            >
-                              Payment corrections
-                            </Button>
-                          )}
-                        {reservation.status === "Checked-Out" &&
-                          !reservation.group_id &&
-                          can(session?.role, "frontdesk") &&
-                          roomFolio(reservation, sales) >
-                            reservationPaid(reservation) +
-                              (reservation.company_amount_paid ?? 0) && (
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              onClick={() => {
-                                setPaymentCorrectionOnly(false);
-                                setPaymentGroup([]);
-                                setPayFor(reservation);
-                              }}
-                            >
-                              Record payment
-                            </Button>
-                          )}
-                        {reservation.status === "Checked-Out" && (
+                        {reservation.team_members?.map((member) => (
+                          <p key={member.id} className="text-xs text-muted-foreground">
+                            {member.name} · {member.title}
+                            {member.isLeader ? " · Team leader" : ""}
+                          </p>
+                        ))}
+                      </td>
+                      <td className="p-3">{reservation.phone || "—"}</td>
+                      <td className="p-3">
+                        {reservation.room_number || reservation.preferred_room
+                          ? roomLabel(reservation.room_number ?? reservation.preferred_room ?? "")
+                          : "—"}
+                      </td>
+                      <td className="p-3">
+                        {formatHistoryDateTime(
+                          reservation.confirmed_at,
+                          `${reservation.check_in_date} · time not recorded`,
+                        )}
+                      </td>
+                      <td className="p-3">
+                        {reservation.confirmed_by ?? "Not recorded"}
+                        {reservation.confirmed_role ? ` · ${reservation.confirmed_role}` : ""}
+                      </td>
+                      <td className="p-3">
+                        {formatHistoryDateTime(
+                          reservation.checked_out_at,
+                          reservation.status === "Checked-Out"
+                            ? `${reservation.check_out_date} · time not recorded`
+                            : "Not checked out",
+                        )}
+                      </td>
+                      <td className="p-3">
+                        {reservation.checked_out_by ?? "Not recorded"}
+                        {reservation.checked_out_role ? ` · ${reservation.checked_out_role}` : ""}
+                      </td>
+                      <td className="p-3">{reservation.status}</td>
+                      <td className="p-3">
+                        <div className="flex flex-wrap gap-2">
                           <Button
                             size="sm"
                             variant="outline"
-                            onClick={() => {
-                              if (
-                                !window.confirm(
-                                  "Mark this stay as a duplicate or incorrect entry? It will remain in history as Cancelled; no payments or records will be deleted.",
-                                )
-                              ) {
-                                return;
-                              }
-                              try {
-                                cancelReservation(
-                                  reservation,
-                                  "Duplicate or incorrect check-in/out history entry",
-                                );
-                                toast.success("Entry marked as cancelled and retained in history.");
-                              } catch (error) {
-                                toast.error(
-                                  error instanceof Error
-                                    ? error.message
-                                    : "Could not update the history entry.",
-                                );
-                              }
-                            }}
+                            onClick={() => setEditFor(reservation)}
                           >
-                            Mark duplicate
+                            Edit guest
                           </Button>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                ))
+                          {can(session?.role, "frontdesk") &&
+                            payments.some(
+                              (payment) =>
+                                (payment.reservation_id ?? payment.guest_id) === reservation.id,
+                            ) && (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                onClick={() => {
+                                  setPaymentCorrectionOnly(true);
+                                  setPaymentGroup([]);
+                                  setPayFor(reservation);
+                                }}
+                              >
+                                Payment corrections
+                              </Button>
+                            )}
+                          {reservation.status === "Checked-Out" &&
+                            can(session?.role, "frontdesk") &&
+                            checkoutGroupBalance(reservation) > 0.005 &&
+                            isPrimaryCheckoutGroupEntry(reservation) && (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                onClick={() => {
+                                  setPaymentCorrectionOnly(false);
+                                  const group = checkedOutGroupFor(reservation);
+                                  setPaymentGroup(group.length > 1 ? group : []);
+                                  setPayFor(reservation);
+                                }}
+                              >
+                                {reservation.group_id ? "Record team balance" : "Record payment"}
+                              </Button>
+                            )}
+                          {duplicateOf && can(session?.role, "frontdesk") && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() =>
+                                setDuplicateReview({
+                                  duplicate: reservation,
+                                  retained: duplicateOf,
+                                })
+                              }
+                            >
+                              Review duplicate
+                            </Button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>
@@ -1715,6 +1837,276 @@ function FrontDesk() {
           <ViaFooter />
         </DialogContent>
       </Dialog>
+      <Dialog
+        open={!!cancelStayFor}
+        onOpenChange={(open) => {
+          if (!open) {
+            setCancelStayFor(null);
+            setCancelStayReason("");
+          }
+        }}
+      >
+        <DialogContent className="rounded-3xl">
+          <DialogHeader>
+            <DialogTitle>Cancel in-house stay?</DialogTitle>
+          </DialogHeader>
+          <p className="text-sm text-muted-foreground">
+            {cancelStayFor?.guest_name} in Room{" "}
+            {roomLabel(cancelStayFor?.room_number ?? cancelStayFor?.preferred_room ?? "-")} will be
+            marked Cancelled, not Checked-Out. The stay and payments remain in history.
+          </p>
+          <div>
+            <Label htmlFor="cancel-stay-reason">Cancellation reason</Label>
+            <Textarea
+              id="cancel-stay-reason"
+              className="mt-1"
+              value={cancelStayReason}
+              onChange={(event) => setCancelStayReason(event.target.value)}
+              placeholder="Why is the guest leaving?"
+            />
+          </div>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => {
+                setCancelStayFor(null);
+                setCancelStayReason("");
+              }}
+            >
+              Keep stay
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              disabled={!cancelStayReason.trim()}
+              onClick={() => {
+                if (!cancelStayFor) return;
+                try {
+                  cancelReservation(cancelStayFor, cancelStayReason);
+                  toast.success("Stay cancelled without recording a check-out.");
+                  setCancelStayFor(null);
+                  setCancelStayReason("");
+                } catch (error) {
+                  toast.error(
+                    error instanceof Error ? error.message : "Could not cancel this stay.",
+                  );
+                }
+              }}
+            >
+              Cancel stay
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+      <Dialog
+        open={!!rateReviewFor}
+        onOpenChange={(open) => {
+          if (!open) {
+            setRateReviewFor(null);
+            setRateReviewValue("");
+            setRateReviewReason("");
+          }
+        }}
+      >
+        <DialogContent className="rounded-3xl">
+          <DialogHeader>
+            <DialogTitle>
+              Review room rate{rateReviewFor ? ` · ${rateReviewFor.guest_name}` : ""}
+            </DialogTitle>
+          </DialogHeader>
+          <p className="text-sm text-muted-foreground">
+            Correcting this rate updates this reservation and the room&apos;s default rate for
+            future bookings.
+          </p>
+          <div>
+            <Label htmlFor="review-room-rate">Correct nightly rate (K)</Label>
+            <Input
+              id="review-room-rate"
+              className="mt-1"
+              type="number"
+              min="0"
+              step="0.01"
+              value={rateReviewValue}
+              onChange={(event) => setRateReviewValue(event.target.value)}
+            />
+          </div>
+          {rateReviewFor && (
+            <div className="rounded-xl border bg-brand-soft p-3 text-sm">
+              <p>
+                Stay: {rateReviewFor.check_in_date} → {rateReviewFor.check_out_date} ·{" "}
+                {rateReviewNights} night(s)
+              </p>
+              <p className="mt-1">
+                Room total: {money(reservationTotal(rateReviewFor))} → {money(rateReviewTotal)}
+              </p>
+              <p className="mt-1 font-semibold">
+                Outstanding folio after correction: {money(rateReviewBalance)}
+              </p>
+            </div>
+          )}
+          <div>
+            <Label htmlFor="room-rate-correction-reason">Correction reason</Label>
+            <Textarea
+              id="room-rate-correction-reason"
+              className="mt-1"
+              value={rateReviewReason}
+              onChange={(event) => setRateReviewReason(event.target.value)}
+              placeholder="Explain why the room rate is being corrected"
+            />
+          </div>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => setRateReviewFor(null)}>
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              disabled={
+                !rateReviewValue.trim() ||
+                !Number.isFinite(Number(rateReviewValue)) ||
+                Number(rateReviewValue) < 0 ||
+                !rateReviewReason.trim()
+              }
+              onClick={saveRateCorrection}
+            >
+              Save corrected rate
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+      <Dialog open={!!duplicateReview} onOpenChange={(open) => !open && setDuplicateReview(null)}>
+        <DialogContent className="rounded-3xl">
+          <DialogHeader>
+            <DialogTitle>Review duplicate stay</DialogTitle>
+          </DialogHeader>
+          <p className="text-sm text-muted-foreground">
+            Confirm these entries represent the same guest stay before removing the newer entry.
+          </p>
+          {duplicateReview && (
+            <div className="grid gap-3 sm:grid-cols-2">
+              {[
+                { label: "Keep", reservation: duplicateReview.retained },
+                { label: "Possible duplicate", reservation: duplicateReview.duplicate },
+              ].map(({ label, reservation }) => (
+                <div key={String(label)} className="rounded-xl border p-3 text-sm">
+                  <p className="font-semibold">{label}</p>
+                  <p>{reservation.guest_name}</p>
+                  <p>
+                    Room {roomLabel(reservation.room_number ?? reservation.preferred_room ?? "-")}
+                  </p>
+                  <p>
+                    {reservation.check_in_date} → {reservation.check_out_date}
+                  </p>
+                </div>
+              ))}
+            </div>
+          )}
+          <p className="rounded-lg border p-3 text-sm">
+            {duplicateHasFinancialLinks
+              ? "The possible duplicate has linked payments, a recorded paid balance, or room charges. It will be marked Cancelled and retained so financial history is preserved."
+              : "No linked payments or room charges were found. Confirming will delete only the newer duplicate stay entry."}
+          </p>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => setDuplicateReview(null)}>
+              Keep both
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              onClick={() => {
+                if (!duplicateReview) return;
+                try {
+                  const result = removeDuplicateStay(
+                    duplicateReview.duplicate.id,
+                    duplicateReview.retained.id,
+                  );
+                  toast.success(
+                    result === "deleted"
+                      ? "Duplicate stay entry deleted."
+                      : "Duplicate entry marked Cancelled; financial history was retained.",
+                  );
+                  setDuplicateReview(null);
+                } catch (error) {
+                  toast.error(
+                    error instanceof Error ? error.message : "Could not remove the duplicate stay.",
+                  );
+                }
+              }}
+            >
+              {duplicateHasFinancialLinks ? "Retain as cancelled" : "Delete duplicate"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+      <Dialog
+        open={!!folioReviewFor}
+        onOpenChange={(open) => {
+          if (!open) setFolioReviewFor(null);
+        }}
+      >
+        <DialogContent className="max-h-[85vh] overflow-y-auto rounded-3xl">
+          <DialogHeader>
+            <DialogTitle>
+              Room charges · {folioReviewFor?.group_name ?? folioReviewFor?.guest_name}
+            </DialogTitle>
+          </DialogHeader>
+          <p className="text-sm text-muted-foreground">
+            Review item prices charged to this room. Corrections require a reason and are recorded
+            in the sale history.
+          </p>
+          {folioReviewFor &&
+            sales
+              .filter(
+                (sale) =>
+                  sale.reservation_id === folioReviewFor.id && sale.method === "Room Charge",
+              )
+              .map((sale) => (
+                <article key={sale.id} className="space-y-2 rounded-xl border p-3">
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <p className="font-semibold">
+                        {sale.service ?? "Restaurant"} · {saleDate(sale)}
+                      </p>
+                      <p className="text-xs text-muted-foreground">
+                        Receipt {sale.receipt_no?.trim() || sale.id}
+                      </p>
+                    </div>
+                    <b>{money(sale.total)}</b>
+                  </div>
+                  <ul className="space-y-1 text-sm">
+                    {sale.items.map((item, index) => (
+                      <li key={`${item.name}-${index}`} className="flex justify-between gap-2">
+                        <span>
+                          {item.quantity} × {item.name} · {money(item.price)} each
+                        </span>
+                        <span>{money(item.quantity * item.price)}</span>
+                      </li>
+                    ))}
+                  </ul>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setSaleAmountCorrectionFor(sale)}
+                  >
+                    Edit item amounts
+                  </Button>
+                </article>
+              ))}
+          {folioReviewFor &&
+            !sales.some(
+              (sale) => sale.reservation_id === folioReviewFor.id && sale.method === "Room Charge",
+            ) && (
+              <p className="rounded-xl border p-4 text-sm text-muted-foreground">
+                No restaurant, minibar or laundry charges are currently posted to this room.
+              </p>
+            )}
+        </DialogContent>
+      </Dialog>
+      <SaleAmountCorrectionDialog
+        sale={saleAmountCorrectionFor}
+        onClose={() => setSaleAmountCorrectionFor(null)}
+      />
     </AppShell>
   );
 }
@@ -2462,9 +2854,11 @@ function PaymentDialog({
                             {new Date(payment.date).toLocaleString()} ·{" "}
                             {payment.correction_type
                               ? `Correction ${payment.correction_id?.slice(0, 8) ?? ""} · ${
-                                  payment.correction_type === "reversal"
-                                    ? "reversed from guest"
-                                    : "reallocated to guest"
+                                  payment.correction_type === "void"
+                                    ? "voided in Night Audit"
+                                    : payment.correction_type === "reversal"
+                                      ? "reversed from guest"
+                                      : "reallocated to guest"
                                 }`
                               : `Invoice ${payment.invoice_no ?? payment.reference ?? payment.id}`}
                             {!payment.correction_type && (

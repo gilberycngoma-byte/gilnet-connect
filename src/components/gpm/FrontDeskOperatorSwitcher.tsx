@@ -13,11 +13,9 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { getCurrentUser, useSession } from "@/lib/auth";
-import {
-  authenticateFrontDeskOperator,
-  frontDeskOperatorsQueryKey,
-  listFrontDeskOperators,
-} from "@/lib/frontdesk-operators";
+import { frontDeskOperatorsQueryKey, listFrontDeskOperators } from "@/lib/frontdesk-operators";
+import { startFrontDeskOperatorShift } from "@/lib/attendance.functions";
+import { getErrorMessage } from "@/lib/error-message";
 import { keys, write } from "@/lib/db";
 import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
@@ -123,7 +121,7 @@ export function FrontDeskOperatorSwitcher() {
     setBusy(true);
     setError("");
     try {
-      await authenticateFrontDeskOperator(operator.id, pin);
+      const attendance = await startFrontDeskOperatorShift(operator.id, pin);
       const current = getCurrentUser();
       if (!current || current.role !== "Front Desk")
         throw new Error("Sign in again before selecting the Front Desk operator.");
@@ -151,11 +149,15 @@ export function FrontDeskOperatorSwitcher() {
       await queryClient.invalidateQueries({
         queryKey: frontDeskOperatorsQueryKey(propertyCode),
       });
+      await queryClient.invalidateQueries({ queryKey: ["staff-attendance"] });
+      await queryClient.invalidateQueries({ queryKey: ["frontdesk-operator-attendance"] });
       setDialogOpen(false);
       setPin("");
-      toast.success(`${operator.operator_name} is now on Front Desk duty.`);
+      toast.success(
+        `${operator.operator_name} is on Front Desk duty and checked in for the ${attendance.shift_pattern} shift.`,
+      );
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Could not select the operator.");
+      setError(getErrorMessage(cause, "Could not select the operator."));
     } finally {
       setBusy(false);
     }
@@ -209,6 +211,10 @@ export function FrontDeskOperatorSwitcher() {
             <DialogTitle>Start Front Desk shift</DialogTitle>
           </DialogHeader>
           <div className="space-y-4">
+            <p className="text-sm text-muted-foreground">
+              Verifying your PIN will set you on duty and automatically check you in for your
+              scheduled shift.
+            </p>
             <div>
               <Label htmlFor="frontdesk-operator">Your name</Label>
               <Select value={selectedId} onValueChange={setSelectedId}>

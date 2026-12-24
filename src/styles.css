@@ -197,8 +197,8 @@
     padding-bottom: calc(2.5rem + env(safe-area-inset-bottom, 0px));
   }
 
-  .gpm-mobile-shell,
-  .gpm-login-shell {
+  .dark .gpm-mobile-shell,
+  .dark .gpm-login-shell {
     --brand-navy: #95cae2;
     --brand-mint: #174e4a;
     --brand-amber: #f3c15f;

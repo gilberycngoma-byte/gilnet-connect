@@ -28,7 +28,9 @@ import { deptForRole } from "./types";
 import { processMessage, registerAddNotice, shouldEngageAssistant } from "./bot";
 import { savePropertyActivity } from "./activity";
 import { activeReservationsForRoom, roomNumbersMatch } from "./room-occupancy";
+import { isNewerStayEntry, sameCheckedOutStay } from "./duplicateStay";
 import {
+  money,
   nightsBetween,
   nextReceiptNo,
   paymentPlanFor,
@@ -105,6 +107,9 @@ function createPaymentRecord(
     | "accommodation_total"
     | "billing_party"
     | "company_name"
+    | "audit_verified_at"
+    | "audit_verified_by"
+    | "audit_replacement_for"
   >,
 ) {
   assertRoomReservationPaymentAllowed(reservation.property_code || code(), reservation);
@@ -718,6 +723,66 @@ export function updateReservationGuestDetails(
   const room = getRooms().find((item) => item.reservationId === reservation.id);
   if (room) updateRoom(room.number, { guestName, pax: details.num_guests });
   return { ...reservation, ...patch };
+}
+
+export function correctReservationRoomRate(res: Reservation, rate: number, reason: string) {
+  const session = me();
+  if (!can(session?.role, "frontdesk"))
+    throw new Error("Only Front Desk can correct an in-house room rate.");
+  if (res.property_code !== code())
+    throw new Error("This reservation belongs to another property.");
+  const current = getReservations().find((reservation) => reservation.id === res.id);
+  if (!current) throw new Error("Reservation not found.");
+  if (current.status !== "Confirmed Check-In")
+    throw new Error("Only an in-house stay can have its room rate corrected here.");
+  if (!Number.isFinite(rate) || rate < 0) throw new Error("Enter a valid non-negative room rate.");
+  if (!reason.trim()) throw new Error("Enter a reason for correcting the room rate.");
+  const roomNumber = current.room_number ?? current.preferred_room;
+  const room = getRooms().find((item) => roomNumbersMatch(item.number, roomNumber));
+  if (!room) throw new Error("The in-house guest's room could not be found.");
+
+  const nights =
+    current.rate_plan === "Day Rest"
+      ? 1
+      : nightsBetween(current.check_in_date, current.check_out_date);
+  const total = stayTotal(rate, nights, current.payment_method, current.discount ?? 0);
+  const paid = reservationPaid(current);
+  const combinedPaid = paid + (current.company_amount_paid ?? 0);
+  const roomCharges = read<Sale[]>(keys.sales(code()), [])
+    .filter((sale) => sale.method === "Room Charge" && sale.reservation_id === current.id)
+    .reduce((sum, sale) => sum + sale.total, 0);
+  const folioTotal = total + roomCharges;
+  const balance = Math.max(0, Math.round((folioTotal - combinedPaid) * 100) / 100);
+  const guestTotal = Math.max(0, folioTotal - (current.company_room_bill ? total : 0));
+  const correctedAt = now();
+  const patch: Partial<Reservation> = {
+    rate,
+    total_amount: total,
+    amount_paid: paid,
+    payment_status: balance === 0 ? "Paid" : "Unpaid",
+    payment_plan: paymentPlanFor(paid, guestTotal),
+    payment_due_date: balance > 0 ? (current.payment_due_date ?? null) : null,
+    payment_reason: balance > 0 ? (current.payment_reason ?? null) : null,
+    rate_corrected_at: correctedAt,
+    rate_corrected_by: session?.user_name ?? "Front Desk",
+    rate_correction_reason: reason.trim(),
+  };
+  updateRes(current.id, patch);
+  reconcileRoomChargeSettlements(
+    { ...current, ...patch },
+    combinedPaid,
+    `rate-${current.id}-${correctedAt}`,
+  );
+  updateRoom(room.number, { price: rate });
+  recordActivity(
+    `Room rate corrected: K ${current.rate ?? reservationTotal(current)} → K ${rate}; ${reason.trim()}`,
+    {
+      roomNumber: room.number,
+      amount: total - reservationTotal(current),
+    },
+  );
+  notify("Room rate corrected", `${current.guest_name} · ${VIA}`);
+  return { ...current, ...patch };
 }
 
 export function moveReservation(
@@ -1504,7 +1569,11 @@ export function recordCompanyPayment(
   amount: number,
   method: string,
   receipt: string,
-  options: { payment_due_date?: string; payment_reason?: string } = {},
+  options: {
+    payment_due_date?: string;
+    payment_reason?: string;
+    audit_replacement_for?: string;
+  } = {},
 ) {
   const session = me();
   const billable = reservations.filter((reservation) => reservation.company_room_bill);
@@ -1538,6 +1607,10 @@ export function recordCompanyPayment(
     throw new Error("Enter a due date and reason for the outstanding company balance.");
   const firstReservation = billable[0];
   if (!firstReservation) throw new Error("No company accommodation bill was found.");
+  const replacementDetails = nightAuditReplacementDetails(
+    options.audit_replacement_for,
+    firstReservation,
+  );
   assertRoomReservationPaymentAllowed(session.property_code, firstReservation);
   const companyName = billable[0]?.company_name?.trim() ?? "";
   if (new Set(billable.map((reservation) => reservation.company_name?.trim())).size > 1)
@@ -1577,6 +1650,7 @@ export function recordCompanyPayment(
     {
       billing_party: "Company",
       company_name: companyName,
+      ...replacementDetails,
       ...(groupId
         ? {
             group_id: groupId,
@@ -1603,7 +1677,12 @@ export function recordPayment(
   amount: number,
   method: string,
   receipt: string,
-  options: { total: number; payment_due_date?: string; payment_reason?: string },
+  options: {
+    total: number;
+    payment_due_date?: string;
+    payment_reason?: string;
+    audit_replacement_for?: string;
+  },
 ): PaymentRecord {
   if (!Number.isFinite(amount) || amount <= 0) {
     throw new Error("Enter a valid payment amount greater than zero.");
@@ -1611,6 +1690,7 @@ export function recordPayment(
   if (!Number.isFinite(options.total) || options.total < 0) {
     throw new Error("The folio total is invalid; refresh the guest record and try again.");
   }
+  const replacementDetails = nightAuditReplacementDetails(options.audit_replacement_for, res);
   const previousPaid = reservationPaid(res);
   const companyRoomTotal = res.company_room_bill ? reservationTotal(res) : 0;
   const guestTotal = Math.max(0, options.total - companyRoomTotal);
@@ -1645,6 +1725,7 @@ export function recordPayment(
       Math.round((options.total - previousPaid - (res.company_amount_paid ?? 0)) * 100) / 100,
     ),
     balance,
+    replacementDetails,
   );
   settleRoomCharges(
     res,
@@ -1655,6 +1736,88 @@ export function recordPayment(
   notify("Payment recorded", `${res.guest_name} · K ${amount.toFixed(2)} · ${VIA}`);
   recordActivity("Payment recorded", { roomNumber: res.room_number, amount });
   return payment;
+}
+
+function nightAuditReplacementDetails(
+  originalPaymentId: string | undefined,
+  reservation: Reservation,
+): Pick<PaymentRecord, "audit_verified_at" | "audit_verified_by" | "audit_replacement_for"> {
+  if (!originalPaymentId) return {};
+  const session = me();
+  if (!session || !can(session.role, "night_audit"))
+    throw new Error("Night Audit access is required to replace a false payment.");
+
+  const propertyCode = reservation.property_code || session.property_code;
+  if (propertyCode !== session.property_code)
+    throw new Error("The replacement payment belongs to a different property.");
+  const payments = read<PaymentRecord[]>(keys.payments(propertyCode), []);
+  const original = payments.find((payment) => payment.id === originalPaymentId);
+  if (!original) throw new Error("The false payment could not be found; refresh and try again.");
+  if (original.property_code !== propertyCode)
+    throw new Error("The false payment belongs to a different property.");
+  if (
+    original.group_id ||
+    (original.reservation_ids?.length ?? 0) > 1 ||
+    (original.reservation_id ?? original.guest_id) !== reservation.id
+  )
+    throw new Error("The replacement payment must belong to the same individual room stay.");
+  if (
+    !payments.some(
+      (payment) => payment.correction_type === "void" && payment.correction_of === original.id,
+    )
+  )
+    throw new Error("Void the false payment before adding its true replacement.");
+  if (payments.some((payment) => payment.audit_replacement_for === original.id))
+    throw new Error("A true replacement payment has already been added.");
+
+  return {
+    audit_replacement_for: original.id,
+    audit_verified_at: now(),
+    audit_verified_by: session.user_name,
+  };
+}
+
+export function confirmNightAuditPayment(paymentId: string) {
+  const session = me();
+  if (!session || !can(session.role, "night_audit"))
+    throw new Error("Night Audit access is required to confirm a payment.");
+
+  const propertyCode = session.property_code;
+  const payments = read<PaymentRecord[]>(keys.payments(propertyCode), []);
+  const original = payments.find((payment) => payment.id === paymentId);
+  if (!original) throw new Error("Payment not found; refresh and try again.");
+  if (original.property_code !== propertyCode)
+    throw new Error("This payment belongs to a different property.");
+  if (original.audit_verified_at) return original;
+  if (
+    original.correction_type ||
+    original.correction_of ||
+    payments.some((payment) => payment.correction_of === original.id)
+  )
+    throw new Error("This payment has already been corrected and cannot be confirmed.");
+  if (
+    !Number.isFinite(original.amount) ||
+    original.amount <= 0 ||
+    ["Complimentary", "Pending"].includes(original.method)
+  )
+    throw new Error("Only positive received payments can be confirmed as true.");
+  assertFinancialDateOpen(propertyCode, original.date);
+
+  const verified: PaymentRecord = {
+    ...original,
+    audit_verified_at: now(),
+    audit_verified_by: session.user_name,
+  };
+  write(
+    keys.payments(propertyCode),
+    payments.map((payment) => (payment.id === original.id ? verified : payment)),
+  );
+  recordActivity("Night Audit payment confirmed as genuine", {
+    roomNumber: original.room_number,
+    amount: original.amount,
+    invoice: original.invoice_no ?? original.reference,
+  });
+  return verified;
 }
 
 /** Reverses a guest payment from one individual folio and reapplies it to another. */
@@ -1823,6 +1986,182 @@ export function correctMisappliedPayment(
     amount: roundedAmount,
   });
   return { correctionId, reallocation };
+}
+
+export function refundCancelledStay(
+  reservationId: string,
+  amount: number,
+  method: string,
+  billingParty: "Guest" | "Company",
+  reason: string,
+) {
+  const session = getCurrentUser();
+  if (!session || !can(session.role, "night_audit"))
+    throw new Error("Night Audit access is required to refund a cancelled stay.");
+  const refundAmount = Math.round(amount * 100) / 100;
+  if (!Number.isFinite(refundAmount) || refundAmount <= 0)
+    throw new Error("Enter a valid refund amount.");
+  const note = reason.trim();
+  if (note.length < 5 || note.length > 500)
+    throw new Error("Enter a refund reason between 5 and 500 characters.");
+  if (!method.trim()) throw new Error("Choose a refund tender method.");
+
+  const reservations = read<Reservation[]>(keys.reservations(session.property_code), []);
+  const reservation = reservations.find((item) => item.id === reservationId);
+  if (!reservation) throw new Error("Stay not found; refresh and try again.");
+  if (reservation.status !== "Cancelled")
+    throw new Error("Refunds are available only for cancelled stays.");
+  const refundDate = reservation.cancelled_at ?? reservation.checked_out_at;
+  if (!refundDate) throw new Error("This cancelled stay has no cancellation date.");
+  assertFinancialDateOpen(session.property_code, refundDate);
+
+  const paid = billingParty === "Company"
+    ? (reservation.company_amount_paid ?? 0)
+    : reservationPaid(reservation);
+  if (refundAmount > paid + 0.005)
+    throw new Error(`The refundable ${billingParty.toLowerCase()} payment balance is ${money(paid)}.`);
+
+  const payments = read<PaymentRecord[]>(keys.payments(session.property_code), []);
+
+  const guestPaidAfter = billingParty === "Guest"
+    ? Math.max(0, Math.round((reservationPaid(reservation) - refundAmount) * 100) / 100)
+    : reservationPaid(reservation);
+  const companyPaidAfter = billingParty === "Company"
+    ? Math.max(0, Math.round(((reservation.company_amount_paid ?? 0) - refundAmount) * 100) / 100)
+    : (reservation.company_amount_paid ?? 0);
+  const total = reservationTotal(reservation);
+  const guestTotal = total;
+  const balance = Math.max(0, Math.round((guestTotal - guestPaidAfter) * 100) / 100);
+
+  const refund: PaymentRecord = {
+    id: uid(),
+    property_code: session.property_code,
+    guest_id: reservationId,
+    reservation_id: reservationId,
+    guest_name: reservation.guest_name,
+    room_number: reservation.room_number ?? reservation.preferred_room ?? "",
+    amount: -refundAmount,
+    method,
+    date: now(),
+    received_by: session.user_name,
+    billing_party: billingParty,
+    correction_id: uid(),
+    correction_type: "refund",
+    correction_reason: note,
+  };
+  const updated = {
+    ...reservation,
+    amount_paid: guestPaidAfter,
+    company_amount_paid: companyPaidAfter,
+    payment_status: balance === 0 ? "Paid" : "Unpaid",
+  };
+  write(
+    keys.reservations(session.property_code),
+    reservations.map((item) => (item.id === reservationId ? updated : item)),
+  );
+  write(keys.payments(session.property_code), [refund, ...payments]);
+  syncInBackground("reservations", updated);
+  recordActivity(`Night Audit cancelled stay refunded: ${note}`, {
+    roomNumber: reservation.room_number ?? reservation.preferred_room,
+    amount: refundAmount,
+  });
+  return refund;
+}
+
+export function voidNightAuditPayment(paymentId: string, reason: string) {
+  const session = me();
+  if (!session || !can(session.role, "night_audit"))
+    throw new Error("Night Audit access is required to void a payment entry.");
+  const correctionReason = reason.trim();
+  if (correctionReason.length < 5 || correctionReason.length > 500)
+    throw new Error("Enter a void reason between 5 and 500 characters.");
+
+  const propertyCode = session.property_code;
+  const payments = read<PaymentRecord[]>(keys.payments(propertyCode), []);
+  const original = payments.find((payment) => payment.id === paymentId);
+  if (!original) throw new Error("Payment not found; refresh and try again.");
+  if (
+    original.correction_type ||
+    original.correction_of ||
+    payments.some((payment) => payment.correction_of === original.id)
+  )
+    throw new Error("This payment entry has already been corrected.");
+  if (
+    original.group_id ||
+    (original.reservation_ids?.length ?? 0) > 1 ||
+    !Number.isFinite(original.amount) ||
+    original.amount <= 0 ||
+    ["Complimentary", "Pending"].includes(original.method)
+  )
+    throw new Error("Only positive individual room payments can be voided here.");
+  assertFinancialDateOpen(propertyCode, original.date);
+
+  const reservations = read<Reservation[]>(keys.reservations(propertyCode), []);
+  const reservationId = original.reservation_id ?? original.guest_id;
+  const reservation = reservations.find((item) => item.id === reservationId);
+  if (!reservation || reservation.property_code !== propertyCode)
+    throw new Error("The room stay for this payment could not be found.");
+
+  const sales = read<Sale[]>(keys.sales(propertyCode), []);
+  const total =
+    reservationTotal(reservation) +
+    sales
+      .filter((sale) => sale.reservation_id === reservation.id && sale.method === "Room Charge")
+      .reduce((sum, sale) => sum + sale.total, 0);
+  const paidBefore = reservationPaid(reservation);
+  const companyPaidBefore = reservation.company_amount_paid ?? 0;
+  const companyPayment = original.billing_party === "Company";
+  if (companyPayment && companyPaidBefore + 0.001 < original.amount)
+    throw new Error("The current company-paid balance is too low to void this entry.");
+  if (!companyPayment && paidBefore + 0.001 < original.amount)
+    throw new Error("The current guest-paid balance is too low to void this entry.");
+
+  const amount = Math.round(original.amount * 100) / 100;
+  const paidAfter = companyPayment ? paidBefore : Math.max(0, paidBefore - amount);
+  const companyPaidAfter = companyPayment
+    ? Math.max(0, Math.round((companyPaidBefore - amount) * 100) / 100)
+    : companyPaidBefore;
+  const balance = Math.max(0, Math.round((total - paidAfter - companyPaidAfter) * 100) / 100);
+  const companyAccommodation = reservation.company_room_bill ? reservationTotal(reservation) : 0;
+  const guestTotal = Math.max(0, total - companyAccommodation);
+  const updatedReservation: Reservation = {
+    ...reservation,
+    ...(companyPayment ? { company_amount_paid: companyPaidAfter } : { amount_paid: paidAfter }),
+    payment_status: balance === 0 ? "Paid" : "Unpaid",
+    payment_plan: paymentPlanFor(paidAfter, guestTotal),
+    payment_due_date: balance > 0 ? (reservation.payment_due_date ?? businessDate()) : null,
+    payment_reason: balance > 0 ? reservation.payment_reason?.trim() || correctionReason : null,
+  };
+  const correctionId = uid();
+  const voidEntry: PaymentRecord = {
+    ...original,
+    id: uid(),
+    amount: 0,
+    date: now(),
+    received_by: session.user_name,
+    reference: original.invoice_no ?? original.reference ?? original.id,
+    correction_id: correctionId,
+    correction_of: original.id,
+    correction_type: "void",
+    correction_reason: correctionReason,
+    balance_before: Math.max(0, total - paidBefore - companyPaidBefore),
+    balance_after: balance,
+  };
+
+  write(
+    keys.reservations(propertyCode),
+    reservations.map((item) => (item.id === reservation.id ? updatedReservation : item)),
+  );
+  syncInBackground("reservations", updatedReservation);
+  if (!companyPayment) {
+    reconcileRoomChargeSettlements(reservation, paidAfter + companyPaidAfter, correctionId);
+  }
+  write(keys.payments(propertyCode), [voidEntry, ...payments]);
+  recordActivity(`Night Audit payment voided: ${correctionReason}`, {
+    roomNumber: reservation.room_number ?? reservation.preferred_room,
+    amount,
+  });
+  return voidEntry;
 }
 
 export function recordGroupPayment(
@@ -1998,9 +2337,104 @@ export function confirmCheckIn(res: Reservation, roomNumber: string) {
 }
 
 export function cancelReservation(res: Reservation, reason: string) {
-  updateRes(res.id, { status: "Cancelled", cancellation_reason: reason });
-  notify("Reservation cancelled", `${res.guest_name} · ${VIA}`);
-  recordActivity("Reservation cancelled", { roomNumber: res.room_number ?? res.preferred_room });
+  const current = getReservations().find((reservation) => reservation.id === res.id);
+  if (!current) throw new Error("Reservation not found.");
+  if (!reason.trim()) throw new Error("Enter a reason for cancelling this reservation.");
+  const wasCheckedIn = current.status === "Confirmed Check-In";
+  const assignedRoom = current.room_number ?? current.preferred_room;
+  const room = wasCheckedIn
+    ? getRooms().find((item) => roomNumbersMatch(item.number, assignedRoom))
+    : undefined;
+  if (wasCheckedIn && !room) throw new Error("The in-house guest's room could not be found.");
+  const roomNumber = room?.number ?? assignedRoom;
+  updateRes(current.id, {
+    status: "Cancelled",
+    cancellation_reason: reason.trim(),
+    ...(wasCheckedIn ? { cancelled_at: now(), cancelled_by: me()?.user_name ?? "Staff" } : {}),
+  });
+  if (wasCheckedIn && room) {
+    const remainingStays = activeReservationsForRoom(room.number, getReservations());
+    if (remainingStays.length) {
+      const firstStay = remainingStays[0];
+      if (!firstStay) throw new Error("Could not reload the remaining in-house guest.");
+      updateRoom(room.number, {
+        status: "Occupied",
+        guestName: remainingStays.map((stay) => stay.guest_name).join(", "),
+        checkIn: remainingStays.length === 1 ? firstStay.check_in_date : null,
+        checkOut: remainingStays.length === 1 ? firstStay.check_out_date : null,
+        reservationId: remainingStays.length === 1 ? firstStay.id : null,
+        pax: remainingStays.reduce((total, stay) => total + stay.num_guests, 0),
+        serviced_at: null,
+      });
+    } else {
+      setRoomStatus(room.number, "Dirty");
+      addNotice({
+        title: `Clean Room ${room.number}`,
+        message: `Room ${room.number} needs cleaning after the cancelled stay`,
+        type: "Task",
+        to_department: "Housekeeping",
+        priority: "High",
+        silent: true,
+      });
+    }
+  }
+  notify(
+    wasCheckedIn ? "In-house stay cancelled" : "Reservation cancelled",
+    `${current.guest_name} · ${VIA}`,
+  );
+  recordActivity(wasCheckedIn ? "In-house stay cancelled" : "Reservation cancelled", {
+    roomNumber,
+  });
+}
+
+export function removeDuplicateStay(
+  duplicateId: string,
+  retainedId: string,
+): "deleted" | "retained" {
+  const session = me();
+  if (!can(session?.role, "frontdesk"))
+    throw new Error("Only Front Desk can remove duplicate stay entries.");
+  const reservations = getReservations();
+  const duplicate = reservations.find((reservation) => reservation.id === duplicateId);
+  const retained = reservations.find((reservation) => reservation.id === retainedId);
+  if (!duplicate || !retained) throw new Error("The duplicate stay could not be found.");
+  if (
+    duplicate.property_code !== code() ||
+    retained.property_code !== code() ||
+    !sameCheckedOutStay(duplicate, retained) ||
+    !isNewerStayEntry(duplicate, retained)
+  ) {
+    throw new Error("These entries are not a matching duplicate stay.");
+  }
+
+  const payments = read<PaymentRecord[]>(keys.payments(code()), []);
+  const sales = read<Sale[]>(keys.sales(code()), []);
+  const hasFinancialLinks =
+    payments.some(
+      (payment) =>
+        payment.reservation_id === duplicate.id ||
+        payment.guest_id === duplicate.id ||
+        payment.reservation_ids?.includes(duplicate.id),
+    ) ||
+    sales.some((sale) => sale.reservation_id === duplicate.id) ||
+    reservationPaid(duplicate) > 0 ||
+    (duplicate.company_amount_paid ?? 0) > 0;
+  if (hasFinancialLinks) {
+    cancelReservation(duplicate, "Duplicate stay entry; financial records are retained.");
+    return "retained";
+  }
+
+  write(
+    keys.reservations(code()),
+    reservations.filter((reservation) => reservation.id !== duplicate.id),
+    true,
+    [duplicate.id],
+  );
+  recordActivity("Duplicate stay entry deleted", {
+    roomNumber: duplicate.room_number ?? duplicate.preferred_room,
+  });
+  notify("Duplicate stay entry deleted", `${duplicate.guest_name} · ${VIA}`);
+  return "deleted";
 }
 
 export function markNoShow(
@@ -2068,8 +2502,18 @@ export function checkOut(
         "Front Desk, a Manager, or an Admin must approve checkout with an unpaid balance.",
       );
     }
-    if (balance > 0 && (!deferred?.payment_due_date || !deferred.payment_reason?.trim())) {
-      throw new Error("Enter a payment due date and reason before checking out with a balance.");
+    const dueDate = deferred?.payment_due_date?.trim() ?? "";
+    const dueDateTimestamp = /^\d{4}-\d{2}-\d{2}$/.test(dueDate)
+      ? Date.parse(`${dueDate}T00:00:00.000Z`)
+      : Number.NaN;
+    const validDueDate =
+      Number.isFinite(dueDateTimestamp) &&
+      new Date(dueDateTimestamp).toISOString().slice(0, 10) === dueDate &&
+      dueDate >= checkedOutReservation.check_out_date;
+    if (balance > 0 && (!validDueDate || !deferred?.payment_reason?.trim())) {
+      throw new Error(
+        "Enter a valid payment due date on or after check-out and a reason before checking out with a balance.",
+      );
     }
     updateRes(reservation.id, {
       check_out_date: checkedOutReservation.check_out_date,
@@ -2151,15 +2595,16 @@ export function extendStay(
   ) {
     throw new Error("The new checkout time must be later than the current checkout time.");
   }
-  const updatedTotal =
-    reservation.rate != null
-      ? stayTotal(
-          reservation.rate,
-          nightsBetween(reservation.check_in_date, newDate),
-          reservation.payment_method,
-          reservation.discount ?? 0,
-        )
-      : reservation.total_amount;
+  const discount = reservation.discount ?? 0;
+  const currentNights = nightsBetween(reservation.check_in_date, reservation.check_out_date);
+  const nightlyRate =
+    reservation.rate ?? Math.max(0, (reservation.total_amount + discount) / currentNights);
+  const updatedTotal = stayTotal(
+    nightlyRate,
+    nightsBetween(reservation.check_in_date, newDate),
+    reservation.payment_method,
+    discount,
+  );
   const paid = reservationPaid(reservation);
   const balance = Math.max(0, updatedTotal - paid);
   if (balance > 0 && !dueDate) {
@@ -2180,6 +2625,7 @@ export function extendStay(
   updateRes(reservation.id, {
     check_out_date: newDate,
     check_out_time: newTime,
+    ...(reservation.rate == null ? { total_amount: updatedTotal } : {}),
     amount_paid: paid,
     payment_plan: paymentPlanFor(paid, updatedTotal),
     payment_due_date: balance > 0 ? dueDate : null,

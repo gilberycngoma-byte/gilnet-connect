@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { ChevronDown, Download, FileSpreadsheet, FileText, Printer } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -107,8 +107,15 @@ export function ReportsPanel() {
   const [sTo, setSTo] = useState(today());
   const [reportsExpanded, setReportsExpanded] = useState(true);
   const [reportType, setReportType] = useState<"room-status" | "restaurant-sales" | "bar-sales">(
-    "room-status",
+    typeof window !== "undefined" && window.location.hash === "#restaurant-summary"
+      ? "restaurant-sales"
+      : "room-status",
   );
+  useEffect(() => {
+    if (window.location.hash === "#restaurant-summary") {
+      setReportType("restaurant-sales");
+    }
+  }, []);
   const restaurantScope: RestaurantSalesScope = reportType === "bar-sales" ? "bar" : "restaurant";
   const restaurantTitle = reportType === "bar-sales" ? "Bar Sales" : "Restaurant Sales";
   const restaurantReport = useMemo(() => {
@@ -301,7 +308,7 @@ export function ReportsPanel() {
               </Button>
             </div>
           </section>
-          <section className="rounded-2xl border bg-card p-5 shadow-sm">
+          <section id="restaurant-summary" className="rounded-2xl border bg-card p-5 shadow-sm">
             <div className="overflow-x-auto">
               <table className="w-full min-w-[2500px] text-left text-xs">
                 <thead className="bg-report-blue text-primary-foreground">

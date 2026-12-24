@@ -1,4 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
+import { Link } from "@tanstack/react-router";
 import {
   Building2,
   Users,
@@ -16,6 +17,7 @@ import {
   TrendingUp,
   Bell,
   LockKeyhole,
+  Utensils,
 } from "lucide-react";
 import { toast } from "sonner";
 import { AppShell } from "@/components/gpm/AppShell";
@@ -32,7 +34,7 @@ import { departmentPayments, propertyLocalDate, propertySaleDate } from "@/lib/s
 import type { PaymentRecord, Property, Reservation, Room } from "@/lib/types";
 import { saleRevenue, type Sale } from "@/lib/restaurant";
 
-export function PropertyAdminDashboard() {
+export function PropertyAdminOverviewCard() {
   const session = useSession();
   const code = session?.property_code ?? "";
   const property = useStored<Property | null>(keys.property(code), null);
@@ -54,16 +56,14 @@ export function PropertyAdminDashboard() {
       sale.method !== "Complimentary" &&
       sale.method !== "Pending",
   );
-  const roomPaymentsToday = payments
-    .filter((payment) => propertyLocalDate(new Date(payment.date)) === today)
-    .reduce((total, payment) => total + payment.amount, 0);
   const paymentLedger = departmentPayments(payments, sales);
-  const accommodationLedger = paymentLedger.filter(
-    (payment) => payment.department === "Accommodation",
-  );
-  const departmentSalesLedger = paymentLedger.filter(
-    (payment) => payment.department !== "Accommodation",
-  );
+  const roomPaymentsToday = paymentLedger
+    .filter(
+      (payment) =>
+        payment.department === "Accommodation" &&
+        propertyLocalDate(new Date(payment.date)) === today,
+    )
+    .reduce((total, payment) => total + payment.amount, 0);
   const monthPayments = paymentLedger.filter((payment) => {
     const date = new Date(payment.date);
     return !Number.isNaN(date.getTime()) && propertyLocalDate(date).startsWith(month);
@@ -78,17 +78,25 @@ export function PropertyAdminDashboard() {
 
   if (session?.role !== "property_admin" && session?.role !== "Admin") {
     return (
-      <AppShell title="Access denied" hidePageHeading>
-        <section className="mx-auto max-w-md rounded-2xl border bg-card p-8 text-center">
-          <AlertTriangle className="mx-auto h-10 w-10 text-destructive" />
-          <h1 className="mt-4 text-2xl font-bold">Property Admin access required</h1>
-        </section>
-      </AppShell>
+      <section className="mx-auto max-w-md rounded-2xl border bg-card p-8 text-center">
+        <AlertTriangle className="mx-auto h-10 w-10 text-destructive" />
+        <h2 className="mt-4 text-2xl font-bold">Property Admin access required</h2>
+      </section>
     );
   }
 
   return (
-    <AppShell title="Property Admin Dashboard" hidePageHeading>
+    <section
+      id="property-dashboard"
+      aria-labelledby="property-dashboard-title"
+      className="space-y-5 rounded-2xl border border-brand-border bg-card p-5 shadow-sm"
+    >
+      <div>
+        <p className="text-xs font-bold uppercase tracking-wider text-primary">My Properties</p>
+        <h2 id="property-dashboard-title" className="mt-1 text-2xl font-bold">
+          Property overview
+        </h2>
+      </div>
       <div className="mb-5 overflow-hidden rounded-[28px] border border-brand-border bg-[#081b33] text-white shadow-sm">
         <div className="flex flex-col gap-5 px-5 py-6 sm:px-7 lg:flex-row lg:items-end lg:justify-between">
           <div>
@@ -223,119 +231,6 @@ export function PropertyAdminDashboard() {
               })}
             </div>
           </section>
-          {[
-            {
-              title: "Accommodation payments",
-              description: "Guest room payments and receipts.",
-              records: accommodationLedger,
-              emptyMessage: "No accommodation payments have been recorded yet.",
-            },
-            {
-              title: "Restaurant, Bar & Other Department Payments",
-              description: "Restaurant and bar sales, plus Laundry and other department payments.",
-              records: departmentSalesLedger,
-              emptyMessage: "No department sales have been recorded yet.",
-            },
-          ].map((group) => (
-            <section
-              key={group.title}
-              className="overflow-hidden rounded-2xl border border-brand-border bg-card shadow-sm"
-            >
-              <div className="flex flex-wrap items-end justify-between gap-2 border-b p-5">
-                <div>
-                  <p className="text-xs font-bold uppercase tracking-wider text-primary">
-                    Payment records
-                  </p>
-                  <h2 className="mt-1 text-xl font-bold">{group.title}</h2>
-                  <p className="mt-1 text-xs text-muted-foreground">{group.description}</p>
-                </div>
-                <span className="text-sm font-semibold text-muted-foreground">
-                  {group.records.length} records
-                </span>
-              </div>
-              <div className="max-h-[32rem] overflow-auto">
-                <table className="w-full min-w-[960px] text-left text-sm">
-                  <thead className="sticky top-0 border-b bg-brand-soft text-xs uppercase tracking-wider text-muted-foreground">
-                    <tr>
-                      {[
-                        "Date",
-                        "Department",
-                        "Entered by",
-                        "For",
-                        "Method",
-                        "Amount",
-                        "Receipt No.",
-                      ].map((heading) => (
-                        <th key={heading} className="whitespace-nowrap px-3 py-2 font-semibold">
-                          {heading}
-                        </th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {group.records.map((payment) => (
-                      <tr key={payment.id} className="border-b last:border-0">
-                        <td className="whitespace-nowrap px-3 py-2">
-                          {new Date(payment.date).toLocaleString(undefined, {
-                            timeZone: "Africa/Lusaka",
-                          })}
-                        </td>
-                        <td className="px-3 py-2">{payment.department}</td>
-                        <td className="px-3 py-2">{payment.staff}</td>
-                        <td className="max-w-sm px-3 py-2">{payment.purpose}</td>
-                        <td className="whitespace-nowrap px-3 py-2">{payment.method}</td>
-                        <td className="whitespace-nowrap px-3 py-2 font-semibold">
-                          {money(payment.amount)}
-                        </td>
-                        <td className="whitespace-nowrap px-3 py-2 font-mono">{payment.receipt}</td>
-                      </tr>
-                    ))}
-                    {group.records.length === 0 && (
-                      <tr>
-                        <td colSpan={7} className="px-3 py-8 text-center text-muted-foreground">
-                          {group.emptyMessage}
-                        </td>
-                      </tr>
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </section>
-          ))}
-          <section className="rounded-2xl border border-brand-border bg-card p-5 shadow-sm">
-            <div className="mb-4 flex items-center justify-between">
-              <div>
-                <p className="text-xs font-bold uppercase tracking-wider text-primary">
-                  Quick actions
-                </p>
-                <h2 className="mt-1 text-xl font-bold">Manage the property</h2>
-              </div>
-            </div>
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-              {[
-                ["Bookings", CalendarDays, "/reservations"],
-                ["Other Bookings", CalendarDays, "/reservations#other-bookings"],
-                ["Rooms", BedDouble, "/dashboard"],
-                ["Staff", Users, "/staff"],
-                ["Payments", CreditCard, "/payment"],
-                ["Stock Check", Package, "/stock-check"],
-                ["Messages", MessageSquare, "/messages"],
-                ["Settings", Settings, "/settings"],
-              ].map(([label, Icon, href]) => (
-                <button
-                  key={String(label)}
-                  type="button"
-                  onClick={() => {
-                    window.location.assign(String(href));
-                  }}
-                  className="flex min-h-24 flex-col items-start justify-between rounded-2xl border border-brand-border bg-brand-soft p-4 text-left transition hover:-translate-y-0.5 hover:border-primary/40"
-                >
-                  <Icon className="h-5 w-5 text-primary" />
-                  <span className="font-bold">{String(label)}</span>
-                </button>
-              ))}
-            </div>
-          </section>
         </div>
         <div className="space-y-5">
           <section className="rounded-2xl border border-brand-border bg-card p-5 shadow-sm">
@@ -368,6 +263,68 @@ export function PropertyAdminDashboard() {
             </div>
           </section>
         </div>
+      </div>
+    </section>
+  );
+}
+
+export function PropertyAdminDashboard() {
+  const session = useSession();
+
+  if (session?.role !== "property_admin" && session?.role !== "Admin") {
+    return (
+      <AppShell title="Access denied" hidePageHeading>
+        <section className="mx-auto max-w-md rounded-2xl border bg-card p-8 text-center">
+          <AlertTriangle className="mx-auto h-10 w-10 text-destructive" />
+          <h1 className="mt-4 text-2xl font-bold">Property Admin access required</h1>
+        </section>
+      </AppShell>
+    );
+  }
+
+  return (
+    <AppShell title="My Properties" hidePageHeading>
+      <div className="space-y-5">
+        <PropertyAdminOverviewCard />
+        <section className="rounded-2xl border border-brand-border bg-card p-5 shadow-sm">
+          <div className="mb-4">
+            <p className="text-xs font-bold uppercase tracking-wider text-primary">Quick actions</p>
+            <h2 className="mt-1 text-xl font-bold">Manage the property</h2>
+          </div>
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+            {[
+              {
+                label: "Restaurant Summary",
+                Icon: Utensils,
+                to: "/reports",
+                hash: "restaurant-summary",
+              },
+              { label: "Bookings", Icon: CalendarDays, to: "/reservations" },
+              {
+                label: "Other Bookings",
+                Icon: CalendarDays,
+                to: "/reservations",
+                hash: "other-bookings",
+              },
+              { label: "Rooms", Icon: BedDouble, to: "/dashboard" },
+              { label: "Staff", Icon: Users, to: "/staff" },
+              { label: "Payments", Icon: CreditCard, to: "/payments" },
+              { label: "Stock Check", Icon: Package, to: "/stock-check" },
+              { label: "Messages", Icon: MessageSquare, to: "/messages" },
+              { label: "Settings", Icon: Settings, to: "/settings" },
+            ].map(({ label, Icon, to, hash }) => (
+              <Link
+                key={label}
+                to={to}
+                hash={hash}
+                className="flex min-h-24 flex-col items-start justify-between rounded-2xl border border-brand-border bg-brand-soft p-4 text-left transition hover:-translate-y-0.5 hover:border-primary/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2"
+              >
+                <Icon className="h-5 w-5 text-primary" aria-hidden="true" />
+                <span className="font-bold">{label}</span>
+              </Link>
+            ))}
+          </div>
+        </section>
       </div>
     </AppShell>
   );

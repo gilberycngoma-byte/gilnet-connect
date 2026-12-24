@@ -11,6 +11,7 @@ import { toast } from "sonner";
 import { listPrivateMessages } from "./messages.functions";
 import { isMessageSentByStaff, isPrivateMessageForStaff } from "./privateMessages";
 import { flushPendingPropertyActivities } from "./activity";
+import { getElectronBridge } from "./electron";
 
 type Kind =
   | "rooms"
@@ -121,6 +122,16 @@ function isRoleRestrictedSyncError(message: string) {
     message === "Only message participants can update this message"
   );
 }
+export function shouldRetainRemovedHistory(
+  kind: string,
+  id: string,
+  allowDeletedIds: ReadonlySet<string>,
+) {
+  return (
+    (kind === "payments" || kind === "reservations") &&
+    !(kind === "reservations" && allowDeletedIds.has(id))
+  );
+}
 const directKeyPrefix = (c: string) => `gilnet_cloud250_direct_messages_${c}_`;
 const SYNC_FALLBACK_INTERVAL_MS = 60_000;
 const SYNC_METADATA_CACHE_MS = SYNC_FALLBACK_INTERVAL_MS;
@@ -130,6 +141,15 @@ const remoteIndexKey = (c: string) => `gilnet_cloud250_remote_index_${c}`;
 const remotePullAtKey = (c: string) => `gilnet_cloud250_remote_pull_at_${c}`;
 const remoteChangeSequenceKey = (c: string) => `gilnet_cloud250_remote_change_sequence_${c}`;
 const remoteSyncedSequenceKey = (c: string) => `gilnet_cloud250_remote_synced_sequence_${c}`;
+const propertyResetRevisionKey = (c: string) => `gilnet_cloud250_reset_revision_${c}`;
+const resetOperationalKinds = new Set<Kind>([
+  "reservations",
+  "sales",
+  "payments",
+  "stock_movements",
+  "service_bookings",
+  "guest_profiles",
+]);
 
 export function shouldRefreshRemoteIndex(
   lastPulledAt: number,
@@ -152,6 +172,101 @@ function markRemoteIndexDirty(code: string) {
   write(key, Number.isSafeInteger(current) && current >= 0 ? current + 1 : 1, false);
 }
 
+function clearResetOperationalData(code: string) {
+  for (const kind of resetOperationalKinds) {
+    write(listKey(code, kind), [], false);
+  }
+
+  const rooms = read<Row[]>(keys.rooms(code), []);
+  write(
+    keys.rooms(code),
+    rooms.map((room) => {
+      if (
+        room["status"] !== "Occupied" &&
+        !["guestName", "checkIn", "checkOut", "reservationId", "dnd", "pax"].some((key) =>
+          Object.prototype.hasOwnProperty.call(room, key),
+        )
+      ) {
+        return room;
+      }
+      const roomDetails = { ...room };
+      delete roomDetails["guestName"];
+      delete roomDetails["checkIn"];
+      delete roomDetails["checkOut"];
+      delete roomDetails["reservationId"];
+      delete roomDetails["dnd"];
+      delete roomDetails["pax"];
+      if (room["status"] === "Occupied") roomDetails["status"] = "Dirty";
+      return roomDetails;
+    }),
+    false,
+  );
+
+  const outbox = read<Outbox>(keys.outbox(code), {});
+  for (const [key, change] of Object.entries(outbox)) {
+    if (
+      resetOperationalKinds.has(change.kind) ||
+      (change.kind === "rooms" &&
+        (change.payload["status"] === "Occupied" ||
+          ["guestName", "checkIn", "checkOut", "reservationId"].some((field) =>
+            Object.prototype.hasOwnProperty.call(change.payload, field),
+          )))
+    ) {
+      delete outbox[key];
+    }
+  }
+  write(keys.outbox(code), outbox, false);
+
+  const conflicts = read<SyncConflicts>(keys.syncConflicts(code), {});
+  for (const [key, conflict] of Object.entries(conflicts)) {
+    if (
+      resetOperationalKinds.has(conflict.local.kind) ||
+      (conflict.local.kind === "rooms" &&
+        (conflict.local.payload["status"] === "Occupied" ||
+          ["guestName", "checkIn", "checkOut", "reservationId"].some((field) =>
+            Object.prototype.hasOwnProperty.call(conflict.local.payload, field),
+          )))
+    ) {
+      delete conflicts[key];
+    }
+  }
+  write(keys.syncConflicts(code), conflicts, false);
+
+  const revisions = read<Record<string, number>>(keys.revisions(code), {});
+  for (const key of Object.keys(revisions)) {
+    if (resetOperationalKinds.has(key.slice(0, key.indexOf(":")) as Kind)) delete revisions[key];
+  }
+  write(keys.revisions(code), revisions, false);
+
+  const remoteIndex = read<CloudIndexRow[]>(remoteIndexKey(code), []);
+  write(
+    remoteIndexKey(code),
+    remoteIndex.filter((row) => !resetOperationalKinds.has(row.kind as Kind)),
+    false,
+  );
+  markRemoteIndexDirty(code);
+}
+
+async function refreshPropertyResetRevision(code: string): Promise<number> {
+  const { data, error } = await supabase
+    .from("properties")
+    .select("operational_reset_revision")
+    .eq("code", code)
+    .maybeSingle();
+  if (error) throw error;
+  const revision = data?.operational_reset_revision;
+  if (typeof revision !== "number" || !Number.isSafeInteger(revision) || revision < 0) {
+    throw new Error("The property reset revision is invalid.");
+  }
+
+  const knownRevision = read<number>(propertyResetRevisionKey(code), 0);
+  if (!Number.isSafeInteger(knownRevision) || knownRevision < 0 || knownRevision !== revision) {
+    clearResetOperationalData(code);
+    write(propertyResetRevisionKey(code), revision, false);
+  }
+  return revision;
+}
+
 export function syncInBackground(_table: string, _row: unknown) {
   // All writes are captured by the store listener, including deletions.
 }
@@ -169,6 +284,10 @@ let nativeNetworkMonitoring = false;
 let nativeResumeMonitoring = false;
 let syncRetryTimer: number | null = null;
 let syncRetryDelay = INITIAL_SYNC_RETRY_DELAY_MS;
+
+function canSyncWhileHidden() {
+  return document.visibilityState !== "hidden" || Boolean(getElectronBridge());
+}
 
 function status(text: string) {
   write("gilnet_sync_status", text, false);
@@ -209,7 +328,7 @@ function scheduleSyncRetry() {
     !(Capacitor.isNativePlatform() && nativeNetworkConnected !== null
       ? nativeNetworkConnected
       : navigator.onLine) ||
-    document.visibilityState === "hidden"
+    !canSyncWhileHidden()
   ) {
     return;
   }
@@ -370,8 +489,21 @@ function connectRealtime() {
       "postgres_changes",
       { event: "UPDATE", schema: "public", table: "properties", filter: `code=eq.${code}` },
       (event) => {
-        const property = event.new as Property & { code: string };
-        if (property.code === code) write(keys.property(code), property, false);
+        const property = event.new as Property & {
+          code: string;
+          operational_reset_revision?: number;
+          operational_sync_revision?: number;
+        };
+        if (property.code !== code) return;
+        const previous = read<typeof property | null>(keys.property(code), null);
+        write(keys.property(code), property, false);
+        if (
+          previous?.operational_reset_revision !== property.operational_reset_revision ||
+          previous?.operational_sync_revision !== property.operational_sync_revision
+        ) {
+          markRemoteIndexDirty(code);
+          void synchronize(true);
+        }
       },
     )
     .subscribe((state) => {
@@ -411,9 +543,12 @@ export function startSyncLoop() {
     const before = (Array.isArray(detail.previous) ? detail.previous : []) as Row[];
     const after = detail.value as Row[];
     const id = (row: Row) => String(kind === "rooms" ? row.number : row.id);
+    const allowDeletedIds = new Set<string>(
+      Array.isArray(detail.allowDeletedIds) ? detail.allowDeletedIds.map(String) : [],
+    );
     const removedHistory = before.filter(
       (row) =>
-        (kind === "payments" || kind === "reservations") &&
+        shouldRetainRemovedHistory(kind, id(row), allowDeletedIds) &&
         !after.some((item) => id(item) === id(row)),
     );
     if (removedHistory.length) {
@@ -478,7 +613,7 @@ export function startSyncLoop() {
     if (document.visibilityState === "visible") refreshOnActive();
   });
   window.setInterval(() => {
-    if (document.visibilityState === "visible") refreshOnActive();
+    if (canSyncWhileHidden()) refreshOnActive();
   }, SYNC_FALLBACK_INTERVAL_MS);
   connectRealtime();
   const code = getCurrentUser()?.property_code;
@@ -627,7 +762,7 @@ function setCloudIndexRow(index: Map<string, CloudIndexRow>, row: CloudIndexRow)
 }
 
 export async function synchronize(force = false) {
-  if (stopped || (!force && document.visibilityState === "hidden")) return;
+  if (stopped || (!force && !canSyncWhileHidden())) return;
   if (busy) {
     syncRequested = true;
     forceSyncRequested ||= force;
@@ -693,6 +828,7 @@ export async function synchronize(force = false) {
     }
     connectRealtime();
     const code = session.property_code;
+    let propertyResetRevision = await refreshPropertyResetRevision(code);
     const queue = read<Outbox>(keys.outbox(code), {});
     const conflicts = read<SyncConflicts>(keys.syncConflicts(code), {});
     const revisions = read<Record<string, number>>(keys.revisions(code), {});
@@ -721,54 +857,9 @@ export async function synchronize(force = false) {
     const remoteMetadata: CloudRevision[] = [];
     const previousRevisions = { ...revisions };
 
-    if (refreshRemote) {
-      for (let offset = 0; ; offset += 1000) {
-        const messageRows = await supabase
-          .from("operation_rows")
-          .select("id, revision")
-          .eq("property_code", code)
-          .eq("kind", "messages")
-          .eq("deleted", false)
-          .order("id")
-          .range(offset, offset + 999);
-        if (messageRows.error) throw messageRows.error;
-        for (const row of messageRows.data) {
-          const key = `messages:${row.id}`;
-          if (!queue[key]) revisions[key] = Math.max(revisions[key] ?? 0, row.revision);
-        }
-        if (messageRows.data.length < 1000) break;
-      }
-
-      for (let offset = 0; ; offset += 1000) {
-        const page = await supabase
-          .from("operation_rows")
-          .select("kind, id, revision, deleted, is_private")
-          .eq("property_code", code)
-          .eq("is_private", false)
-          .order("kind")
-          .order("id")
-          .range(offset, offset + 999);
-        if (page.error) throw page.error;
-        remoteMetadata.push(...page.data);
-        if (page.data.length < 1000) break;
-      }
-
-      cloudIndex = remoteMetadata.map(({ kind, id, revision, deleted }) => ({
-        kind,
-        id,
-        revision,
-        deleted,
-      }));
-      cloudIndexByKey = new Map(cloudIndex.map((row) => [`${row.kind}:${row.id}`, row] as const));
-      for (const row of remoteMetadata) {
-        const key = `${row.kind}:${row.id}`;
-        if (!queue[key]) revisions[key] = Math.max(revisions[key] ?? 0, row.revision);
-      }
-      write(keys.revisions(code), revisions, false);
-    }
-
     let deferredRoleRestrictedChanges = 0;
     let deferredNightAuditError = "";
+    let deferredSyncError = "";
     let retryDeferredNightAudit = false;
     let deferredReservationOverlapError = "";
     for (const [key, change] of Object.entries(queue)) {
@@ -839,6 +930,7 @@ export async function synchronize(force = false) {
               p_id: change.id,
               p_payload: payload,
               p_revision: revisions[key] ?? 0,
+              p_reset_revision: propertyResetRevision,
               p_deleted: change.deleted,
             })
           : await supabase.rpc("gpm_mutate", {
@@ -846,9 +938,20 @@ export async function synchronize(force = false) {
               p_id: change.id,
               p_payload: payload,
               p_revision: revisions[key] ?? 0,
+              p_reset_revision: propertyResetRevision,
               p_deleted: change.deleted,
             });
       if (result.error) {
+        if (result.error.message.startsWith("Property data was reset.")) {
+          propertyResetRevision = await refreshPropertyResetRevision(code);
+          status("Property data was reset. Stale local operational changes were cleared.");
+          void synchronize(true);
+          return;
+        }
+        if (isTransientSyncError(result.error)) {
+          reportSyncError(result.error);
+          return;
+        }
         if (result.error.message.includes("Conflict: another device changed this record.")) {
           const current = read<Outbox>(keys.outbox(code), {});
           const latestLocal = current[key] ?? change;
@@ -966,16 +1069,16 @@ export async function synchronize(force = false) {
           deferredReservationOverlapError = result.error.message;
           continue;
         }
-        reportSyncError(result.error);
-        return;
+        deferredSyncError ||= `${change.kind}: ${result.error.message}`;
+        continue;
       }
       if (
         typeof result.data !== "number" ||
         !Number.isSafeInteger(result.data) ||
         result.data < 0
       ) {
-        status(`Cloud sync returned an invalid revision for ${change.kind} ${change.id}.`);
-        return;
+        deferredSyncError ||= `Cloud sync returned an invalid revision for ${change.kind}.`;
+        continue;
       }
       const revision = result.data;
       revisions[key] = revision;
@@ -991,6 +1094,52 @@ export async function synchronize(force = false) {
       const current = read<Outbox>(keys.outbox(code), {});
       if (JSON.stringify(current[key]) === JSON.stringify(change)) delete current[key];
       write(keys.outbox(code), current, false);
+    }
+
+    if (refreshRemote) {
+      for (let offset = 0; ; offset += 1000) {
+        const messageRows = await supabase
+          .from("operation_rows")
+          .select("id, revision")
+          .eq("property_code", code)
+          .eq("kind", "messages")
+          .eq("deleted", false)
+          .order("id")
+          .range(offset, offset + 999);
+        if (messageRows.error) throw messageRows.error;
+        for (const row of messageRows.data) {
+          const key = `messages:${row.id}`;
+          if (!queue[key]) revisions[key] = Math.max(revisions[key] ?? 0, row.revision);
+        }
+        if (messageRows.data.length < 1000) break;
+      }
+
+      for (let offset = 0; ; offset += 1000) {
+        const page = await supabase
+          .from("operation_rows")
+          .select("kind, id, revision, deleted, is_private")
+          .eq("property_code", code)
+          .eq("is_private", false)
+          .order("kind")
+          .order("id")
+          .range(offset, offset + 999);
+        if (page.error) throw page.error;
+        remoteMetadata.push(...page.data);
+        if (page.data.length < 1000) break;
+      }
+
+      cloudIndex = remoteMetadata.map(({ kind, id, revision, deleted }) => ({
+        kind,
+        id,
+        revision,
+        deleted,
+      }));
+      cloudIndexByKey = new Map(cloudIndex.map((row) => [`${row.kind}:${row.id}`, row] as const));
+      for (const row of remoteMetadata) {
+        const key = `${row.kind}:${row.id}`;
+        if (!queue[key]) revisions[key] = Math.max(revisions[key] ?? 0, row.revision);
+      }
+      write(keys.revisions(code), revisions, false);
     }
 
     const pendingBeforePull = read<Outbox>(keys.outbox(code), {});
@@ -1249,7 +1398,9 @@ export async function synchronize(force = false) {
                 ? "Pending sync · some changes require role access"
                 : deferredReservationOverlapError
                   ? `Pending sync · reservation overlap: ${deferredReservationOverlapError}`
-                  : "Pending sync"
+                  : deferredSyncError
+                    ? `Pending sync · ${deferredSyncError}`
+                    : "Pending sync"
           : "Cloud synced",
     );
   } catch (error) {
@@ -1261,11 +1412,7 @@ export async function synchronize(force = false) {
     }
   } finally {
     busy = false;
-    if (
-      syncRequested &&
-      !stopped &&
-      (forceSyncRequested || document.visibilityState === "visible")
-    ) {
+    if (syncRequested && !stopped && (forceSyncRequested || canSyncWhileHidden())) {
       const forceNextSync = forceSyncRequested;
       syncRequested = false;
       forceSyncRequested = false;
@@ -1290,6 +1437,15 @@ export async function synchronizeNow() {
   }
 
   return read<string>("gilnet_sync_status", "Cloud sync did not run.");
+}
+
+export async function requestPropertyDeviceSync() {
+  const { data, error } = await supabase.rpc("gpm_request_property_sync");
+  if (error) throw error;
+  if (typeof data !== "number" || !Number.isSafeInteger(data) || data < 1) {
+    throw new Error("The property sync service returned an invalid revision.");
+  }
+  return synchronizeNow();
 }
 
 export function resolveSyncConflict(key: string, keep: "local" | "cloud") {

@@ -118,6 +118,9 @@ export function SyncStatusNotice({ code, onSignIn }: SyncStatusNoticeProps) {
     "Sign in again to sync changes.",
     "The signed-in account changed. Please sign in again to sync changes.",
   ].includes(syncStatus);
+  const isRoutineSyncStatus =
+    ["Connecting…", "Pending sync", "Cloud synced"].includes(syncStatus) ||
+    syncStatus.startsWith("Offline ·");
 
   useEffect(() => {
     if (!needsSignIn) return;
@@ -126,48 +129,31 @@ export function SyncStatusNotice({ code, onSignIn }: SyncStatusNoticeProps) {
     return () => window.clearTimeout(timeout);
   }, [needsSignIn]);
 
-  const pushChangesNow = async (pendingBefore: number) => {
+  const pushChangesNow = async () => {
     const result = await synchronizeNow();
     const remaining = Object.keys(read<Record<string, unknown>>(keys.outbox(code), {})).length;
-    const pushed = Math.max(0, pendingBefore - remaining);
-    if (result === "Cloud synced" && remaining === 0) {
-      toast.success(
-        pendingBefore
-          ? `Pushed ${pendingBefore} pending change${pendingBefore === 1 ? "" : "s"}.`
-          : "Cloud data is up to date.",
-      );
+    if (result === "Cloud synced") {
+      return;
     } else if (result.startsWith("Sync conflict")) {
       toast.error("Review sync conflicts before pushing all changes.");
     } else if (result === "Pending sync · Night Audit requires management or assignment") {
       const remainingMessage = `${remaining} change${remaining === 1 ? "" : "s"} remain${remaining === 1 ? "s" : ""} queued`;
-      if (pushed > 0) {
-        toast.success(
-          `Pushed ${pushed} eligible change${pushed === 1 ? "" : "s"}. ${remainingMessage}; Night Audit requires management or an assignment.`,
-        );
-      } else {
-        toast.warning(`${remainingMessage}; Night Audit requires management or an assignment.`);
-      }
+      toast.warning(`${remainingMessage}; Night Audit requires management or an assignment.`);
     } else if (result.startsWith("Pending sync · Night Audit needs attention:")) {
       const detail = result.slice("Pending sync · Night Audit needs attention:".length).trim();
       const remainingMessage = `${remaining} change${remaining === 1 ? "" : "s"} remain${remaining === 1 ? "s" : ""} queued`;
-      toast.warning(
-        pushed > 0
-          ? `Pushed ${pushed} eligible change${pushed === 1 ? "" : "s"}. ${remainingMessage}. Night Audit needs attention: ${detail}`
-          : `${remainingMessage}. Night Audit needs attention: ${detail}`,
-      );
+      toast.warning(`${remainingMessage}. Night Audit needs attention: ${detail}`);
     } else if (result === "Pending sync · some changes require role access") {
       toast.warning(
-        pushed > 0
-          ? `Pushed ${pushed} eligible change${pushed === 1 ? "" : "s"}. ${remaining} restricted change${remaining === 1 ? "" : "s"} remain${remaining === 1 ? "s" : ""} queued.`
-          : `${remaining} restricted change${remaining === 1 ? "" : "s"} remain${remaining === 1 ? "s" : ""} queued for an authorized role.`,
+        `${remaining} restricted change${remaining === 1 ? "" : "s"} remain${remaining === 1 ? "s" : ""} queued for an authorized role.`,
       );
     } else if (result.startsWith("Pending sync · reservation overlap:")) {
       const detail = result.slice("Pending sync · reservation overlap:".length).trim();
       toast.warning(
-        pushed > 0
-          ? `Pushed ${pushed} eligible change${pushed === 1 ? "" : "s"}. ${remaining} change${remaining === 1 ? "" : "s"} remain queued; resolve the overlapping reservation to sync it. ${detail}`
-          : `${remaining} change${remaining === 1 ? "" : "s"} remain queued; resolve the overlapping reservation to sync it. ${detail}`,
+        `${remaining} change${remaining === 1 ? "" : "s"} remain queued; resolve the overlapping reservation to sync it. ${detail}`,
       );
+    } else if (result.startsWith("Offline ·")) {
+      return;
     } else if (result === "Pending sync") {
       toast.error(`${remaining} change${remaining === 1 ? "" : "s"} still need to sync.`);
     } else {
@@ -179,7 +165,7 @@ export function SyncStatusNotice({ code, onSignIn }: SyncStatusNoticeProps) {
     if (isPushing) return;
     setIsPushing(true);
     try {
-      await pushChangesNow(pendingCount);
+      await pushChangesNow();
     } catch (error) {
       console.error("Manual cloud sync failed.", error);
       toast.error("Manual cloud sync failed. Your local changes are still saved.");
@@ -204,7 +190,7 @@ export function SyncStatusNotice({ code, onSignIn }: SyncStatusNoticeProps) {
         p_deleted: change.deleted,
       });
       if (error) throw error;
-      await pushChangesNow(pendingCount);
+      await pushChangesNow();
     } catch (error) {
       console.error("Could not approve and push the queued change.", error);
       toast.error(error instanceof Error ? error.message : "Could not approve this change.");
@@ -218,25 +204,32 @@ export function SyncStatusNotice({ code, onSignIn }: SyncStatusNoticeProps) {
       <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-muted/40 px-4 py-2 text-xs">
         <span aria-live="polite" className="text-muted-foreground">
           {pendingCount
-            ? syncStatus === "Pending sync · Night Audit requires management or assignment"
-              ? `${pendingCount} change${pendingCount === 1 ? "" : "s"} waiting · Night Audit needs management or assignment`
-              : syncStatus.startsWith("Pending sync · Night Audit needs attention:")
-                ? `${pendingCount} change${pendingCount === 1 ? "" : "s"} waiting · Night Audit needs attention`
-                : syncStatus === "Pending sync · some changes require role access"
-                  ? `${pendingCount} change${pendingCount === 1 ? "" : "s"} waiting · some need role access`
-                  : syncStatus.startsWith("Pending sync · reservation overlap:")
-                    ? `${pendingCount} change${pendingCount === 1 ? "" : "s"} waiting · reservation overlap needs review`
-                    : `${pendingCount} change${pendingCount === 1 ? "" : "s"} waiting to push`
-            : syncStatus}
+            ? syncStatus.startsWith("Sync conflict")
+              ? "Sync conflict · review required"
+              : syncStatus === "Pending sync · Night Audit requires management or assignment"
+                ? `${pendingCount} change${pendingCount === 1 ? "" : "s"} waiting · Night Audit needs management or assignment`
+                : syncStatus.startsWith("Pending sync · Night Audit needs attention:")
+                  ? `${pendingCount} change${pendingCount === 1 ? "" : "s"} waiting · Night Audit needs attention`
+                  : syncStatus === "Pending sync · some changes require role access"
+                    ? `${pendingCount} change${pendingCount === 1 ? "" : "s"} waiting · some need role access`
+                    : syncStatus.startsWith("Pending sync · reservation overlap:")
+                      ? `${pendingCount} change${pendingCount === 1 ? "" : "s"} waiting · reservation overlap needs review`
+                      : syncStatus.startsWith("Pending sync ·")
+                        ? syncStatus
+                        : `${pendingCount} change${pendingCount === 1 ? "" : "s"} waiting to push`
+            : isRoutineSyncStatus
+              ? ""
+              : syncStatus}
         </span>
         <button
           type="button"
           onClick={() => void pushChanges()}
           disabled={isPushing}
-          className="inline-flex items-center gap-1.5 rounded-md border bg-background px-3 py-1.5 font-medium text-foreground hover:bg-muted disabled:cursor-wait disabled:opacity-60"
+          aria-busy={isPushing}
+          className="inline-flex items-center gap-1.5 rounded-md border bg-background px-3 py-1.5 font-medium text-foreground hover:bg-muted disabled:cursor-default"
         >
           <CloudUpload className="h-4 w-4" aria-hidden="true" />
-          {isPushing ? "Pushing…" : pendingCount ? `Push changes (${pendingCount})` : "Sync now"}
+          {pendingCount ? `Push changes (${pendingCount})` : "Sync now"}
         </button>
       </div>
 
@@ -265,7 +258,7 @@ export function SyncStatusNotice({ code, onSignIn }: SyncStatusNoticeProps) {
                   disabled={isPushing}
                   className="rounded-md border bg-background px-3 py-1.5 text-xs font-medium hover:bg-muted disabled:cursor-wait disabled:opacity-60"
                 >
-                  {isPushing ? "Pushing…" : "Approve & push"}
+                  {"Approve & push"}
                 </button>
               </li>
             ))}

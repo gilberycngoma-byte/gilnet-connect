@@ -1,6 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { SuperAdminPropertyApprovals } from "@/components/gpm/RoleDashboards";
+import { AdminHubPage } from "@/components/gpm/AdminHub";
 
 export const Route = createFileRoute("/super-admin/properties")({
-  component: SuperAdminPropertyApprovals,
+  component: AdminHubPage,
 });

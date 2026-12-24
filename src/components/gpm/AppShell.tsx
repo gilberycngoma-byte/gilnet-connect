@@ -32,7 +32,12 @@ import { keys, useStored } from "@/lib/db";
 import { supabase } from "@/integrations/supabase/client";
 import { applyTheme, getDefaultAppPreferences, type AppPreferences } from "@/lib/app-preferences";
 import { migrateLocalData } from "@/lib/migrate";
-import { resolveSyncConflict, startSyncLoop, type SyncConflicts } from "@/lib/supabaseSync";
+import {
+  resolveSyncConflict,
+  startSyncLoop,
+  synchronizeNow,
+  type SyncConflicts,
+} from "@/lib/supabaseSync";
 import {
   APP_NAME,
   APP_VERSION,
@@ -57,6 +62,9 @@ import { InstallAppButton } from "./InstallApp";
 import { PropertyHeader } from "./PropertyHeader";
 import { FrontDeskOperatorSwitcher } from "./FrontDeskOperatorSwitcher";
 import { initializePropertyFolder } from "@/lib/propertyFolder";
+import { backupToSupabase, createDriveBackup } from "@/lib/driveBackup";
+import { getElectronBridge } from "@/lib/electron";
+import { startGpmPresenceHeartbeat } from "@/lib/presence";
 import { SyncStatusNotice } from "./SyncStatusNotice";
 import {
   fetchGpmSubscriptionExpiryReminder,
@@ -298,8 +306,11 @@ function AppShellContent({
     useState<GpmSubscriptionExpiryReminder | null>(null);
   const [subscriptionReminderError, setSubscriptionReminderError] = useState("");
   const [isSuperAdmin, setIsSuperAdmin] = useState(false);
+  const [isTechnicalAdmin, setIsTechnicalAdmin] = useState(false);
   const role = session?.role;
   const [isNightAuditAssignee, setIsNightAuditAssignee] = useState(false);
+  useEffect(() => startGpmPresenceHeartbeat(), []);
+
   useEffect(() => {
     if (!hydrated || !session?.token || !code || !staffId || !online) return;
 
@@ -373,10 +384,14 @@ function AppShellContent({
     };
   }, [code, role, staffId]);
   const sidebarItems: NavItem[] = isSuperAdmin
-    ? [...SIDEBAR, { to: "/security-dashboard", label: "Security Dashboard", icon: ShieldCheck }]
+    ? [
+        { to: "/super-admin/properties", label: "Admin Hub", icon: Building2 },
+        ...SIDEBAR,
+        { to: "/security-dashboard", label: "Security Dashboard", icon: ShieldCheck },
+      ]
     : role === "super_admin"
       ? [
-          { to: "/super-admin/properties", label: "Properties", icon: Building2 },
+          { to: "/super-admin/properties", label: "Admin Hub", icon: Building2 },
           { to: "/channel-manager", label: "Channel Manager", icon: ShieldCheck },
           { to: "/payment", label: "All Payments", icon: CreditCard },
           { to: "/reports", label: "Reports", icon: BarChart3 },
@@ -385,19 +400,13 @@ function AppShellContent({
         ]
       : role === "property_admin" || role === "Admin"
         ? [
+            { to: "/dashboard", label: "Dashboard", icon: LayoutGrid },
             {
               to: "/my-properties/dashboard",
-              label: "My Dashboard",
+              label: "Property overview",
               icon: LayoutGrid,
-              section: "Operations & Rooms",
+              section: "My Properties",
             },
-            {
-              to: "/properties",
-              label: "My Properties",
-              icon: Building2,
-              section: "Operations & Rooms",
-            },
-            { to: "/dashboard", label: "Rooms", icon: BedDouble, section: "Operations & Rooms" },
             {
               to: "/frontdesk",
               label: "Front Desk",
@@ -444,7 +453,7 @@ function AppShellContent({
             },
             { to: "/bar", label: "Bar POS", icon: UtensilsCrossed, section: "F&B & Inventory" },
             { to: "/stock-check", label: "Stock Check", icon: Package, section: "F&B & Inventory" },
-            { to: "/payment", label: "Payments", icon: CreditCard, section: "Finance & Audit" },
+            { to: "/payments", label: "Payments", icon: CreditCard, section: "Finance & Audit" },
             { to: "/reports", label: "Reports", icon: BarChart3, section: "Finance & Audit" },
             {
               to: "/night-audit",
@@ -480,12 +489,6 @@ function AppShellContent({
               to: "/channel-manager",
               label: "Channel Manager",
               icon: ShieldCheck,
-              section: "People, Security & Integrations",
-            },
-            {
-              to: "/settings",
-              label: "Settings",
-              icon: Settings,
               section: "People, Security & Integrations",
             },
           ]
@@ -535,7 +538,15 @@ function AppShellContent({
                   return { ...item, label: "Staff Attendance Log" };
                 return item;
               });
-  const visibleSidebarItems = sidebarItems.filter(
+  const adminHubSidebarItem: NavItem = {
+    to: "/super-admin/properties",
+    label: "Admin Hub",
+    icon: Building2,
+  };
+  const additionalSidebarItems: NavItem[] = [
+    ...(isTechnicalAdmin && !isSuperAdmin && role !== "super_admin" ? [adminHubSidebarItem] : []),
+  ];
+  const visibleSidebarItems: NavItem[] = [...sidebarItems, ...additionalSidebarItems].filter(
     (item) =>
       (!item.allow ||
         can(role, item.allow) ||
@@ -569,10 +580,64 @@ function AppShellContent({
   }, [hydrated, session, property?.name, navigate]);
 
   useEffect(() => {
+    const bridge = getElectronBridge();
+    if (!hydrated || !session?.token || !bridge || !code) return;
+
+    let closeApproved = false;
+    const unsubscribeApproval = bridge.onCloseApproved(() => {
+      closeApproved = true;
+    });
+    const unsubscribeBeforeClose = bridge.onBeforeClose(async (requestId, syncBeforeExit) => {
+      try {
+        if (syncBeforeExit) await synchronizeNow();
+        if (role && ["Admin", "Manager", "Supervisor"].includes(role)) {
+          const result = await backupToSupabase(code);
+          const { error } = await supabase.rpc("gpm_record_property_backup_run", {
+            p_status: "success",
+            p_backup_path: result.path,
+            p_record_count: result.recordCount,
+          });
+          const warning = result.localError
+            ? `Cloud backup succeeded, but the local backup failed: ${result.localError}`
+            : error
+              ? `Cloud backup succeeded, but its status could not be recorded: ${error.message}`
+              : undefined;
+          bridge.completeCloseBackup(requestId, {
+            success: true,
+            ...(warning ? { warning } : {}),
+          });
+          return;
+        }
+
+        const backup = await createDriveBackup(code);
+        await bridge.savePropertyBackup(code, property?.name ?? code, backup);
+        bridge.completeCloseBackup(requestId, { success: true });
+      } catch (error) {
+        const message =
+          error instanceof Error ? error.message : "The property backup could not be completed.";
+        toast.warning(`Backup failed before closing: ${message}`);
+        bridge.completeCloseBackup(requestId, { success: false, error: message });
+      }
+    });
+    const beforeUnload = (event: BeforeUnloadEvent) => {
+      if (closeApproved) return;
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", beforeUnload);
+    return () => {
+      unsubscribeBeforeClose();
+      unsubscribeApproval();
+      window.removeEventListener("beforeunload", beforeUnload);
+    };
+  }, [hydrated, session?.token, role, code, property?.name]);
+
+  useEffect(() => {
     let active = true;
     const checkSuperAdmin = async () => {
       if (!session?.token) {
         setIsSuperAdmin(false);
+        setIsTechnicalAdmin(false);
         return;
       }
       try {
@@ -583,10 +648,14 @@ function AppShellContent({
         if (error) throw error;
         if (active) {
           setIsSuperAdmin(authSession?.user.app_metadata["super_admin"] === true);
+          setIsTechnicalAdmin(authSession?.user.app_metadata["technical_admin"] === true);
         }
       } catch (error) {
         console.error("Could not check Super Admin navigation access.", error);
-        if (active) setIsSuperAdmin(false);
+        if (active) {
+          setIsSuperAdmin(false);
+          setIsTechnicalAdmin(false);
+        }
       }
     };
 
