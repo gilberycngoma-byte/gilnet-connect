@@ -1,3 +1,4 @@
+-- Idempotent role/property schema update for the existing GILNET project.
 BEGIN;
 
 ALTER TABLE public.user_roles

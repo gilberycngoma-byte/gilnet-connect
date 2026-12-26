@@ -23,7 +23,13 @@ export type Session = {
   temp_password_changed?: boolean;
 };
 
-export type Remembered = { property_code: string; email: string; remember: true; mode?: LoginMode };
+export type Remembered = {
+  property_code: string;
+  email: string;
+  name?: string;
+  remember: true;
+  mode?: LoginMode;
+};
 export type LoginMode = "staff" | "management";
 export type AdminOAuthProvider = "github" | "google";
 type PendingAdminOAuth = {
@@ -438,6 +444,79 @@ export async function login(
     );
   else clearRemembered();
   return s;
+}
+
+export async function loginWithStaffPin(
+  propertyCode: string,
+  staffName: string,
+  pin: string,
+  remember: boolean,
+  newPin?: string,
+): Promise<{ pinSetupRequired: true } | { pinSetupRequired: false; session: Session }> {
+  const normalizedCode = propertyCode.trim().toUpperCase();
+  const normalizedName = staffName.trim();
+  if (!normalizedCode) throw new Error("Enter your property code.");
+  if (!normalizedName) throw new Error("Enter your staff name.");
+  if (!/^\d{6}$/.test(pin)) throw new Error("PIN must be exactly 6 digits.");
+  if (newPin !== undefined && !/^\d{6}$/.test(newPin)) {
+    throw new Error("Your new PIN must be exactly 6 digits.");
+  }
+
+  const { data, error } = await supabase.functions.invoke<{
+    token_hash?: unknown;
+    pin_setup_required?: unknown;
+  }>("staff-pin-login", {
+    body: {
+      name: normalizedName,
+      property_code: normalizedCode,
+      pin,
+      ...(newPin ? { new_pin: newPin } : {}),
+    },
+  });
+  if (error) throw await authFunctionError(error);
+  if (data?.pin_setup_required === true) return { pinSetupRequired: true };
+  if (typeof data?.token_hash !== "string" || data.pin_setup_required !== false) {
+    throw new Error("The staff PIN sign-in service returned an invalid response.");
+  }
+
+  const { error: verifyError } = await supabase.auth.verifyOtp({
+    token_hash: data.token_hash,
+    type: "magiclink",
+  });
+  if (verifyError) throw verifyError;
+
+  let session: Session | null;
+  try {
+    session = await loadIdentity(remember, normalizedCode);
+  } catch (cause) {
+    await logout();
+    throw cause;
+  }
+  if (!session) {
+    await logout();
+    throw new Error("Your staff account is not assigned to this property.");
+  }
+  if (!isLoginModeAllowed(session.role, "staff")) {
+    await logout();
+    throw new Error("This is a management account. Choose “Management.”");
+  }
+
+  if (remember) {
+    write(
+      keys.remembered,
+      {
+        property_code: normalizedCode,
+        email: session.user_email,
+        name: session.user_name,
+        remember: true,
+        mode: "staff",
+      },
+      false,
+    );
+  } else {
+    clearRemembered();
+  }
+  return { pinSetupRequired: false, session };
 }
 
 export async function loginWithPasskey(code: string, remember: boolean, mode: LoginMode) {

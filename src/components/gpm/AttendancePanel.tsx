@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { LogIn, LogOut } from "lucide-react";
 import { toast } from "sonner";
 import {
@@ -71,6 +71,7 @@ function clock(iso: string | null | undefined) {
 
 export function AttendancePanel() {
   const session = useSession();
+  const queryClient = useQueryClient();
   const staffId = session?.staff_id ?? session?.token ?? "";
   const [date, setDate] = useState(currentAttendanceDate);
   const [department, setDepartment] = useState(ALL_DEPARTMENTS);
@@ -251,8 +252,10 @@ export function AttendancePanel() {
   const run = async (action: "checkIn" | "checkOut") => {
     setBusy(true);
     try {
+      let updatedAttendance: Pick<AttendanceRow, "check_in" | "check_out"> | null = null;
       if (action === "checkIn") {
         const attendance = await checkIn();
+        updatedAttendance = attendance;
         if (
           !attendanceForDateOrOpenShift(
             [attendance],
@@ -297,9 +300,20 @@ export function AttendancePanel() {
         );
         if (onDutyWarning) toast.error(`Attendance was recorded.${onDutyWarning}`);
       } else if (sharedFrontDesk) {
-        await checkOutFrontDeskOperator();
-      } else await checkOut();
+        updatedAttendance = await checkOutFrontDeskOperator();
+      } else updatedAttendance = await checkOut();
       await refetch();
+      if (updatedAttendance) {
+        queryClient.setQueriesData(
+          {
+            queryKey: ["attendance-edit-lock", session?.property_code ?? "", staffId],
+          },
+          updatedAttendance,
+        );
+      }
+      await queryClient.invalidateQueries({
+        queryKey: ["attendance-edit-lock", session?.property_code ?? "", staffId],
+      });
       if (sharedFrontDesk) {
         await operatorAttendanceQuery.refetch();
       }

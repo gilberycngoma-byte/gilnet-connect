@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { AppShell } from "@/components/gpm/AppShell";
+import { AccommodationRefundDialog } from "@/components/gpm/AccommodationRefundDialog";
 import { MenuInventoryDialog } from "@/components/gpm/MenuInventoryDialog";
 import { SaleAmountCorrectionDialog } from "@/components/gpm/SaleAmountCorrectionDialog";
 import { Button } from "@/components/ui/button";
@@ -81,7 +82,6 @@ import {
   reservationOverlaps,
   confirmNightAuditPayment,
   voidNightAuditPayment,
-  refundCancelledStay,
 } from "@/lib/actions";
 import { usePropertyActivity } from "@/lib/activity";
 import { propertyLocalDate, propertySaleDate } from "@/lib/stockCheck";
@@ -91,6 +91,11 @@ import { normalizeRoomNumber } from "@/lib/room-occupancy";
 
 function todayIso() {
   return new Date().toISOString().slice(0, 10);
+}
+
+function dateTimeLocalValue(value = new Date()) {
+  const local = new Date(value.getTime() - value.getTimezoneOffset() * 60_000);
+  return local.toISOString().slice(0, 16);
 }
 
 export function CalendarModule() {
@@ -1898,6 +1903,17 @@ export function NightAuditModule() {
     reports,
     auditDate,
   );
+  const closedAuditReports = reports
+    .filter((report) => report.status === "Closed")
+    .sort((left, right) => right.date.localeCompare(left.date));
+  const closedAuditDates = [...new Set(closedAuditReports.map((report) => report.date))].sort(
+    (left, right) => right.localeCompare(left),
+  );
+  const [closedAuditDateFilter, setClosedAuditDateFilter] = useState("all");
+  const visibleAuditReports =
+    closedAuditDateFilter === "all"
+      ? closedAuditReports
+      : closedAuditReports.filter((report) => report.date === closedAuditDateFilter);
   const [selectedAuditDate, setSelectedAuditDate] = useState(auditDate);
   const reviewDate = pendingAuditDates.includes(selectedAuditDate)
     ? selectedAuditDate
@@ -1915,6 +1931,9 @@ export function NightAuditModule() {
   const [editingAuditId, setEditingAuditId] = useState<string | null>(null);
   const [expandedAuditDate, setExpandedAuditDate] = useState<string | null>(null);
   const [paymentReservationId, setPaymentReservationId] = useState<string | null>(null);
+  const [paymentOrderDate, setPaymentOrderDate] = useState(auditDate);
+  const [lateEntryDate, setLateEntryDate] = useState<string | null>(null);
+  const [lateEntryReservationId, setLateEntryReservationId] = useState("");
   const [auditReplacementForPaymentId, setAuditReplacementForPaymentId] = useState<string | null>(
     null,
   );
@@ -1935,6 +1954,14 @@ export function NightAuditModule() {
   const checkoutClearance = checkoutClearanceSummary(reservations, sales, reviewDate);
   const pendingAuditDatesKey = pendingAuditDates.join("|");
   const paymentReservation = reservations.find((item) => item.id === paymentReservationId) ?? null;
+  const lateEntryStays = lateEntryDate
+    ? nightAuditStaysForDate(reservations, lateEntryDate).filter((stay) => {
+        const total = roomFolio(stay, sales);
+        const paid = reservationPaid(stay) + (stay.company_amount_paid ?? 0);
+        return total - paid > 0.005;
+      })
+    : [];
+  const lateEntryReservation = lateEntryStays.find((stay) => stay.id === lateEntryReservationId);
   const openTruePayment = (payment: PaymentRecord) => {
     const reservationId = payment.reservation_id ?? payment.guest_id;
     if (!reservations.some((reservation) => reservation.id === reservationId)) {
@@ -1943,6 +1970,7 @@ export function NightAuditModule() {
     }
     setVoidingAuditPayment(null);
     setAuditReplacementForPaymentId(payment.id);
+    setLateEntryDate(null);
     setPaymentReservationId(reservationId);
   };
   useEffect(() => {
@@ -2273,9 +2301,12 @@ export function NightAuditModule() {
             audit stays open until the full amount is paid.
           </p>
         )}
-        <section className="mt-6 rounded-xl border p-4" aria-labelledby="unclosed-audits-heading">
+        <section
+          className="mt-6 rounded-xl border p-4"
+          aria-labelledby="daily-audit-folder-heading"
+        >
           <div className="mb-3">
-            <h2 id="unclosed-audits-heading" className="font-semibold">
+            <h2 id="daily-audit-folder-heading" className="font-semibold">
               Daily audit folder
             </h2>
             <p className="text-sm text-muted-foreground">
@@ -2439,13 +2470,17 @@ export function NightAuditModule() {
                                 {unpaid > 0.005 && can(session?.role, "frontdesk") && (
                                   <Button
                                     className="mt-4 w-full"
-                                    onClick={() => setPaymentReservationId(stay.id)}
+                                    onClick={() => {
+                                      setLateEntryDate(null);
+                                      setPaymentOrderDate(date);
+                                      setPaymentReservationId(stay.id);
+                                    }}
                                   >
                                     Record or settle room payment
                                   </Button>
                                 )}
                                 {stay.status === "Cancelled" &&
-                                  (paid > 0.005) &&
+                                  paid > 0.005 &&
                                   can(session?.role, "night_audit") && (
                                     <Button
                                       className="mt-3 w-full"
@@ -2518,7 +2553,9 @@ export function NightAuditModule() {
                                         </Button>
                                       )}
                                       {can(session?.role, "night_audit") &&
-                                        !["Room Charge", "Pending", "Complimentary"].includes(sale.method) && (
+                                        !["Room Charge", "Pending", "Complimentary"].includes(
+                                          sale.method,
+                                        ) && (
                                           <Button
                                             size="sm"
                                             variant="outline"
@@ -2582,9 +2619,10 @@ export function NightAuditModule() {
                                           {payment.room_number || "—"} ·{" "}
                                           {new Date(payment.date).toLocaleString()} · Invoice{" "}
                                           {payment.invoice_no ?? payment.reference ?? payment.id}
-                                          {payment.correction_type === "refund"
-                                            ? " · Refund"
+                                          {payment.order_date
+                                            ? ` · Order/stay ${payment.order_date}`
                                             : ""}
+                                          {payment.correction_type === "refund" ? " · Refund" : ""}
                                           {voidEntry
                                             ? " · Voided"
                                             : wasReallocated
@@ -2594,6 +2632,11 @@ export function NightAuditModule() {
                                         {voidEntry?.correction_reason && (
                                           <p className="mt-1 text-xs text-muted-foreground">
                                             Void reason: {voidEntry.correction_reason}
+                                          </p>
+                                        )}
+                                        {payment.late_entry_note && (
+                                          <p className="mt-1 text-xs text-amber-800">
+                                            {payment.late_entry_note}
                                           </p>
                                         )}
                                       </div>
@@ -2667,6 +2710,64 @@ export function NightAuditModule() {
               })}
             </Accordion>
           )}
+          {closedAuditReports.length > 0 && (
+            <div className={pendingAuditDates.length > 0 ? "mt-5" : ""}>
+              <h3 className="mb-3 text-sm font-semibold">Closed audits</h3>
+              <ul className="space-y-2">
+                {closedAuditReports.map((report) => (
+                  <li key={report.id} className="rounded-xl border bg-background p-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="font-semibold">{report.date}</p>
+                      <span className="rounded-full bg-emerald-100 px-2.5 py-1 text-xs font-semibold text-emerald-900">
+                        Closed
+                      </span>
+                    </div>
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      {[
+                        report.closed_by ? `Closed by ${report.closed_by}` : null,
+                        report.closed_at ? `Closed at ${report.closed_at}` : null,
+                      ]
+                        .filter(Boolean)
+                        .join(" · ") || "Audit complete"}
+                    </p>
+                    <div className="mt-3 grid grid-cols-2 gap-2 text-xs text-muted-foreground sm:grid-cols-3 lg:grid-cols-5">
+                      <span>{report.rooms_sold} rooms sold</span>
+                      <span>{report.occupancy}% occupancy</span>
+                      <span>Revenue {money(report.revenue)}</span>
+                      <span>{report.check_ins} check-ins</span>
+                      <span>{report.check_outs} check-outs</span>
+                    </div>
+                    {!!report.late_entries?.length && (
+                      <div className="mt-3 rounded-lg bg-amber-50 p-3 text-xs text-amber-950">
+                        <p className="font-semibold">Late entries</p>
+                        <ul className="mt-1 space-y-1">
+                          {report.late_entries.map((entry, index) => (
+                            <li key={`${report.id}-late-${index}`}>{entry}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                    {can(session?.role, "night_audit") && (
+                      <Button
+                        className="mt-3"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => {
+                          setLateEntryDate(report.date);
+                          setLateEntryReservationId("");
+                          setPaymentOrderDate(report.date);
+                          setPaymentReservationId(null);
+                          setAuditReplacementForPaymentId(null);
+                        }}
+                      >
+                        Record late room payment
+                      </Button>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
         </section>
         <div className="mt-6 rounded-xl border p-4">
           <div className="mb-3">
@@ -2726,106 +2827,156 @@ export function NightAuditModule() {
                 : `Close ${reviewDate} and leave today open`}
         </Button>
         {reports.length > 0 && (
-          <div className="mt-6 overflow-x-auto">
-            <table className="w-full text-left text-sm">
-              <thead className="border-b">
-                <tr>
-                  {[
-                    "Date",
-                    "Rooms Sold",
-                    "Occupancy",
-                    "Revenue",
-                    "Check-ins",
-                    "Check-outs",
-                    "Tender Variance",
-                    ...(canEditClosedAudits ? ["Actions"] : []),
-                  ].map((heading) => (
-                    <th key={heading} className="p-3">
-                      {heading}
-                    </th>
+          <div className="mt-6">
+            <div className="mb-3 flex flex-wrap items-end justify-between gap-3">
+              <Label htmlFor="closed-audit-date-filter">Find closed audit by date</Label>
+              <Select value={closedAuditDateFilter} onValueChange={setClosedAuditDateFilter}>
+                <SelectTrigger id="closed-audit-date-filter" className="w-full sm:w-64">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All closed audit dates</SelectItem>
+                  {closedAuditDates.map((date) => (
+                    <SelectItem key={date} value={date}>
+                      {date}
+                    </SelectItem>
                   ))}
-                </tr>
-              </thead>
-              <tbody>
-                {reports.map((report) => (
-                  <Fragment key={report.id}>
-                    <tr className="border-b">
-                      <td className="p-3">{report.date}</td>
-                      <td className="p-3">{report.rooms_sold}</td>
-                      <td className="p-3">{report.occupancy}%</td>
-                      <td className="p-3">{money(report.revenue)}</td>
-                      <td className="p-3">{report.check_ins}</td>
-                      <td className="p-3">{report.check_outs}</td>
-                      <td className="p-3">
-                        {report.variance
-                          ? money(
-                              TENDER_CHANNELS.reduce(
-                                (total, channel) =>
-                                  total + Math.abs(report.variance?.[channel] ?? 0),
-                                0,
-                              ),
-                            )
-                          : "—"}
-                      </td>
-                      {canEditClosedAudits && (
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-sm">
+                <thead className="border-b">
+                  <tr>
+                    {[
+                      "Date",
+                      "Rooms Sold",
+                      "Occupancy",
+                      "Revenue",
+                      "Check-ins",
+                      "Check-outs",
+                      "Tender Variance",
+                      ...(canEditClosedAudits || can(session?.role, "night_audit")
+                        ? ["Actions"]
+                        : []),
+                    ].map((heading) => (
+                      <th key={heading} className="p-3">
+                        {heading}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {visibleAuditReports.map((report) => (
+                    <Fragment key={report.id}>
+                      <tr className="border-b">
+                        <td className="p-3">{report.date}</td>
+                        <td className="p-3">{report.rooms_sold}</td>
+                        <td className="p-3">{report.occupancy}%</td>
+                        <td className="p-3">{money(report.revenue)}</td>
+                        <td className="p-3">{report.check_ins}</td>
+                        <td className="p-3">{report.check_outs}</td>
                         <td className="p-3">
-                          {editingAuditId === report.id ? (
+                          {report.variance
+                            ? money(
+                                TENDER_CHANNELS.reduce(
+                                  (total, channel) =>
+                                    total + Math.abs(report.variance?.[channel] ?? 0),
+                                  0,
+                                ),
+                              )
+                            : "—"}
+                        </td>
+                        {(canEditClosedAudits || can(session?.role, "night_audit")) && (
+                          <td className="p-3">
                             <div className="flex flex-wrap gap-2">
-                              <Button className="h-8" onClick={() => saveAuditEdit(report)}>
-                                Save
-                              </Button>
-                              <Button
-                                className="h-8"
-                                variant="outline"
-                                onClick={() => setEditingAuditId(null)}
-                              >
-                                Cancel
-                              </Button>
+                              {canEditClosedAudits &&
+                                (editingAuditId === report.id ? (
+                                  <>
+                                    <Button className="h-8" onClick={() => saveAuditEdit(report)}>
+                                      Save
+                                    </Button>
+                                    <Button
+                                      className="h-8"
+                                      variant="outline"
+                                      onClick={() => setEditingAuditId(null)}
+                                    >
+                                      Cancel
+                                    </Button>
+                                  </>
+                                ) : (
+                                  <Button
+                                    className="h-8"
+                                    variant="outline"
+                                    onClick={() => beginAuditEdit(report)}
+                                  >
+                                    Edit totals
+                                  </Button>
+                                ))}
+                              {can(session?.role, "night_audit") && (
+                                <Button
+                                  className="h-8"
+                                  variant="outline"
+                                  onClick={() => {
+                                    setLateEntryDate(report.date);
+                                    setLateEntryReservationId("");
+                                    setPaymentOrderDate(report.date);
+                                    setPaymentReservationId(null);
+                                    setAuditReplacementForPaymentId(null);
+                                  }}
+                                >
+                                  Late payment
+                                </Button>
+                              )}
                             </div>
-                          ) : (
-                            <Button
-                              className="h-8"
-                              variant="outline"
-                              onClick={() => beginAuditEdit(report)}
-                            >
-                              Edit totals
-                            </Button>
-                          )}
-                        </td>
-                      )}
-                    </tr>
-                    {canEditClosedAudits && editingAuditId === report.id && (
-                      <tr className="border-b bg-muted/30">
-                        <td colSpan={8} className="p-3">
-                          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-                            {TENDER_CHANNELS.map((channel) => (
-                              <div key={channel}>
-                                <Label htmlFor={`audit-edit-${report.id}-${channel}`}>
-                                  Actual {channel}
-                                </Label>
-                                <Input
-                                  id={`audit-edit-${report.id}-${channel}`}
-                                  type="number"
-                                  min="0"
-                                  step="0.01"
-                                  value={editActualInputs[channel]}
-                                  onChange={(event) =>
-                                    setEditActualInputs((current) => ({
-                                      ...current,
-                                      [channel]: event.target.value,
-                                    }))
-                                  }
-                                />
-                              </div>
-                            ))}
-                          </div>
-                        </td>
+                          </td>
+                        )}
                       </tr>
-                    )}
-                  </Fragment>
-                ))}
-              </tbody>
-            </table>
+                      {canEditClosedAudits && editingAuditId === report.id && (
+                        <tr className="border-b bg-muted/30">
+                          <td
+                            colSpan={
+                              canEditClosedAudits || can(session?.role, "night_audit") ? 8 : 7
+                            }
+                            className="p-3"
+                          >
+                            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                              {TENDER_CHANNELS.map((channel) => (
+                                <div key={channel}>
+                                  <Label htmlFor={`audit-edit-${report.id}-${channel}`}>
+                                    Actual {channel}
+                                  </Label>
+                                  <Input
+                                    id={`audit-edit-${report.id}-${channel}`}
+                                    type="number"
+                                    min="0"
+                                    step="0.01"
+                                    value={editActualInputs[channel]}
+                                    onChange={(event) =>
+                                      setEditActualInputs((current) => ({
+                                        ...current,
+                                        [channel]: event.target.value,
+                                      }))
+                                    }
+                                  />
+                                </div>
+                              ))}
+                            </div>
+                          </td>
+                        </tr>
+                      )}
+                    </Fragment>
+                  ))}
+                  {!visibleAuditReports.length && (
+                    <tr>
+                      <td colSpan={8} className="p-4 text-center text-sm text-muted-foreground">
+                        No closed audits found for this date.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
           </div>
         )}
       </section>
@@ -2833,13 +2984,70 @@ export function NightAuditModule() {
         reservation={paymentReservation}
         sales={sales}
         replacementForPaymentId={auditReplacementForPaymentId}
+        orderDate={paymentOrderDate}
+        lateEntryDate={lateEntryDate}
         onOpenChange={(open) => {
           if (!open) {
             setPaymentReservationId(null);
             setAuditReplacementForPaymentId(null);
+            setLateEntryDate(null);
+            setLateEntryReservationId("");
           }
         }}
       />
+      <Dialog
+        open={!!lateEntryDate && !paymentReservationId}
+        onOpenChange={(open) => {
+          if (!open) {
+            setLateEntryDate(null);
+            setLateEntryReservationId("");
+          }
+        }}
+      >
+        <DialogContent className="rounded-3xl">
+          <DialogHeader>
+            <DialogTitle>Choose a stay for the late entry</DialogTitle>
+          </DialogHeader>
+          <p className="text-sm text-muted-foreground">Closed audit date: {lateEntryDate}</p>
+          {lateEntryStays.length ? (
+            <>
+              <Label htmlFor="late-entry-stay">Guest / room</Label>
+              <Select value={lateEntryReservationId} onValueChange={setLateEntryReservationId}>
+                <SelectTrigger id="late-entry-stay">
+                  <SelectValue placeholder="Select a stay" />
+                </SelectTrigger>
+                <SelectContent>
+                  {lateEntryStays.map((stay) => (
+                    <SelectItem key={stay.id} value={stay.id}>
+                      {stay.guest_name} · Room {stay.room_number ?? stay.preferred_room ?? "—"} ·
+                      Balance{" "}
+                      {money(
+                        roomFolio(stay, sales) -
+                          reservationPaid(stay) -
+                          (stay.company_amount_paid ?? 0),
+                      )}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <Button
+                disabled={!lateEntryReservation}
+                onClick={() => {
+                  if (!lateEntryReservation || !lateEntryDate) return;
+                  setPaymentOrderDate(lateEntryDate);
+                  setPaymentReservationId(lateEntryReservation.id);
+                }}
+              >
+                Continue to payment
+              </Button>
+            </>
+          ) : (
+            <p className="rounded-lg border p-3 text-sm text-muted-foreground">
+              No stays with an outstanding balance were recorded on this audit date.
+            </p>
+          )}
+        </DialogContent>
+      </Dialog>
       <SaleAmountCorrectionDialog
         sale={correctingAuditSale}
         onClose={() => setCorrectingAuditSale(null)}
@@ -2852,7 +3060,7 @@ export function NightAuditModule() {
         sale={refundingAuditSale}
         onClose={() => setRefundingAuditSale(null)}
       />
-      <NightAuditStayRefundDialog
+      <AccommodationRefundDialog
         reservation={refundingCancelledStay}
         onClose={() => setRefundingCancelledStay(null)}
       />
@@ -2869,11 +3077,15 @@ function NightAuditPaymentDialog({
   reservation,
   sales,
   replacementForPaymentId,
+  orderDate: defaultOrderDate,
+  lateEntryDate,
   onOpenChange,
 }: {
   reservation: Reservation | null;
   sales: Sale[];
   replacementForPaymentId: string | null;
+  orderDate: string;
+  lateEntryDate: string | null;
   onOpenChange: (open: boolean) => void;
 }) {
   const session = useSession();
@@ -2883,6 +3095,8 @@ function NightAuditPaymentDialog({
   const [dueDate, setDueDate] = useState("");
   const [reason, setReason] = useState("");
   const [billingParty, setBillingParty] = useState<"Guest" | "Company">("Guest");
+  const [orderDate, setOrderDate] = useState(defaultOrderDate);
+  const [paymentMadeAt, setPaymentMadeAt] = useState(dateTimeLocalValue);
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
@@ -2892,7 +3106,9 @@ function NightAuditPaymentDialog({
     setDueDate("");
     setReason("");
     setBillingParty("Guest");
-  }, [reservation?.id, replacementForPaymentId]);
+    setOrderDate(lateEntryDate ?? defaultOrderDate);
+    setPaymentMadeAt(dateTimeLocalValue());
+  }, [reservation?.id, replacementForPaymentId, lateEntryDate, defaultOrderDate]);
 
   if (!reservation) return null;
 
@@ -2910,7 +3126,9 @@ function NightAuditPaymentDialog({
   const due = selectedParty === "Company" ? companyDue : guestDue;
   const numericAmount = Number(amount);
   const remainingAfterPayment = Math.max(0, overallBalance - (numericAmount || 0));
-  const canRecordPayment = can(session?.role, "frontdesk");
+  const canRecordLateEntry = can(session?.role, "night_audit");
+  const canRecordPayment =
+    can(session?.role, "frontdesk") || (!!lateEntryDate && canRecordLateEntry);
 
   const savePayment = () => {
     if (
@@ -2920,6 +3138,10 @@ function NightAuditPaymentDialog({
       numericAmount > due ||
       !method
     ) {
+      return;
+    }
+    if (lateEntryDate && (!orderDate || !paymentMadeAt || !canRecordLateEntry)) {
+      toast.error("Choose the order/stay date and the actual payment date and time.");
       return;
     }
     if (remainingAfterPayment > 0 && (!dueDate || !reason.trim())) {
@@ -2934,6 +3156,14 @@ function NightAuditPaymentDialog({
           payment_due_date: dueDate,
           payment_reason: reason,
           ...(replacementForPaymentId ? { audit_replacement_for: replacementForPaymentId } : {}),
+          ...(lateEntryDate
+            ? {
+                late_entry: {
+                  order_date: orderDate,
+                  payment_date: new Date(paymentMadeAt).toISOString(),
+                },
+              }
+            : {}),
         });
       } else {
         payment = recordPayment(reservation, numericAmount, method, receipt.trim(), {
@@ -2941,6 +3171,14 @@ function NightAuditPaymentDialog({
           payment_due_date: dueDate,
           payment_reason: reason,
           ...(replacementForPaymentId ? { audit_replacement_for: replacementForPaymentId } : {}),
+          ...(lateEntryDate
+            ? {
+                late_entry: {
+                  order_date: orderDate,
+                  payment_date: new Date(paymentMadeAt).toISOString(),
+                },
+              }
+            : {}),
         });
       }
       toast.success(
@@ -2968,6 +3206,13 @@ function NightAuditPaymentDialog({
           <p className="rounded-lg bg-emerald-50 p-3 text-sm text-emerald-900">
             Enter the actual amount received and its payment method. This new payment will be linked
             to the voided false entry.
+          </p>
+        )}
+        {lateEntryDate && (
+          <p role="status" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-950">
+            Late entry for closed audit {lateEntryDate}. The order/stay date and actual payment date
+            are saved separately, with the entry time and user recorded. If the payment date is also
+            closed, that audit&apos;s expected totals and variance will be recalculated.
           </p>
         )}
         <div className="space-y-3">
@@ -3033,6 +3278,28 @@ function NightAuditPaymentDialog({
               </SelectContent>
             </Select>
           </div>
+          {lateEntryDate && (
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div>
+                <Label htmlFor="audit-late-order-date">Order / stay date</Label>
+                <Input
+                  id="audit-late-order-date"
+                  type="date"
+                  value={orderDate}
+                  onChange={(event) => setOrderDate(event.target.value)}
+                />
+              </div>
+              <div>
+                <Label htmlFor="audit-late-payment-date">Payment received date and time</Label>
+                <Input
+                  id="audit-late-payment-date"
+                  type="datetime-local"
+                  value={paymentMadeAt}
+                  onChange={(event) => setPaymentMadeAt(event.target.value)}
+                />
+              </div>
+            </div>
+          )}
           <div>
             <Label htmlFor="audit-payment-receipt">Receipt number (optional)</Label>
             <Input
@@ -3088,13 +3355,7 @@ function NightAuditPaymentDialog({
   );
 }
 
-function NightAuditSaleRefundDialog({
-  sale,
-  onClose,
-}: {
-  sale: Sale | null;
-  onClose: () => void;
-}) {
+function NightAuditSaleRefundDialog({ sale, onClose }: { sale: Sale | null; onClose: () => void }) {
   const [reason, setReason] = useState("");
   const [saving, setSaving] = useState(false);
 
@@ -3125,7 +3386,9 @@ function NightAuditSaleRefundDialog({
           />
         </div>
         <div className="flex flex-wrap justify-end gap-2">
-          <Button variant="outline" onClick={onClose}>Cancel</Button>
+          <Button variant="outline" onClick={onClose}>
+            Cancel
+          </Button>
           <Button
             variant="destructive"
             disabled={saving || reason.trim().length < 5}
@@ -3143,119 +3406,6 @@ function NightAuditSaleRefundDialog({
             }}
           >
             {saving ? "Refunding…" : `Refund ${money(sale.total)}`}
-          </Button>
-        </div>
-      </DialogContent>
-    </Dialog>
-  );
-}
-
-function NightAuditStayRefundDialog({
-  reservation,
-  onClose,
-}: {
-  reservation: Reservation | null;
-  onClose: () => void;
-}) {
-  const [amount, setAmount] = useState("");
-  const [method, setMethod] = useState("Cash");
-  const [billingParty, setBillingParty] = useState<"Guest" | "Company">("Guest");
-  const [reason, setReason] = useState("");
-  const [saving, setSaving] = useState(false);
-
-  useEffect(() => {
-    setAmount("");
-    setMethod("Cash");
-    setBillingParty("Guest");
-    setReason("");
-  }, [reservation?.id]);
-  if (!reservation) return null;
-
-  const guestPaid = reservationPaid(reservation);
-  const companyPaid = reservation.company_amount_paid ?? 0;
-  const available = billingParty === "Company" ? companyPaid : guestPaid;
-  const numericAmount = Number(amount);
-
-  return (
-    <Dialog open={!!reservation} onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto rounded-3xl">
-        <DialogHeader>
-          <DialogTitle>Refund cancelled stay</DialogTitle>
-        </DialogHeader>
-        <p className="text-sm text-muted-foreground">
-          Room {reservation.room_number ?? reservation.preferred_room ?? "—"} ·{" "}
-          {reservation.guest_name}
-        </p>
-        <div className="grid gap-3 sm:grid-cols-2">
-          <div>
-            <Label htmlFor="audit-stay-refund-party">Paid by</Label>
-            <Select value={billingParty} onValueChange={(value) => setBillingParty(value as "Guest" | "Company")}>
-              <SelectTrigger id="audit-stay-refund-party"><SelectValue /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value="Guest">Guest · {money(guestPaid)}</SelectItem>
-                {companyPaid > 0 && <SelectItem value="Company">Company · {money(companyPaid)}</SelectItem>}
-              </SelectContent>
-            </Select>
-          </div>
-          <div>
-            <Label htmlFor="audit-stay-refund-method">Refund method</Label>
-            <Select value={method} onValueChange={setMethod}>
-              <SelectTrigger id="audit-stay-refund-method"><SelectValue /></SelectTrigger>
-              <SelectContent>
-                {PAYMENT_METHODS.map((item) => (
-                  <SelectItem key={item} value={item}>{item}</SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-        </div>
-        <div>
-          <Label htmlFor="audit-stay-refund-amount">Refund amount</Label>
-          <Input
-            id="audit-stay-refund-amount"
-            type="number"
-            min="0.01"
-            step="0.01"
-            max={available}
-            value={amount}
-            onChange={(event) => setAmount(event.target.value)}
-          />
-          <p className="mt-1 text-xs text-muted-foreground">Available to refund: {money(available)}</p>
-        </div>
-        <div>
-          <Label htmlFor="audit-stay-refund-reason">Refund reason (required)</Label>
-          <Textarea
-            id="audit-stay-refund-reason"
-            maxLength={500}
-            value={reason}
-            onChange={(event) => setReason(event.target.value)}
-          />
-        </div>
-        <div className="flex flex-wrap justify-end gap-2">
-          <Button variant="outline" onClick={onClose}>Cancel</Button>
-          <Button
-            variant="destructive"
-            disabled={
-              saving ||
-              !Number.isFinite(numericAmount) ||
-              numericAmount <= 0 ||
-              numericAmount > available ||
-              reason.trim().length < 5
-            }
-            onClick={() => {
-              setSaving(true);
-              try {
-                refundCancelledStay(reservation.id, numericAmount, method, billingParty, reason);
-                toast.success("Cancelled stay refund recorded.");
-                onClose();
-              } catch (error) {
-                toast.error(error instanceof Error ? error.message : "Could not refund this stay.");
-              } finally {
-                setSaving(false);
-              }
-            }}
-          >
-            {saving ? "Refunding…" : "Record refund"}
           </Button>
         </div>
       </DialogContent>

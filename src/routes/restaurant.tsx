@@ -32,6 +32,7 @@ import { roomsWithActiveReservations } from "@/lib/room-occupancy";
 import {
   SERVICES,
   activeTableBills,
+  cancelActiveTableOrder,
   deleteSale,
   saleDate,
   saleRevenue,
@@ -128,6 +129,7 @@ function Restaurant() {
   const [editing, setEditing] = useState<Sale | null>(null);
   const [editingAmount, setEditingAmount] = useState<Sale | null>(null);
   const [splitting, setSplitting] = useState<Sale | null>(null);
+  const [cancellingOrder, setCancellingOrder] = useState<Sale | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [tableSettlementMethods, setTableSettlementMethods] = useState<
     Record<string, Exclude<SaleMethod, "Pending">>
@@ -871,6 +873,14 @@ function Restaurant() {
                                   {status}
                                 </Button>
                               ))}
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="destructive"
+                                onClick={() => setCancellingOrder(order)}
+                              >
+                                Cancel order
+                              </Button>
                             </div>
                             <div className="mt-3 flex flex-wrap items-end gap-2">
                               <label className="min-w-40 flex-1 text-xs font-medium text-muted-foreground">
@@ -1173,8 +1183,69 @@ function Restaurant() {
         reservations={reservations}
         onClose={() => setSplitting(null)}
       />
+      <CancelTableOrderDialog sale={cancellingOrder} onClose={() => setCancellingOrder(null)} />
       <MenuDialog open={menuOpen} onOpenChange={setMenuOpen} menu={menu} />
     </AppShell>
+  );
+}
+
+function CancelTableOrderDialog({ sale, onClose }: { sale: Sale | null; onClose: () => void }) {
+  const [reason, setReason] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    setReason("");
+  }, [sale?.id]);
+
+  return (
+    <Dialog
+      open={!!sale}
+      onOpenChange={(open) => {
+        if (!open && !saving) onClose();
+      }}
+    >
+      <DialogContent className="rounded-3xl">
+        <DialogHeader>
+          <DialogTitle>Cancel this table order?</DialogTitle>
+        </DialogHeader>
+        {sale && (
+          <div className="space-y-3">
+            <p className="text-sm text-muted-foreground">
+              {sale.items.map((item) => `${item.quantity}× ${item.name}`).join(", ")} ·{" "}
+              {money(sale.total)}
+            </p>
+            <div>
+              <Label htmlFor="cancel-table-order-reason">Cancellation reason</Label>
+              <Textarea
+                id="cancel-table-order-reason"
+                value={reason}
+                onChange={(event) => setReason(event.target.value)}
+                placeholder="Why is this order being cancelled?"
+              />
+            </div>
+            <Button
+              className="w-full"
+              variant="destructive"
+              disabled={saving || reason.trim().length < 5}
+              onClick={() => {
+                setSaving(true);
+                try {
+                  cancelActiveTableOrder(sale.id, reason);
+                  toast.success("Table order cancelled and stock restored.");
+                  onClose();
+                } catch (error) {
+                  toast.error(error instanceof Error ? error.message : "Could not cancel order.");
+                } finally {
+                  setSaving(false);
+                }
+              }}
+            >
+              {saving ? "Cancelling…" : "Cancel order"}
+            </Button>
+          </div>
+        )}
+      </DialogContent>
+    </Dialog>
   );
 }
 

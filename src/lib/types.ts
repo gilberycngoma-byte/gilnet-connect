@@ -137,6 +137,7 @@ export type Room = {
   /** Date (YYYY-MM-DD) housekeeping last serviced an occupied room. */
   serviced_at?: string | null;
   pax?: number | null;
+  display_order?: number;
 };
 
 export type GuestProfile = {
@@ -196,6 +197,10 @@ export type PaymentRecord = {
   correction_of?: string;
   correction_type?: "reversal" | "reallocation" | "void" | "refund";
   correction_reason?: string;
+  order_date?: string;
+  entered_at?: string;
+  entered_by?: string;
+  late_entry_note?: string;
   audit_verified_at?: string;
   audit_verified_by?: string;
   audit_replacement_for?: string;
@@ -240,6 +245,7 @@ export type NightAuditReport = {
   closed_by?: string;
   updated_at?: string;
   updated_by?: string;
+  late_entries?: string[];
 };
 
 export type TeamMember = {

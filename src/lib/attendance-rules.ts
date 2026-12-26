@@ -102,6 +102,28 @@ export function workedHours(checkIn: string | null, checkOut: string | null): nu
 
 export type AttendanceState = "Checked In" | "Checked Out" | "Not Checked In";
 
+const CHECKOUT_EDIT_ROLES = new Set([
+  "super_admin",
+  "property_admin",
+  "property_manager",
+  "Admin",
+  "Manager",
+  "Supervisor",
+  "Head of Department",
+  "Front Desk Supervisor",
+]);
+
+export function canEditAfterCheckout(role: string | null | undefined): boolean {
+  return CHECKOUT_EDIT_ROLES.has(role ?? "");
+}
+
+export function isViewOnlyAfterCheckout(
+  role: string | null | undefined,
+  attendance: { check_in: string | null; check_out: string | null } | null | undefined,
+): boolean {
+  return !!attendance?.check_in && !!attendance.check_out && !canEditAfterCheckout(role);
+}
+
 export function attendanceState(row: {
   check_in: string | null;
   check_out: string | null;

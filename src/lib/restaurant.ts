@@ -604,6 +604,35 @@ export function updateTableOrderStatus(id: string, status: Exclude<OrderStatus, 
   recordActivity("Table order status updated", { roomNumber: sale.room_number });
   return updated;
 }
+
+export function cancelActiveTableOrder(id: string, reason: string) {
+  const session = getCurrentUser();
+  if (!session || !can(session.role, "restaurant"))
+    throw new Error("Restaurant access is required to cancel a table order.");
+  const note = reason.trim();
+  if (note.length < 5 || note.length > 500)
+    throw new Error("Enter a cancellation reason between 5 and 500 characters.");
+
+  const sales = read<Sale[]>(keys.sales(session.property_code), []);
+  const sale = sales.find((item) => item.id === id);
+  if (!sale?.table_number || sale.method !== "Pending")
+    throw new Error("This order is not part of an active table bill.");
+  assertFinancialDateOpen(session.property_code, sale.date ?? sale.created_at);
+  applyInventoryDeltas(
+    session.property_code,
+    inventoryDeltas(sale.items, read<MenuItem[]>(keys.menu(session.property_code), []), 1),
+  );
+  write(
+    keys.sales(session.property_code),
+    sales.filter((item) => item.id !== id),
+  );
+  recordActivity(`Active table order cancelled (${sale.id}): ${note}`, {
+    roomNumber: sale.room_number,
+    amount: sale.total,
+  });
+  return sale;
+}
+
 export function settleTableBill(
   tableNumber: string,
   method: Exclude<SaleMethod, "Pending">,

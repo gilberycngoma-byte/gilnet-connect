@@ -41,6 +41,10 @@ export type DepartmentPayment = {
   method: string;
   amount: number;
   receipt: string;
+  order_date?: string;
+  entered_at?: string;
+  entered_by?: string;
+  late_entry_note?: string;
 };
 
 export function stockDepartment(category: string): StockDepartment {
@@ -219,19 +223,30 @@ export function departmentPayments(payments: PaymentRecord[], sales: Sale[]): De
   const roomPayments = payments
     .filter(
       (payment) =>
-        !payment.correction_type && !payment.correction_of && !voidedPaymentIds.has(payment.id),
+        (payment.correction_type === "refund" &&
+          !sales.some((sale) => sale.id === payment.correction_of)) ||
+        (!payment.correction_type && !payment.correction_of && !voidedPaymentIds.has(payment.id)),
     )
     .map((payment) => ({
       id: `payment-${payment.id}`,
       date: payment.date,
       department: "Accommodation" as const,
       staff: payment.received_by || "Staff",
-      purpose: payment.group_name
-        ? `${payment.group_name} · Rooms ${(payment.room_numbers ?? []).join(", ")}`
-        : `${payment.guest_name || "Guest"}${payment.room_number ? ` · Room ${payment.room_number}` : ""}`,
+      purpose: [
+        payment.group_name
+          ? `${payment.group_name} · Rooms ${(payment.room_numbers ?? []).join(", ")}`
+          : `${payment.guest_name || "Guest"}${payment.room_number ? ` · Room ${payment.room_number}` : ""}`,
+        payment.correction_type === "refund" ? "Refund" : null,
+      ]
+        .filter(Boolean)
+        .join(" · "),
       method: payment.method,
       amount: payment.amount,
       receipt: payment.invoice_no || payment.reference || "—",
+      ...(payment.order_date ? { order_date: payment.order_date } : {}),
+      ...(payment.entered_at ? { entered_at: payment.entered_at } : {}),
+      ...(payment.entered_by ? { entered_by: payment.entered_by } : {}),
+      ...(payment.late_entry_note ? { late_entry_note: payment.late_entry_note } : {}),
     }));
   const pointOfSalePayments = sales
     .filter(

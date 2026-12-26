@@ -7,6 +7,7 @@ import {
   businessDate,
   propertyCalendarDate,
 } from "./financialLedger";
+import { expectedTenderTotals, nightAuditStaysForDate, tenderVariance } from "./financialClose";
 import { can, getCurrentUser } from "./auth";
 import { getAppPreferences } from "./app-preferences";
 import { APP_NAME } from "./version";
@@ -15,6 +16,7 @@ import type {
   Department,
   GuestProfile,
   Message,
+  NightAuditReport,
   Notice,
   NoticeType,
   PaymentRecord,
@@ -29,6 +31,7 @@ import { processMessage, registerAddNotice, shouldEngageAssistant } from "./bot"
 import { savePropertyActivity } from "./activity";
 import { activeReservationsForRoom, roomNumbersMatch } from "./room-occupancy";
 import { isNewerStayEntry, sameCheckedOutStay } from "./duplicateStay";
+import { queueRoomLayoutChange } from "./room-layout";
 import {
   money,
   nightsBetween,
@@ -45,6 +48,80 @@ export const VIA = `via ${APP_NAME}`;
 const now = () => new Date().toISOString();
 const me = () => getCurrentUser();
 const code = () => me()?.property_code ?? "LUS001";
+type LatePaymentEntry = Pick<
+  PaymentRecord,
+  "order_date" | "entered_at" | "entered_by" | "late_entry_note"
+> & { date: string };
+
+function prepareLatePaymentEntry(
+  reservations: Reservation[],
+  orderDate: string,
+  paymentDate: string,
+): LatePaymentEntry {
+  const session = me();
+  if (!session || !can(session.role, "night_audit"))
+    throw new Error("Night Audit access is required to add a late payment.");
+  const parsedOrderDate = new Date(`${orderDate}T00:00:00Z`);
+  if (
+    !/^\d{4}-\d{2}-\d{2}$/.test(orderDate) ||
+    Number.isNaN(parsedOrderDate.getTime()) ||
+    parsedOrderDate.toISOString().slice(0, 10) !== orderDate
+  ) {
+    throw new Error("Choose a valid order or stay date.");
+  }
+  const receivedAt = new Date(paymentDate);
+  if (Number.isNaN(receivedAt.getTime()) || receivedAt.getTime() > Date.now())
+    throw new Error("Enter a valid payment date and time that is not in the future.");
+  const reports = read<NightAuditReport[]>(keys.nightAuditReports(session.property_code), []);
+  if (!reports.some((report) => report.date === orderDate && report.status === "Closed"))
+    throw new Error("Late entries must reference a closed audit date.");
+  if (!nightAuditStaysForDate(reservations, orderDate).length)
+    throw new Error("No accommodation stay was recorded on the selected order date.");
+
+  const enteredAt = now();
+  const date = receivedAt.toISOString();
+  return {
+    order_date: orderDate,
+    date,
+    entered_at: enteredAt,
+    entered_by: session.user_name,
+    late_entry_note: `Late entry: order/stay date ${orderDate}; payment received ${date}; entered ${enteredAt} by ${session.user_name}.`,
+  };
+}
+
+function updateClosedAuditForLatePayment(payment: PaymentRecord) {
+  const session = me();
+  if (!session || !payment.order_date || !payment.late_entry_note) return;
+  const paymentDate = businessDate(payment.date);
+  const affectedDates = new Set([payment.order_date, paymentDate]);
+  const payments = read<PaymentRecord[]>(keys.payments(session.property_code), []);
+  const sales = read<Sale[]>(keys.sales(session.property_code), []);
+  const reports = read<NightAuditReport[]>(keys.nightAuditReports(session.property_code), []);
+  const updatedAt = now();
+  write(
+    keys.nightAuditReports(session.property_code),
+    reports.map((report) => {
+      if (report.status !== "Closed" || !affectedDates.has(report.date)) return report;
+      const expected =
+        report.date === paymentDate
+          ? expectedTenderTotals(sales, payments, report.date)
+          : undefined;
+      return {
+        ...report,
+        ...(expected
+          ? {
+              expected,
+              ...(report.actual ? { variance: tenderVariance(expected, report.actual) } : {}),
+            }
+          : {}),
+        late_entries: [...(report.late_entries ?? []), payment.late_entry_note!],
+        updated_at: updatedAt,
+        updated_by: session.user_name,
+      };
+    }),
+  );
+}
+
 export function recordActivity(
   action: string,
   options: { roomNumber?: string | null; amount?: number | null } = {},
@@ -111,9 +188,11 @@ function createPaymentRecord(
     | "audit_verified_by"
     | "audit_replacement_for"
   >,
+  lateEntry?: LatePaymentEntry,
 ) {
-  assertRoomReservationPaymentAllowed(reservation.property_code || code(), reservation);
-  const paymentDate = now();
+  if (!lateEntry)
+    assertRoomReservationPaymentAllowed(reservation.property_code || code(), reservation);
+  const paymentDate = lateEntry?.date ?? now();
   const payment: PaymentRecord = {
     id: uid(),
     property_code: reservation.property_code || code(),
@@ -131,6 +210,7 @@ function createPaymentRecord(
     balance_before: balanceBefore,
     balance_after: balanceAfter,
     ...groupDetails,
+    ...(lateEntry ?? {}),
   };
   const payments = read<PaymentRecord[]>(keys.payments(payment.property_code), []);
   write(keys.payments(payment.property_code), [payment, ...payments]);
@@ -141,6 +221,7 @@ function settleRoomCharges(
   previousPaid: number,
   paid: number,
   invoiceNo: string,
+  paymentDate = now(),
 ) {
   const chargePayment =
     Math.max(0, paid - reservationTotal(reservation)) -
@@ -153,7 +234,7 @@ function settleRoomCharges(
     .filter((sale) => sale.reservation_id === reservation.id && sale.method === "Room Charge")
     .sort((left, right) => left.created_at.localeCompare(right.created_at));
   const allocations = new Map<string, number>();
-  const settledAt = now();
+  const settledAt = paymentDate;
   for (const sale of roomCharges) {
     if (remaining <= 0) break;
     const alreadySettled = Math.min(sale.total, sale.settled_amount ?? 0);
@@ -375,6 +456,12 @@ export function addRoom(input: { number: string; type: string; floor: string; pr
     price: input.price,
     status: "Available",
   };
+  queueRoomLayoutChange(session.property_code, {
+    number: room.number,
+    type: room.type,
+    floor: room.floor,
+    display_order: rooms.length,
+  });
   write(keys.rooms(code()), [...rooms, room]);
   recordActivity("Room added", { roomNumber: number });
   return room;
@@ -396,9 +483,16 @@ export function updateRoomDetails(
   if (!type || !floor) throw new Error("Room type and floor are required.");
   if (!Number.isFinite(input.price) || input.price < 0)
     throw new Error("Room rate must be a valid non-negative amount.");
-  if (!getRooms().some((room) => room.number === num))
-    throw new Error(`Room ${num} was not found.`);
+  const rooms = getRooms();
+  const currentRoom = rooms.find((room) => room.number === num);
+  if (!currentRoom) throw new Error(`Room ${num} was not found.`);
 
+  queueRoomLayoutChange(session.property_code, {
+    number: currentRoom.number,
+    type,
+    floor,
+    display_order: currentRoom.display_order,
+  });
   updateRoom(num, { type, floor, price: input.price });
   recordActivity("Room details updated", { roomNumber: num });
 }
@@ -1573,6 +1667,7 @@ export function recordCompanyPayment(
     payment_due_date?: string;
     payment_reason?: string;
     audit_replacement_for?: string;
+    late_entry?: { order_date: string; payment_date: string };
   } = {},
 ) {
   const session = me();
@@ -1611,7 +1706,14 @@ export function recordCompanyPayment(
     options.audit_replacement_for,
     firstReservation,
   );
-  assertRoomReservationPaymentAllowed(session.property_code, firstReservation);
+  const lateEntry = options.late_entry
+    ? prepareLatePaymentEntry(
+        billable,
+        options.late_entry.order_date,
+        options.late_entry.payment_date,
+      )
+    : undefined;
+  if (!lateEntry) assertRoomReservationPaymentAllowed(session.property_code, firstReservation);
   const companyName = billable[0]?.company_name?.trim() ?? "";
   if (new Set(billable.map((reservation) => reservation.company_name?.trim())).size > 1)
     throw new Error("Settle company bills separately when a group has multiple companies.");
@@ -1663,7 +1765,9 @@ export function recordCompanyPayment(
           }
         : {}),
     },
+    lateEntry,
   );
+  if (lateEntry) updateClosedAuditForLatePayment(payment);
   recordActivity(`Company accommodation payment recorded: ${companyName}`, {
     roomNumber: firstReservation.room_number ?? firstReservation.preferred_room,
     amount,
@@ -1682,6 +1786,7 @@ export function recordPayment(
     payment_due_date?: string;
     payment_reason?: string;
     audit_replacement_for?: string;
+    late_entry?: { order_date: string; payment_date: string };
   },
 ): PaymentRecord {
   if (!Number.isFinite(amount) || amount <= 0) {
@@ -1703,7 +1808,10 @@ export function recordPayment(
   if (balance > 0 && (!options.payment_due_date || !options.payment_reason?.trim())) {
     throw new Error("Enter a payment due date and reason for the outstanding balance.");
   }
-  assertRoomReservationPaymentAllowed(res.property_code || code(), res);
+  const lateEntry = options.late_entry
+    ? prepareLatePaymentEntry([res], options.late_entry.order_date, options.late_entry.payment_date)
+    : undefined;
+  if (!lateEntry) assertRoomReservationPaymentAllowed(res.property_code || code(), res);
   const invoiceNo = paymentInvoiceNo(res.property_code || code(), receipt);
   updateRes(res.id, {
     amount_paid: paid,
@@ -1726,12 +1834,15 @@ export function recordPayment(
     ),
     balance,
     replacementDetails,
+    lateEntry,
   );
+  if (lateEntry) updateClosedAuditForLatePayment(payment);
   settleRoomCharges(
     res,
     previousPaid + (res.company_amount_paid ?? 0),
     paid + (res.company_amount_paid ?? 0),
     invoiceNo,
+    payment.date,
   );
   notify("Payment recorded", `${res.guest_name} · K ${amount.toFixed(2)} · ${VIA}`);
   recordActivity("Payment recorded", { roomNumber: res.room_number, amount });
@@ -2011,27 +2122,29 @@ export function refundCancelledStay(
   if (!reservation) throw new Error("Stay not found; refresh and try again.");
   if (reservation.status !== "Cancelled")
     throw new Error("Refunds are available only for cancelled stays.");
-  const refundDate = reservation.cancelled_at ?? reservation.checked_out_at;
-  if (!refundDate) throw new Error("This cancelled stay has no cancellation date.");
-  assertFinancialDateOpen(session.property_code, refundDate);
+  assertFinancialDateOpen(session.property_code);
 
-  const paid = billingParty === "Company"
-    ? (reservation.company_amount_paid ?? 0)
-    : reservationPaid(reservation);
+  const paid =
+    billingParty === "Company"
+      ? (reservation.company_amount_paid ?? 0)
+      : reservationPaid(reservation);
   if (refundAmount > paid + 0.005)
-    throw new Error(`The refundable ${billingParty.toLowerCase()} payment balance is ${money(paid)}.`);
+    throw new Error(
+      `The refundable ${billingParty.toLowerCase()} payment balance is ${money(paid)}.`,
+    );
 
   const payments = read<PaymentRecord[]>(keys.payments(session.property_code), []);
 
-  const guestPaidAfter = billingParty === "Guest"
-    ? Math.max(0, Math.round((reservationPaid(reservation) - refundAmount) * 100) / 100)
-    : reservationPaid(reservation);
-  const companyPaidAfter = billingParty === "Company"
-    ? Math.max(0, Math.round(((reservation.company_amount_paid ?? 0) - refundAmount) * 100) / 100)
-    : (reservation.company_amount_paid ?? 0);
+  const guestPaidAfter =
+    billingParty === "Guest"
+      ? Math.max(0, Math.round((reservationPaid(reservation) - refundAmount) * 100) / 100)
+      : reservationPaid(reservation);
+  const companyPaidAfter =
+    billingParty === "Company"
+      ? Math.max(0, Math.round(((reservation.company_amount_paid ?? 0) - refundAmount) * 100) / 100)
+      : (reservation.company_amount_paid ?? 0);
   const total = reservationTotal(reservation);
-  const guestTotal = total;
-  const balance = Math.max(0, Math.round((guestTotal - guestPaidAfter) * 100) / 100);
+  const balance = Math.max(0, Math.round((total - guestPaidAfter - companyPaidAfter) * 100) / 100);
 
   const refund: PaymentRecord = {
     id: uid(),

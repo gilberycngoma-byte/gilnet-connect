@@ -36,6 +36,7 @@ import {
   getCurrentUser,
   isLoginModeAllowed,
   login,
+  loginWithStaffPin,
   registerQuickSwitchUser,
   switchQuickUser,
 } from "@/lib/auth";
@@ -300,6 +301,7 @@ describe("staff password login", () => {
     expect(invoke).toHaveBeenCalledWith("password-login", {
       body: { email: "staff@example.com", password: "strong-password" },
     });
+
     expect(signInWithPassword).not.toHaveBeenCalled();
     expect(verifyOtp).not.toHaveBeenCalled();
   });
@@ -344,6 +346,84 @@ describe("staff password login", () => {
     );
     expect(signInWithPassword).not.toHaveBeenCalled();
     expect(invoke).not.toHaveBeenCalled();
+  });
+});
+
+describe("staff PIN login", () => {
+  it("uses the name-and-property PIN endpoint and requests initial PIN setup when needed", async () => {
+    invoke.mockResolvedValue({
+      data: { pin_setup_required: true },
+      error: null,
+    });
+
+    await expect(loginWithStaffPin("lus001", " Mary Phiri ", "123456", true)).resolves.toEqual({
+      pinSetupRequired: true,
+    });
+
+    expect(invoke).toHaveBeenCalledWith("staff-pin-login", {
+      body: {
+        name: "Mary Phiri",
+        property_code: "LUS001",
+        pin: "123456",
+      },
+    });
+    expect(verifyOtp).not.toHaveBeenCalled();
+  });
+
+  it("rejects malformed PINs before contacting the sign-in endpoint", async () => {
+    await expect(loginWithStaffPin("LUS001", "Mary Phiri", "123", false)).rejects.toThrow(
+      "PIN must be exactly 6 digits.",
+    );
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it("creates the staff session from a one-time token after successful PIN verification", async () => {
+    invoke.mockResolvedValue({
+      data: { token_hash: "one-time-token", pin_setup_required: false },
+      error: null,
+    });
+    verifyOtp.mockResolvedValue({ error: null });
+    getUser.mockResolvedValue({
+      data: {
+        user: {
+          id: "staff-user",
+          email: "mary@example.com",
+          user_metadata: {},
+        },
+      },
+      error: null,
+    });
+    from.mockImplementation((table: string) => {
+      const result =
+        table === "user_roles"
+          ? { data: { property_code: "LUS001", role: "Housekeeping" }, error: null }
+          : table === "profiles"
+            ? { data: { name: "Mary Phiri" }, error: null }
+            : { data: null, error: null };
+      const query = {
+        select: () => query,
+        eq: () => query,
+        maybeSingle: async () => result,
+        single: async () => result,
+      };
+      return query;
+    });
+
+    await expect(loginWithStaffPin("LUS001", "Mary Phiri", "123456", true)).resolves.toMatchObject({
+      pinSetupRequired: false,
+      session: { role: "Housekeeping", user_name: "Mary Phiri" },
+    });
+
+    expect(verifyOtp).toHaveBeenCalledWith({
+      token_hash: "one-time-token",
+      type: "magiclink",
+    });
+    expect(getRemembered()).toMatchObject({
+      property_code: "LUS001",
+      email: "mary@example.com",
+      name: "Mary Phiri",
+      mode: "staff",
+    });
   });
 });
 

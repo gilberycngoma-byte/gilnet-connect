@@ -21,6 +21,7 @@ const {
   getCurrentUser,
   getRemembered,
   getPendingAdminOAuth,
+  loginWithStaffPin,
 } = vi.hoisted(() => ({
   navigate: vi.fn(),
   resetPasswordForEmail: vi.fn(),
@@ -40,6 +41,7 @@ const {
   getCurrentUser: vi.fn(),
   getRemembered: vi.fn(),
   getPendingAdminOAuth: vi.fn(),
+  loginWithStaffPin: vi.fn(),
 }));
 
 vi.mock("@tanstack/react-router", () => ({
@@ -94,6 +96,7 @@ vi.mock("@/lib/auth", () => ({
   homeFor: vi.fn(() => "/dashboard"),
   isConfirmationEmailDeliveryError,
   login: vi.fn(),
+  loginWithStaffPin,
   updatePendingAdminSignupDeliveryFailure,
 }));
 vi.mock("@/integrations/supabase/client", () => ({
@@ -133,6 +136,7 @@ beforeEach(() => {
   from.mockReset();
   getCurrentUser.mockReset().mockReturnValue(null);
   getRemembered.mockReset().mockReturnValue(null);
+  loginWithStaffPin.mockReset();
   getPendingAdminOAuth.mockReset().mockReturnValue(null);
   createAdmin.mockReset();
   completeSetup.mockReset();
@@ -150,11 +154,14 @@ beforeEach(() => {
 });
 
 describe("password recovery links", () => {
-  it("shows a real sign-in form without a prefilled sample property code or demo account", () => {
+  it("shows the staff-name and PIN form without sample property or demo credentials", () => {
     render(<LoginPage />);
 
     expect(screen.getByLabelText("Property Code")).toHaveValue("");
-    expect(screen.getByRole("button", { name: "Sign in" })).toBeInTheDocument();
+    expect(screen.getByLabelText("Staff Name")).toBeInTheDocument();
+    expect(screen.getByLabelText("6-Digit PIN")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Password")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Sign In" })).toBeInTheDocument();
     expect(screen.queryByText(/demo/i)).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /demo/i })).not.toBeInTheDocument();
   });
@@ -162,7 +169,8 @@ describe("password recovery links", () => {
   it("sends a link-only reset email and waits for the link before showing password fields", async () => {
     render(<LoginPage />);
 
-    fireEvent.change(screen.getByLabelText("Staff email address"), {
+    fireEvent.click(screen.getByRole("button", { name: "Management" }));
+    fireEvent.change(screen.getByLabelText("Email address"), {
       target: { value: "staff@example.com" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Forgot password?" }));
@@ -182,7 +190,8 @@ describe("password recovery links", () => {
     isNativePlatform.mockReturnValue(true);
     render(<LoginPage />);
 
-    fireEvent.change(screen.getByLabelText("Staff email address"), {
+    fireEvent.click(screen.getByRole("button", { name: "Management" }));
+    fireEvent.change(screen.getByLabelText("Email address"), {
       target: { value: "staff@example.com" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Forgot password?" }));
@@ -193,6 +202,20 @@ describe("password recovery links", () => {
         redirectTo: "gilnet://auth/callback?type=recovery",
       });
     });
+  });
+
+  it("requires a new PIN after verifying a temporary staff PIN", async () => {
+    loginWithStaffPin.mockResolvedValueOnce({ pinSetupRequired: true });
+    render(<LoginPage />);
+
+    fireEvent.change(screen.getByLabelText("Property Code"), { target: { value: "LUS001" } });
+    fireEvent.change(screen.getByLabelText("Staff Name"), { target: { value: "Mary Phiri" } });
+    fireEvent.change(screen.getByLabelText("6-Digit PIN"), { target: { value: "123456" } });
+    fireEvent.click(screen.getByRole("button", { name: "Sign In" }));
+
+    await screen.findByLabelText("New 6-Digit PIN");
+    expect(loginWithStaffPin).toHaveBeenCalledWith("LUS001", "Mary Phiri", "123456", true);
+    expect(screen.getByLabelText("Confirm PIN")).toBeInTheDocument();
   });
 
   it("opens password fields after a recovery link restores the session", async () => {

@@ -108,10 +108,14 @@ function PaymentLedgerSection({
               <span>
                 {departmentColumn ? "Entered by" : "Received by"}: {payment.staff}
               </span>
+              {payment.order_date && <span>Order / stay date: {payment.order_date}</span>}
             </div>
             <p className="mt-2 break-all text-xs text-muted-foreground">
               Receipt: {payment.receipt}
             </p>
+            {payment.late_entry_note && (
+              <p className="mt-2 text-xs text-amber-800">{payment.late_entry_note}</p>
+            )}
           </article>
         ))}
         {records.length === 0 && (
@@ -139,11 +143,31 @@ function PaymentLedgerSection({
                   <>
                     <td className="px-4 py-3">{payment.department}</td>
                     <td className="px-4 py-3">{payment.staff}</td>
-                    <td className="max-w-sm px-4 py-3">{payment.purpose}</td>
+                    <td className="max-w-sm px-4 py-3">
+                      {payment.purpose}
+                      {payment.order_date && (
+                        <p className="mt-1 text-xs text-muted-foreground">
+                          Order / stay date: {payment.order_date}
+                        </p>
+                      )}
+                      {payment.late_entry_note && (
+                        <p className="mt-1 text-xs text-amber-800">{payment.late_entry_note}</p>
+                      )}
+                    </td>
                   </>
                 ) : (
                   <>
-                    <td className="max-w-sm px-4 py-3">{payment.purpose}</td>
+                    <td className="max-w-sm px-4 py-3">
+                      {payment.purpose}
+                      {payment.order_date && (
+                        <p className="mt-1 text-xs text-muted-foreground">
+                          Order / stay date: {payment.order_date}
+                        </p>
+                      )}
+                      {payment.late_entry_note && (
+                        <p className="mt-1 text-xs text-amber-800">{payment.late_entry_note}</p>
+                      )}
+                    </td>
                     <td className="px-4 py-3">{payment.staff}</td>
                   </>
                 )}

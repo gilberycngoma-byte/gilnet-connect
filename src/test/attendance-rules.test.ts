@@ -2,10 +2,12 @@ import { describe, expect, it } from "vitest";
 import {
   attendanceForDateOrOpenShift,
   attendanceState,
+  canEditAfterCheckout,
   defaultDepartmentForRole,
   expandWeeklyShiftPlan,
   ipMatches,
   isOnCompanyNetwork,
+  isViewOnlyAfterCheckout,
   isLate,
   lateMinutes,
   lusakaParts,
@@ -87,6 +89,20 @@ describe("attendance rules", () => {
         check_out: "2026-11-14T12:00:00Z",
       }),
     ).toBe("Checked Out");
+  });
+
+  it("makes checked-out staff view-only while preserving management overrides", () => {
+    const checkedOut = {
+      check_in: "2026-11-14T04:00:00Z",
+      check_out: "2026-11-14T12:00:00Z",
+    };
+    expect(isViewOnlyAfterCheckout("Housekeeping", checkedOut)).toBe(true);
+    expect(isViewOnlyAfterCheckout("Restaurant", checkedOut)).toBe(true);
+    expect(isViewOnlyAfterCheckout("Manager", checkedOut)).toBe(false);
+    expect(isViewOnlyAfterCheckout("Head of Department", checkedOut)).toBe(false);
+    expect(isViewOnlyAfterCheckout("staff", { check_in: null, check_out: null })).toBe(false);
+    expect(canEditAfterCheckout("Supervisor")).toBe(true);
+    expect(canEditAfterCheckout("Front Desk")).toBe(false);
   });
 
   it("keeps an open night shift as the current attendance on the next day", () => {

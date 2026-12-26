@@ -13,6 +13,7 @@ import {
   confirmNightAuditPayment,
   correctMisappliedPayment,
   voidNightAuditPayment,
+  refundCancelledStay,
   extendStay,
   nextRoomNumber,
   moveReservation,
@@ -33,6 +34,7 @@ import { businessDate } from "@/lib/financialLedger";
 import {
   activeTableBills,
   addMenuStock,
+  cancelActiveTableOrder,
   createMenuItem,
   cancelNightAuditSale,
   correctSaleAmount,
@@ -48,6 +50,7 @@ import {
   serviceDisplayName,
   transferTableOrders,
   SERVICES,
+  type MenuItem,
   type Sale,
   updateMenuItem,
   updateSale,
@@ -964,6 +967,116 @@ describe("GPM operational rules", () => {
       { amount: 75, invoice_no: "TEST-002", balance_after: 75 },
       { amount: 50, invoice_no: "TEST-001", balance_after: 150 },
     ]);
+  });
+  it("records late room payments against closed audit dates with an entry trail", () => {
+    const reservation: Reservation = {
+      id: "late-payment-stay",
+      property_code: "TEST",
+      guest_name: "Guest",
+      room_number: "12",
+      preferred_room: null,
+      check_in_date: "2026-12-25",
+      check_out_date: "2026-12-26",
+      num_guests: 1,
+      status: "Checked-Out",
+      payment_status: "Unpaid",
+      total_amount: 100,
+      confirmed_by: "Tester",
+      confirmed_at: "2026-12-25T10:00:00.000Z",
+      checked_out_at: "2026-12-26T10:00:00.000Z",
+      cancellation_reason: null,
+      noShowReason: null,
+      noShowFee: null,
+      noShowAt: null,
+      created_at: "2026-12-25T09:00:00.000Z",
+    };
+    write(keys.reservations("TEST"), [reservation]);
+    write(keys.nightAuditReports("TEST"), [
+      {
+        id: "closed-late-payment",
+        date: "2026-12-25",
+        rooms_sold: 1,
+        occupancy: 100,
+        revenue: 100,
+        check_ins: 1,
+        check_outs: 0,
+        expected: { Cash: 0, Mobile: 0, Card: 0, Bank: 0 },
+        actual: { Cash: 25, Mobile: 0, Card: 0, Bank: 0 },
+        variance: { Cash: 25, Mobile: 0, Card: 0, Bank: 0 },
+        status: "Closed",
+      },
+    ]);
+
+    recordPayment(reservation, 50, "Cash", "LATE-001", {
+      total: 100,
+      payment_due_date: "2026-12-30",
+      payment_reason: "Balance due later",
+      late_entry: {
+        order_date: "2026-12-25",
+        payment_date: "2026-12-25T12:00:00.000Z",
+      },
+    });
+
+    expect(read<PaymentRecord[]>(keys.payments("TEST"), [])[0]).toMatchObject({
+      amount: 50,
+      date: "2026-12-25T12:00:00.000Z",
+      order_date: "2026-12-25",
+      entered_by: "Tester",
+      late_entry_note: expect.stringContaining("Late entry"),
+    });
+    expect(
+      read<import("@/lib/types").NightAuditReport[]>(keys.nightAuditReports("TEST"), [])[0],
+    ).toMatchObject({
+      expected: { Cash: 50, Mobile: 0, Card: 0, Bank: 0 },
+      variance: { Cash: -25, Mobile: 0, Card: 0, Bank: 0 },
+      late_entries: [expect.stringContaining("by Tester")],
+    });
+  });
+  it("refunds a cancelled stay after its cancellation date has been closed", () => {
+    const reservation: Reservation = {
+      id: "cancelled-refund-stay",
+      property_code: "TEST",
+      guest_name: "Guest",
+      room_number: "12",
+      preferred_room: null,
+      check_in_date: "2026-12-24",
+      check_out_date: "2026-12-25",
+      num_guests: 1,
+      status: "Cancelled",
+      payment_status: "Paid",
+      total_amount: 100,
+      amount_paid: 100,
+      confirmed_by: "Tester",
+      confirmed_at: "2026-12-24T10:00:00.000Z",
+      cancelled_at: "2026-12-25T10:00:00.000Z",
+      cancellation_reason: "Guest cancelled",
+      noShowReason: null,
+      noShowFee: null,
+      noShowAt: null,
+      created_at: "2026-12-24T09:00:00.000Z",
+    };
+    write(keys.reservations("TEST"), [reservation]);
+    write(keys.nightAuditReports("TEST"), [
+      {
+        id: "closed-cancel-day",
+        date: "2026-12-25",
+        rooms_sold: 0,
+        occupancy: 0,
+        revenue: 0,
+        check_ins: 0,
+        check_outs: 0,
+        status: "Closed",
+      },
+    ]);
+
+    refundCancelledStay(reservation.id, 30, "Cash", "Guest", "Guest cancelled booking");
+
+    expect(read<Reservation[]>(keys.reservations("TEST"), [])[0]?.amount_paid).toBe(70);
+    expect(read<PaymentRecord[]>(keys.payments("TEST"), [])[0]).toMatchObject({
+      amount: -30,
+      correction_type: "refund",
+      correction_reason: "Guest cancelled booking",
+    });
   });
   it("voids a false room payment with a reason and restores the room balance", () => {
     const reservation: Reservation = {
@@ -1973,6 +2086,22 @@ describe("GPM operational rules", () => {
       items: [{ stock_tracked: true, stock_department: "Restaurant" }],
     });
     expect(JSON.parse(localStorage.getItem(keys.menu("TEST")) ?? "[]")[0].stock).toBe(3);
+  });
+  it("cancels an active table order, records a reason, and restores stock", () => {
+    write(keys.menu("TEST"), [
+      { id: "cancel-item", name: "Chicken", category: "Restaurant", price: 120, stock: 5 },
+    ]);
+    const sale = settleOrder([{ name: "Chicken", price: 120, quantity: 2 }], "Pending", "", {
+      service: "Restaurant",
+      table_number: "3",
+      order_status: "Ordered",
+    });
+
+    cancelActiveTableOrder(sale.id, "Guest changed the order");
+
+    expect(read<Sale[]>(keys.sales("TEST"), [])).toEqual([]);
+    expect(read<MenuItem[]>(keys.menu("TEST"), [])[0]?.stock).toBe(5);
+    expect(activeTableBills(read<Sale[]>(keys.sales("TEST"), []))).toEqual([]);
   });
   it("requires the active guest name before settling a table to a room", () => {
     const reservation: Reservation = {

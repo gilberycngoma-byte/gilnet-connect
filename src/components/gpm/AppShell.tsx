@@ -1,5 +1,6 @@
-import { Fragment, useEffect, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
+import { useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { Capacitor } from "@capacitor/core";
 import {
@@ -28,6 +29,8 @@ import {
   MessageCircle,
 } from "lucide-react";
 import { can, homeFor, logout, useSession, type Action } from "@/lib/auth";
+import { currentAttendanceDate, frontDeskOperatorAttendance } from "@/lib/attendance.functions";
+import { canEditAfterCheckout, isViewOnlyAfterCheckout } from "@/lib/attendance-rules";
 import { keys, useStored } from "@/lib/db";
 import { supabase } from "@/integrations/supabase/client";
 import { applyTheme, getDefaultAppPreferences, type AppPreferences } from "@/lib/app-preferences";
@@ -65,6 +68,7 @@ import { initializePropertyFolder } from "@/lib/propertyFolder";
 import { backupToSupabase, createDriveBackup } from "@/lib/driveBackup";
 import { getElectronBridge } from "@/lib/electron";
 import { startGpmPresenceHeartbeat } from "@/lib/presence";
+import { startRoomLayoutSync } from "@/lib/room-layout";
 import { SyncStatusNotice } from "./SyncStatusNotice";
 import {
   fetchGpmSubscriptionExpiryReminder,
@@ -281,6 +285,41 @@ function AppShellContent({
   const path = useRouterState({ select: (s) => s.location.pathname });
   const code = session?.property_code ?? "";
   const staffId = session?.staff_id ?? session?.token ?? "";
+  const hasCheckoutEditPermission = canEditAfterCheckout(session?.role);
+  const attendanceEditStatus = useQuery({
+    queryKey: ["attendance-edit-lock", code, staffId, session?.frontdesk_operator_id],
+    enabled: hydrated && !!session && !!code && !!staffId && !hasCheckoutEditPermission,
+    queryFn: async () => {
+      if (session?.role === "Front Desk" && session.frontdesk_operator_id) {
+        return frontDeskOperatorAttendance(currentAttendanceDate());
+      }
+      const { data, error } = await supabase
+        .from("staff_attendance")
+        .select("check_in, check_out")
+        .eq("property_code", code)
+        .eq("user_id", staffId)
+        .order("check_in", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      if (error) throw error;
+      return data;
+    },
+    refetchOnWindowFocus: true,
+  });
+  const attendanceGateApplies = !!session && !hasCheckoutEditPermission;
+  const attendanceStatusUnavailable =
+    attendanceGateApplies && (attendanceEditStatus.isPending || attendanceEditStatus.isError);
+  const checkedOutReadOnly =
+    attendanceGateApplies && isViewOnlyAfterCheckout(session?.role, attendanceEditStatus.data);
+  const isWorkspaceReadOnly =
+    path !== "/attendance" && (attendanceStatusUnavailable || checkedOutReadOnly);
+  const workspaceRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const workspace = workspaceRef.current;
+    if (!workspace) return;
+    if (isWorkspaceReadOnly) workspace.setAttribute("inert", "");
+    else workspace.removeAttribute("inert");
+  }, [isWorkspaceReadOnly]);
   const savedPreferences = useStored<Partial<AppPreferences>>(
     keys.appPreferences(code, staffId),
     {},
@@ -310,6 +349,11 @@ function AppShellContent({
   const role = session?.role;
   const [isNightAuditAssignee, setIsNightAuditAssignee] = useState(false);
   useEffect(() => startGpmPresenceHeartbeat(), []);
+  const roomLayoutSyncError = useStored<string>(keys.roomLayoutError(code), "");
+  useEffect(() => {
+    if (!session?.property_code) return;
+    return startRoomLayoutSync(session.property_code);
+  }, [session?.property_code, session?.token]);
 
   useEffect(() => {
     if (!hydrated || !session?.token || !code || !staffId || !online) return;
@@ -946,6 +990,15 @@ function AppShellContent({
           </div>
         )}
         <SyncStatusNotice code={code} onSignIn={() => void signInAgain()} />
+        {roomLayoutSyncError && (
+          <p
+            role="alert"
+            className="mx-3 mb-3 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-sm text-warning sm:mx-4 md:mx-8"
+          >
+            Room layout sync needs attention: {roomLayoutSyncError}. Your local changes are saved
+            and will retry when connected.
+          </p>
+        )}
         <SyncConflictReview code={code} />
         <main className="flex-1 px-3 pb-28 pt-4 sm:px-4 md:px-8 md:pb-10 md:pt-6">
           <FrontDeskOperatorSwitcher />
@@ -959,10 +1012,33 @@ function AppShellContent({
               </div>
             </div>
           )}
+          {isWorkspaceReadOnly && (
+            <div
+              role={attendanceStatusUnavailable ? "alert" : "status"}
+              className="mb-4 rounded-xl border border-warning/40 bg-warning/10 px-4 py-3 text-sm text-warning"
+            >
+              {attendanceStatusUnavailable ? (
+                <>
+                  Could not verify your attendance status. Work screens are temporarily view-only.
+                  {attendanceEditStatus.error instanceof Error
+                    ? ` ${attendanceEditStatus.error.message}`
+                    : ""}
+                </>
+              ) : (
+                <>
+                  You have checked out and remain signed in in view-only mode.{" "}
+                  <Link to="/attendance" className="font-semibold underline">
+                    View attendance
+                  </Link>
+                  . Managers, Supervisors, and Heads of Department can continue editing.
+                </>
+              )}
+            </div>
+          )}
           {!allow ||
           can(session.role, allow) ||
           (title === "Night Audit" && isNightAuditAssignee) ? (
-            children
+            <div ref={workspaceRef}>{children}</div>
           ) : (
             <NoAccess home={homeFor(session.role)} />
           )}

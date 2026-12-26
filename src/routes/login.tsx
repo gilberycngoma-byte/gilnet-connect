@@ -20,6 +20,7 @@ import {
   homeFor,
   isConfirmationEmailDeliveryError,
   login,
+  loginWithStaffPin,
   loginWithPasskey,
   updatePendingAdminSignupDeliveryFailure,
   type LoginMode,
@@ -54,6 +55,7 @@ GILNET GPM (Guest & Property Management) is a complete hotel management solution
 Unlike expensive foreign systems, GILNET is affordable, easy to use, supports offline work for cached and local-first tasks, and is built for how Zambian hotels actually operate.
 
 Secure. Fast.`;
+const STAFF_PROPERTY_CODE_KEY = "gilnet_staff_property_code";
 
 export const Route = createFileRoute("/login")({
   head: () => ({
@@ -87,6 +89,12 @@ function LoginPageContent() {
   const [mode, setMode] = useState<"login" | "create">("login");
   const [code, setCode] = useState("");
   const [identifier, setIdentifier] = useState("");
+  const [staffName, setStaffName] = useState("");
+  const [staffPin, setStaffPin] = useState("");
+  const [staffPinSetupRequired, setStaffPinSetupRequired] = useState(false);
+  const [newStaffPin, setNewStaffPin] = useState("");
+  const [confirmStaffPin, setConfirmStaffPin] = useState("");
+  const [savedStaffPropertyCode, setSavedStaffPropertyCode] = useState("");
   const [loginMode, setLoginMode] = useState<LoginMode>("staff");
   const [password, setPassword] = useState("");
   const [remember, setRemember] = useState(true);
@@ -127,6 +135,13 @@ function LoginPageContent() {
     return () => {
       active = false;
     };
+  }, []);
+
+  useEffect(() => {
+    const savedCode = localStorage.getItem(STAFF_PROPERTY_CODE_KEY)?.trim().toUpperCase();
+    if (!savedCode) return;
+    setSavedStaffPropertyCode(savedCode);
+    setCode((currentCode) => currentCode || savedCode);
   }, []);
 
   useEffect(() => {
@@ -244,6 +259,7 @@ function LoginPageContent() {
     if (r) {
       setCode(r.property_code);
       setIdentifier(r.email);
+      setStaffName(r.name ?? "");
       setLoginMode(r.mode ?? (r.email.includes("@") ? "management" : "staff"));
       setRemember(true);
     }
@@ -282,6 +298,27 @@ function LoginPageContent() {
     setEmailOtp("");
     setNewPassword("");
     setConfirmNewPassword("");
+    setStaffPinSetupRequired(false);
+    setNewStaffPin("");
+    setConfirmStaffPin("");
+  };
+
+  const activePropertyCode =
+    loginMode === "staff" && savedStaffPropertyCode ? savedStaffPropertyCode : code;
+  const isStaffPinScreen = mode === "login" && loginMode === "staff" && confirmation === null;
+  const saveStaffPropertyCode = (value: string) => {
+    const normalized = value.trim().toUpperCase();
+    localStorage.setItem(STAFF_PROPERTY_CODE_KEY, normalized);
+    setSavedStaffPropertyCode(normalized);
+    setCode(normalized);
+  };
+  const clearStaffPropertyCode = () => {
+    localStorage.removeItem(STAFF_PROPERTY_CODE_KEY);
+    setSavedStaffPropertyCode("");
+    setCode("");
+    setStaffName("");
+    setStaffPin("");
+    resetFormFeedback();
   };
 
   const finishSignIn = useCallback(
@@ -617,6 +654,49 @@ function LoginPageContent() {
       await verifyPasswordReset();
       return;
     }
+    if (mode === "login" && loginMode === "staff") {
+      setBusy(true);
+      setStatus("");
+      try {
+        if (staffPinSetupRequired) {
+          if (!/^\d{6}$/.test(newStaffPin)) {
+            throw new Error("Your new PIN must be exactly 6 digits.");
+          }
+          if (newStaffPin !== confirmStaffPin) {
+            throw new Error("Your PINs do not match.");
+          }
+          const result = await loginWithStaffPin(
+            activePropertyCode,
+            staffName,
+            staffPin,
+            remember,
+            newStaffPin,
+          );
+          if (result.pinSetupRequired) {
+            throw new Error("Could not save your new PIN. Please try again.");
+          }
+          setStaffPinSetupRequired(false);
+          await finishSignIn(result.session);
+          return;
+        }
+
+        const result = await loginWithStaffPin(activePropertyCode, staffName, staffPin, remember);
+        if (result.pinSetupRequired) {
+          saveStaffPropertyCode(activePropertyCode);
+          setStaffPinSetupRequired(true);
+          setStatus("This is your temporary PIN. Create a new six-digit PIN before continuing.");
+          return;
+        }
+        saveStaffPropertyCode(activePropertyCode);
+        await finishSignIn(result.session);
+        return;
+      } catch (cause) {
+        setError(cause instanceof Error ? cause.message : "Could not sign in with your staff PIN.");
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
     setConfirmation(null);
     setBusy(true);
     setEmailDeliveryFailed(false);
@@ -730,10 +810,10 @@ function LoginPageContent() {
   };
 
   return (
-    <div className="gpm-login-shell flex min-h-screen flex-col items-center justify-center gap-6 bg-background px-4 py-10">
+    <div className="gpm-login-shell flex min-h-screen flex-col items-center justify-center gap-6 bg-muted/40 px-4 py-10">
       <form
         onSubmit={submit}
-        className="gpm-login-card w-full max-w-md rounded-3xl border border-brand-border bg-brand-soft p-8 shadow-sm"
+        className="gpm-login-card w-full max-w-md rounded-2xl border border-brand-border bg-card p-6 shadow-xl sm:p-8"
       >
         <div className="mb-6 text-center">
           <img
@@ -746,23 +826,107 @@ function LoginPageContent() {
           <h1 className="mt-3 text-2xl font-extrabold">{APP_NAME}</h1>
           <p className="text-sm text-muted-foreground">
             {mode === "login"
-              ? "Choose your sign-in type to continue"
+              ? staffPinSetupRequired
+                ? "Secure your staff account"
+                : "Choose your sign-in type to continue"
               : "Create the first Admin account"}
           </p>
+          {isStaffPinScreen && (
+            <h2 className="mt-5 text-left text-xl font-bold">
+              {staffPinSetupRequired ? "Create Your Own PIN" : "Welcome Back"}
+            </h2>
+          )}
         </div>
         <div className="space-y-3">
-          {(confirmation !== "recovery" || recoverySessionReady) && (
-            <div>
-              <Label htmlFor="code">Property Code</Label>
-              <Input
-                id="code"
-                value={code}
-                onChange={(e) => setCode(e.target.value.toUpperCase())}
-                placeholder="Your property code"
-                required={mode === "create"}
-              />
+          {isStaffPinScreen && (
+            <div className="flex items-center justify-between gap-3 rounded-xl border border-brand-border bg-muted/50 px-3 py-3 text-sm">
+              <p>
+                {savedStaffPropertyCode ? (
+                  <>
+                    Device Property: <b>{savedStaffPropertyCode}</b> · Shared Device
+                  </>
+                ) : (
+                  "Device not set yet. Enter your Property Code on first staff login."
+                )}
+              </p>
+              {savedStaffPropertyCode && !staffPinSetupRequired && (
+                <Button
+                  type="button"
+                  variant="link"
+                  className="shrink-0 px-1"
+                  onClick={clearStaffPropertyCode}
+                >
+                  Change
+                </Button>
+              )}
             </div>
           )}
+          {mode === "login" && confirmation === null && !staffPinSetupRequired && (
+            <div
+              role="group"
+              aria-label="Sign-in type"
+              className="grid grid-cols-2 gap-1 rounded-xl bg-muted p-1"
+            >
+              <Button
+                type="button"
+                variant="ghost"
+                aria-pressed={loginMode === "staff"}
+                className={`rounded-lg text-xs sm:text-sm ${
+                  loginMode === "staff"
+                    ? "bg-foreground text-background hover:bg-foreground/90 hover:text-background"
+                    : "text-muted-foreground"
+                }`}
+                onClick={() => {
+                  setLoginMode("staff");
+                  setIdentifier("");
+                  setPassword("");
+                  setStaffName("");
+                  setStaffPin("");
+                  setCode(savedStaffPropertyCode);
+                  resetFormFeedback();
+                }}
+              >
+                Staff
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                aria-pressed={loginMode === "management"}
+                className={`rounded-lg text-xs sm:text-sm ${
+                  loginMode === "management"
+                    ? "bg-foreground text-background hover:bg-foreground/90 hover:text-background"
+                    : "text-muted-foreground"
+                }`}
+                onClick={() => {
+                  setLoginMode("management");
+                  setIdentifier("");
+                  setPassword("");
+                  resetFormFeedback();
+                }}
+              >
+                Management
+              </Button>
+            </div>
+          )}
+          {(confirmation !== "recovery" || recoverySessionReady) &&
+            (mode === "create" ||
+              (mode === "login" && loginMode === "management") ||
+              (isStaffPinScreen && !savedStaffPropertyCode && !staffPinSetupRequired) ||
+              (mode === "login" && loginMode === "staff" && confirmation === "recovery")) && (
+              <div>
+                <Label htmlFor="code">Property Code</Label>
+                <Input
+                  id="code"
+                  value={isStaffPinScreen ? activePropertyCode : code}
+                  onChange={(e) => setCode(e.target.value.toUpperCase())}
+                  placeholder="Your property code"
+                  required={
+                    mode === "create" ||
+                    (isStaffPinScreen && !savedStaffPropertyCode && !staffPinSetupRequired)
+                  }
+                />
+              </div>
+            )}
           {mode === "create" && (
             <>
               <div>
@@ -839,77 +1003,107 @@ function LoginPageContent() {
               </div>
             </>
           )}
-          {mode === "login" && confirmation === null && (
-            <div role="group" aria-label="Sign-in type" className="grid grid-cols-2 gap-2">
-              <Button
-                type="button"
-                variant={loginMode === "staff" ? "default" : "outline"}
-                className="rounded-full text-xs sm:text-sm"
-                onClick={() => {
-                  setLoginMode("staff");
-                  setIdentifier("");
-                  resetFormFeedback();
-                }}
-              >
-                Staff
-              </Button>
-              <Button
-                type="button"
-                variant={loginMode === "management" ? "default" : "outline"}
-                className="rounded-full text-xs sm:text-sm"
-                onClick={() => {
-                  setLoginMode("management");
-                  setIdentifier("");
-                  resetFormFeedback();
-                }}
-              >
-                Management
-              </Button>
-            </div>
-          )}
-          {mode === "login" && confirmation === null && (
+          {mode === "login" && confirmation === null && !staffPinSetupRequired && (
             <p className="rounded-xl border border-brand-border bg-card/60 px-3 py-2 text-xs text-muted-foreground">
               {loginMode === "staff"
-                ? "Staff can use their email and password or a saved passkey."
+                ? "Sign in with your staff name and six-digit PIN."
                 : "Use your email and password or a saved passkey."}
             </p>
           )}
-          <div>
-            <Label htmlFor="identifier">
-              {mode === "create"
-                ? "Email address"
-                : loginMode === "staff"
-                  ? "Staff email address"
-                  : "Email address"}
-            </Label>
-            <Input
-              id="identifier"
-              type="email"
-              inputMode="email"
-              value={identifier}
-              onChange={(e) => setIdentifier(e.target.value)}
-              readOnly={confirmation === "recovery"}
-              autoComplete="username"
-              placeholder={
-                mode === "create"
-                  ? "name@example.com"
-                  : loginMode === "staff"
-                    ? "staff@example.com"
-                    : "name@example.com"
-              }
-            />
-          </div>
-          {confirmation !== "recovery" && (
-            <div>
-              <Label htmlFor="pw">Password</Label>
-              <Input
-                id="pw"
-                type="password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                autoComplete={mode === "create" ? "new-password" : "current-password"}
-              />
-            </div>
+          {isStaffPinScreen ? (
+            staffPinSetupRequired ? (
+              <>
+                <p className="text-sm text-muted-foreground">
+                  Your temporary PIN was verified. Choose a new six-digit PIN to continue.
+                </p>
+                <div>
+                  <Label htmlFor="new-staff-pin">New 6-Digit PIN</Label>
+                  <Input
+                    id="new-staff-pin"
+                    type="password"
+                    inputMode="numeric"
+                    autoComplete="new-password"
+                    maxLength={6}
+                    value={newStaffPin}
+                    onChange={(event) =>
+                      setNewStaffPin(event.target.value.replace(/\D/g, "").slice(0, 6))
+                    }
+                  />
+                </div>
+                <div>
+                  <Label htmlFor="confirm-staff-pin">Confirm PIN</Label>
+                  <Input
+                    id="confirm-staff-pin"
+                    type="password"
+                    inputMode="numeric"
+                    autoComplete="new-password"
+                    maxLength={6}
+                    value={confirmStaffPin}
+                    onChange={(event) =>
+                      setConfirmStaffPin(event.target.value.replace(/\D/g, "").slice(0, 6))
+                    }
+                  />
+                </div>
+              </>
+            ) : (
+              <>
+                <div>
+                  <Label htmlFor="staff-name">Staff Name</Label>
+                  <Input
+                    id="staff-name"
+                    value={staffName}
+                    onChange={(event) => setStaffName(event.target.value)}
+                    autoComplete="off"
+                    placeholder="e.g. Mary Phiri"
+                  />
+                </div>
+                <div>
+                  <Label htmlFor="staff-pin">6-Digit PIN</Label>
+                  <Input
+                    id="staff-pin"
+                    type="password"
+                    inputMode="numeric"
+                    autoComplete="current-password"
+                    maxLength={6}
+                    value={staffPin}
+                    onChange={(event) =>
+                      setStaffPin(event.target.value.replace(/\D/g, "").slice(0, 6))
+                    }
+                    placeholder="••••••"
+                  />
+                </div>
+              </>
+            )
+          ) : (
+            <>
+              <div>
+                <Label htmlFor="identifier">
+                  {mode === "create" ? "Email address" : "Email address"}
+                </Label>
+                <Input
+                  id="identifier"
+                  type="email"
+                  inputMode="email"
+                  value={identifier}
+                  onChange={(e) => setIdentifier(e.target.value)}
+                  readOnly={confirmation === "recovery"}
+                  autoComplete="username"
+                  placeholder="name@example.com"
+                />
+              </div>
+              {confirmation !== "recovery" && (
+                <div>
+                  <Label htmlFor="pw">Password</Label>
+                  <Input
+                    id="pw"
+                    type="password"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    autoComplete={mode === "create" ? "new-password" : "current-password"}
+                  />
+                </div>
+              )}
+            </>
           )}
           {confirmation === "recovery" && (
             <>
@@ -1004,12 +1198,16 @@ function LoginPageContent() {
           )}
           <Button
             type="submit"
-            className="w-full rounded-full"
+            className={`w-full rounded-xl ${isStaffPinScreen ? "bg-foreground text-background hover:bg-foreground/90 hover:text-background" : ""}`}
             size="lg"
             disabled={
               busy ||
               (confirmation === "email" && !/^\d{6}$/.test(emailOtp.trim())) ||
-              (confirmation === "recovery" && !recoverySessionReady)
+              (confirmation === "recovery" && !recoverySessionReady) ||
+              (isStaffPinScreen &&
+                (staffPinSetupRequired
+                  ? !/^\d{6}$/.test(newStaffPin) || !/^\d{6}$/.test(confirmStaffPin)
+                  : !staffName.trim() || !/^\d{6}$/.test(staffPin)))
             }
           >
             {busy
@@ -1023,22 +1221,29 @@ function LoginPageContent() {
                       : "Reset password"
                     : "Open reset link from email"
                   : mode === "login"
-                    ? "Sign in"
+                    ? isStaffPinScreen
+                      ? staffPinSetupRequired
+                        ? "Save PIN & Sign In"
+                        : "Sign In"
+                      : "Sign in"
                     : "Create Admin Account"}
           </Button>
-          {mode === "login" && confirmation === null && canUsePasskeys() && (
-            <Button
-              type="button"
-              variant="outline"
-              className="w-full rounded-full"
-              disabled={busy}
-              onClick={() => void submitPasskey()}
-            >
-              <Fingerprint className="mr-2 h-4 w-4" />
-              Sign in with a passkey
-            </Button>
-          )}
-          {mode === "login" && confirmation === null && (
+          {mode === "login" &&
+            confirmation === null &&
+            loginMode === "management" &&
+            canUsePasskeys() && (
+              <Button
+                type="button"
+                variant="outline"
+                className="w-full rounded-full"
+                disabled={busy}
+                onClick={() => void submitPasskey()}
+              >
+                <Fingerprint className="mr-2 h-4 w-4" />
+                Sign in with a passkey
+              </Button>
+            )}
+          {mode === "login" && confirmation === null && loginMode === "management" && (
             <>
               <Button
                 type="button"
@@ -1073,6 +1278,11 @@ function LoginPageContent() {
                 </>
               )}
             </>
+          )}
+          {isStaffPinScreen && !staffPinSetupRequired && (
+            <p className="text-center text-xs text-muted-foreground">
+              Forgot your PIN? Ask your property manager to reset it.
+            </p>
           )}
           {mode === "login" && noUsers && (
             <Button

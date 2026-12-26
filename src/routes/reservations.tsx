@@ -11,6 +11,7 @@ import {
   Search,
 } from "lucide-react";
 import { AppShell, ViaFooter } from "@/components/gpm/AppShell";
+import { AccommodationRefundDialog } from "@/components/gpm/AccommodationRefundDialog";
 import { BookingComPanel } from "@/components/gpm/BookingComPanel";
 import { ServiceBookingsPanel } from "@/components/gpm/ServiceBookingsPanel";
 import {
@@ -45,7 +46,7 @@ import { businessDate } from "@/lib/financialLedger";
 import { generateGuestPaymentInvoicePdf } from "@/lib/guestPaymentInvoice";
 import { APP_NAME } from "@/lib/version";
 import { roomNumbersMatch } from "@/lib/room-occupancy";
-import { PAYMENT_METHODS, money, paymentPlanFor } from "@/lib/payments";
+import { PAYMENT_METHODS, money, paymentPlanFor, reservationPaid } from "@/lib/payments";
 import {
   BOOKING_SOURCES,
   type BookingSource,
@@ -116,6 +117,7 @@ function ReservationsPage() {
   const [moving, setMoving] = useState<Reservation | null>(null);
   const [swapping, setSwapping] = useState<Reservation | null>(null);
   const [cancel, setCancel] = useState<Reservation | null>(null);
+  const [refunding, setRefunding] = useState<Reservation | null>(null);
   const [noShow, setNoShow] = useState<Reservation | null>(null);
   const role = session?.role;
 
@@ -485,6 +487,13 @@ function ReservationsPage() {
                     </p>
                   )}
                   <div className="flex flex-wrap gap-2">
+                    {r.status === "Cancelled" &&
+                      can(role, "night_audit") &&
+                      reservationPaid(r) + (r.company_amount_paid ?? 0) > 0.005 && (
+                        <Button size="sm" variant="outline" onClick={() => setRefunding(r)}>
+                          Refund cancelled stay
+                        </Button>
+                      )}
                     {r.status === "Reserved" && can(role, "checkin") && (
                       <>
                         {r.check_in_date >= businessDate() && (
@@ -600,6 +609,7 @@ function ReservationsPage() {
       <RoomSwapDialog res={swapping} onClose={() => setSwapping(null)} />
       <ConfirmCheckInDialog res={checkIn} onClose={() => setCheckIn(null)} />
       <CancelDialog res={cancel} onClose={() => setCancel(null)} />
+      <AccommodationRefundDialog reservation={refunding} onClose={() => setRefunding(null)} />
       <NoShowDialog res={noShow} onClose={() => setNoShow(null)} />
     </AppShell>
   );

@@ -12,6 +12,7 @@ import { listPrivateMessages } from "./messages.functions";
 import { isMessageSentByStaff, isPrivateMessageForStaff } from "./privateMessages";
 import { flushPendingPropertyActivities } from "./activity";
 import { getElectronBridge } from "./electron";
+import { mergeRoomLayoutCache } from "./room-layout";
 
 type Kind =
   | "rooms"
@@ -65,6 +66,15 @@ export type SyncConflict = {
   remoteLoaded: boolean;
 };
 export type SyncConflicts = Record<string, SyncConflict>;
+
+function roomOperationPayload(payload: Row): Row {
+  const operational = { ...payload };
+  delete operational["type"];
+  delete operational["floor"];
+  delete operational["display_order"];
+  return operational;
+}
+
 const listKey = (c: string, kind: Kind, dept?: string) => {
   switch (kind) {
     case "messages":
@@ -922,7 +932,9 @@ export async function synchronize(force = false) {
       const payload = (
         change.kind === "messages"
           ? normalizeMessageReceiverForSync(change.payload)
-          : change.payload
+          : change.kind === "rooms"
+            ? roomOperationPayload(change.payload)
+            : change.payload
       ) as Json;
       const result =
         change.kind === "rooms"
@@ -1326,7 +1338,9 @@ export async function synchronize(force = false) {
           (change) => change.kind === kind && change.localKey === targetKey,
         );
         const merged = mergeCloudDelta(localRows, cloud, changes, kind);
-        if (JSON.stringify(localRows) !== JSON.stringify(merged)) write(targetKey, merged, false);
+        const visibleRows = kind === "rooms" ? mergeRoomLayoutCache(code, merged) : merged;
+        if (JSON.stringify(localRows) !== JSON.stringify(visibleRows))
+          write(targetKey, visibleRows, false);
       }
     }
 
