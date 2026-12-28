@@ -27,7 +27,7 @@ import {
   listWorkShifts,
   saveWorkShift,
 } from "@/lib/attendance.functions";
-import { manageStaff } from "@/lib/staff.functions";
+import { manageStaff, resetStaffPin } from "@/lib/staff.functions";
 
 beforeEach(() => {
   invoke.mockReset();
@@ -186,6 +186,7 @@ describe("GILNET mobile API errors", () => {
       action: "create" as const,
       name: "Amina Banda",
       email: "staff@company.example",
+      pin: "123456",
       role: "Maintenance" as const,
     };
     invoke.mockResolvedValue({ data: [], error: null });
@@ -194,6 +195,19 @@ describe("GILNET mobile API errors", () => {
 
     expect(invoke).toHaveBeenCalledWith("gpm-mobile-api", {
       body: { action: "manage_staff", data },
+      headers: { Authorization: "Bearer test-access-token" },
+    });
+  });
+
+  it("generates and submits a six-digit temporary PIN when resetting staff access", async () => {
+    const id = "00000000-0000-4000-8000-000000000001";
+    invoke.mockResolvedValue({ data: [], error: null });
+
+    const pin = await resetStaffPin(id);
+
+    expect(pin).toMatch(/^\d{6}$/);
+    expect(invoke).toHaveBeenCalledWith("gpm-mobile-api", {
+      body: { action: "manage_staff", data: { action: "reset_pin", id, pin } },
       headers: { Authorization: "Bearer test-access-token" },
     });
   });

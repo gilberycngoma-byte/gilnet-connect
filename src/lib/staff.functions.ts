@@ -23,7 +23,7 @@ const staffDepartmentForRole: Record<StaffRole, StaffDepartment> = {
 };
 const escapeLikeValue = (value: string) => value.replace(/[\\%_]/g, "\\$&");
 
-function generateStaffPin() {
+export function generateTemporaryStaffPin() {
   const range = 1_000_000;
   const limit = Math.floor(0x1_0000_0000 / range) * range;
   let value = 0;
@@ -104,6 +104,12 @@ const manageStaffServer = createServerFn({ method: "POST" })
         throw new Error("Name, email and permission role are required.");
       }
       const isManagement = ["Admin", "Manager", "Supervisor"].includes(data.role);
+      if (!isManagement && !data.pin) {
+        throw new Error("Set a temporary six-digit PIN for this staff account.");
+      }
+      if (isManagement && data.pin) {
+        throw new Error("Management accounts use email and password, not a staff PIN.");
+      }
       const companyEmail = data.email.trim().toLowerCase();
       const authIdentifier = isManagement
         ? parseAuthIdentifier(data.loginIdentifier ?? "")
@@ -124,9 +130,8 @@ const manageStaffServer = createServerFn({ method: "POST" })
           "Management accounts must use an email address and a password of at least 8 characters.",
         );
       }
-      const staffPin = data.pin ?? generateStaffPin();
       const { data: hashedPin, error: hashError } = await supabaseAdmin.rpc("gpm_hash_staff_pin", {
-        p_pin: staffPin,
+        p_pin: isManagement ? generateTemporaryStaffPin() : data.pin!,
       });
       if (hashError || !hashedPin)
         throw new Error(hashError?.message ?? "Could not secure the staff PIN.");
@@ -142,7 +147,6 @@ const manageStaffServer = createServerFn({ method: "POST" })
           company_email: companyEmail,
           property_code: caller.property_code,
           department: data.department ?? deptForRole(data.role),
-          ...(isManagement ? {} : { initial_password: initialPassword }),
         },
       });
       if (creationError || !created.user)
@@ -210,27 +214,6 @@ const manageStaffServer = createServerFn({ method: "POST" })
           const cleanupErrors = await rollbackCreatedAccount();
           throw new Error(
             `Could not send the management account confirmation code: ${confirmationError.message}${cleanupErrors.length ? ` Account cleanup failed: ${cleanupErrors.join("; ")}` : ""}`,
-          );
-        }
-      } else {
-        const { error: setupEmailError } =
-          await supabaseAdmin.auth.resetPasswordForEmail(authEmail);
-        if (setupEmailError) {
-          const cleanupErrors = await rollbackCreatedAccount();
-          throw new Error(
-            `Could not send the staff login details: ${setupEmailError.message}${cleanupErrors.length ? ` Account cleanup failed: ${cleanupErrors.join("; ")}` : ""}`,
-          );
-        }
-        const { error: metadataCleanupError } = await supabaseAdmin.auth.admin.updateUserById(
-          userId,
-          {
-            user_metadata: { initial_password: null },
-          },
-        );
-        if (metadataCleanupError) {
-          const rollbackErrors = await rollbackCreatedAccount();
-          throw new Error(
-            `Could not remove the emailed password from account metadata. ${rollbackErrors.length ? `Account cleanup also failed: ${rollbackErrors.join("; ")}` : "The staff account was removed; retry creation."}`,
           );
         }
       }
@@ -412,7 +395,7 @@ const manageStaffServer = createServerFn({ method: "POST" })
       const isManagement = ["Admin", "Manager", "Supervisor"].includes(target.data.role);
       if (data.action === "reset_pin") {
         if (isManagement) {
-          throw new Error("A PIN reset link can only be sent for a staff account.");
+          throw new Error("Management accounts do not use staff PINs.");
         }
         const member = await supabaseAdmin
           .from("staff_members")
@@ -423,42 +406,25 @@ const manageStaffServer = createServerFn({ method: "POST" })
           .maybeSingle();
         if (member.error) throw member.error;
         if (!member.data) throw new Error("Staff account not found.");
-        const setupRequired = await supabaseAdmin
-          .from("staff_members")
-          .update({ pin_setup_required: true })
-          .eq("auth_user_id", data.id)
-          .eq("property_code", caller.property_code);
-        if (setupRequired.error) throw setupRequired.error;
-        const { data: authUser, error: authLookupError } =
-          await supabaseAdmin.auth.admin.getUserById(data.id);
-        if (authLookupError || !authUser.user?.email) {
-          const rollback = await supabaseAdmin
-            .from("staff_members")
-            .update({ pin_setup_required: member.data.pin_setup_required })
-            .eq("auth_user_id", data.id)
-            .eq("property_code", caller.property_code);
-          if (rollback.error)
-            throw new Error(
-              `Could not find the staff login email: ${authLookupError?.message ?? "email is missing"}. The PIN setup state could not be restored: ${rollback.error.message}`,
-            );
-          throw authLookupError ?? new Error("The staff account has no login email.");
+        if (!data.pin || !/^\d{6}$/.test(data.pin)) {
+          throw new Error("Set a temporary six-digit PIN for this staff account.");
         }
-        const reset = await supabaseAdmin.auth.resetPasswordForEmail(authUser.user.email, {
-          redirectTo: GILNET_AUTH_CALLBACK,
+        const { data: pinHash, error: hashError } = await supabaseAdmin.rpc("gpm_hash_staff_pin", {
+          p_pin: data.pin,
         });
-        if (reset.error) {
-          const rollback = await supabaseAdmin
-            .from("staff_members")
-            .update({ pin_setup_required: member.data.pin_setup_required })
-            .eq("auth_user_id", data.id)
-            .eq("property_code", caller.property_code);
-          if (rollback.error) {
-            throw new Error(
-              `Could not send the PIN reset link: ${reset.error.message}. The PIN setup state could not be restored: ${rollback.error.message}`,
-            );
-          }
-          throw new Error(`Could not send the PIN reset link: ${reset.error.message}`);
+        if (hashError || !pinHash) {
+          throw new Error(hashError?.message ?? "Could not secure the temporary staff PIN.");
         }
+        const reset = await supabaseAdmin
+          .from("staff_members")
+          .update({ pin_hash: pinHash, pin_setup_required: true })
+          .eq("auth_user_id", data.id)
+          .eq("property_code", caller.property_code)
+          .eq("active", true)
+          .select("auth_user_id")
+          .maybeSingle();
+        if (reset.error) throw reset.error;
+        if (!reset.data) throw new Error("Staff account not found.");
       } else {
         const { data: authUser, error: authLookupError } =
           await supabaseAdmin.auth.admin.getUserById(data.id);
@@ -613,6 +579,12 @@ export async function manageStaff({ data }: { data: ManageStaffInput }): Promise
     return invokeGpmMobileApi<User[]>({ action: "manage_staff", data });
   }
   return manageStaffServer({ data });
+}
+
+export async function resetStaffPin(id: string): Promise<string> {
+  const pin = generateTemporaryStaffPin();
+  await manageStaff({ data: { action: "reset_pin", id, pin } });
+  return pin;
 }
 
 export async function changeOwnStaffPin({ data }: { data: OwnStaffPinInput }): Promise<void> {

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { LogIn, LogOut } from "lucide-react";
 import { toast } from "sonner";
@@ -41,16 +41,14 @@ import {
   DEFAULT_REPORTING_TIME,
   defaultDepartmentForRole,
   monthWeekStarts,
+  SHIFT_WINDOWS,
   WEEKDAY_NAMES,
   workedHours,
+  type MonthlyShiftDayPlan,
 } from "@/lib/attendance-rules";
 import { STAFF_DEPARTMENTS } from "@/lib/types";
 
 const ALL_DEPARTMENTS = "all";
-
-function isMonthlyShift(value: string): value is AttendanceShiftPattern {
-  return value === "Morning" || value === "Afternoon" || value === "Night";
-}
 
 function weekDayLabel(weekStart: string, dayIndex: number) {
   const dayName = WEEKDAY_NAMES[dayIndex];
@@ -155,23 +153,53 @@ export function AttendancePanel() {
   const reportedCount = data?.canManage
     ? visibleRows.filter(({ attendance }) => attendance?.check_in).length
     : null;
-  const [selectedStaffId, setSelectedStaffId] = useState(staffId);
   const [month, setMonth] = useState(() => {
     const now = new Date();
     return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
   });
+  const [selectedScheduleDepartment, setSelectedScheduleDepartment] = useState("");
+  const [selectedScheduleWeek, setSelectedScheduleWeek] = useState(0);
   const [monthlyShiftSelections, setMonthlyShiftSelections] = useState<
-    Record<
-      string,
-      { shift_pattern: AttendanceShiftPattern | "mixed" | ""; off_day_indices: number[] }
-    >
+    Record<string, MonthlyShiftDayPlan>
   >({});
   const [savingMonth, setSavingMonth] = useState(false);
   const weeks = monthWeekStarts(month);
-  const scheduleStaffId = data?.canManageShifts ? selectedStaffId : attendanceStaffId;
+  const scheduleStaffId = attendanceStaffId;
+  const scheduleDepartments = data?.canManageShifts
+    ? STAFF_DEPARTMENTS.filter(
+        (department) =>
+          scheduleRoster.some((member) => member.department === department) ||
+          department === "Front Office" ||
+          department === "Housekeeping" ||
+          department === "Food and Beverage" ||
+          department === "Maintenance" ||
+          department === "Security",
+      )
+    : [...new Set(scheduleRoster.map((member) => member.department))].sort((a, b) =>
+        a.localeCompare(b),
+      );
+  const departmentLabel = (department: string) =>
+    department === "Front Office"
+      ? "Front Desk"
+      : department === "Food and Beverage"
+        ? "F&B"
+        : department;
+  const scheduleDepartment = scheduleDepartments.includes(selectedScheduleDepartment)
+    ? selectedScheduleDepartment
+    : (scheduleDepartments[0] ?? "");
+  const scheduleDepartmentStaff = scheduleRoster.filter(
+    (member) => member.department === scheduleDepartment,
+  );
+  const visibleWeek = weeks[Math.min(selectedScheduleWeek, Math.max(weeks.length - 1, 0))];
   const monthlyQuery = useQuery({
-    queryKey: ["staff-monthly-shifts", month, scheduleStaffId],
-    enabled: !!scheduleStaffId && weeks.length > 0,
+    queryKey: [
+      "staff-monthly-shifts",
+      month,
+      data?.canManageShifts ? "all-staff" : scheduleStaffId,
+    ],
+    enabled:
+      weeks.length > 0 &&
+      (!!scheduleStaffId || (data?.canManageShifts === true && scheduleRoster.length > 0)),
     queryFn: async () => {
       const assignments = await Promise.all(
         weeks.map(({ week_start }) => listWeeklyShiftAssignments({ data: { week_start } })),
@@ -179,68 +207,100 @@ export function AttendancePanel() {
       return assignments.flat();
     },
   });
-  const selectedMonthlyWeeks = weeks.map((week) => {
-    const savedDays =
-      monthlyQuery.data?.filter(
-        (assignment) =>
-          assignment.staff_user_id === scheduleStaffId && assignment.week_start === week.week_start,
-      ) ?? [];
-    const savedPatterns = new Set(
-      savedDays.flatMap((assignment) =>
-        assignment.shift_pattern === "Off" ? [] : [assignment.shift_pattern],
+  const savedAssignmentMap = useMemo(
+    () =>
+      new Map(
+        (monthlyQuery.data ?? []).map((assignment) => [
+          `${assignment.staff_user_id}:${assignment.week_start}:${assignment.day_index}`,
+          assignment,
+        ]),
       ),
+    [monthlyQuery.data],
+  );
+  const getRosterDay = (staffUserId: string, weekStart: string, dayIndex: number) => {
+    const key = `${staffUserId}:${weekStart}:${dayIndex}`;
+    const saved = savedAssignmentMap.get(key);
+    return (
+      monthlyShiftSelections[key] ??
+      (saved
+        ? {
+            shift_pattern: saved.shift_pattern,
+            day_status: saved.day_status ?? (saved.shift_pattern === "Off" ? "Off" : "Scheduled"),
+          }
+        : { shift_pattern: "Morning", day_status: "Scheduled" })
     );
-    const savedPattern =
-      savedDays.length === 0
-        ? ""
-        : savedPatterns.size > 1
-          ? "mixed"
-          : ([...savedPatterns][0] ?? "Morning");
-    const savedOffDays = savedDays
-      .filter((assignment) => assignment.shift_pattern === "Off")
-      .map((assignment) => assignment.day_index)
-      .sort((left, right) => left - right);
-    const key = `${scheduleStaffId}:${week.week_start}`;
-    const selection = monthlyShiftSelections[key];
-    return {
-      ...week,
-      key,
-      shift_pattern: selection?.shift_pattern ?? savedPattern,
-      off_day_indices: selection?.off_day_indices ?? savedOffDays,
-      has_saved_schedule: savedDays.length > 0,
-    };
-  });
-  const saveMonth = async () => {
-    const plannedWeeks: Array<{
-      week_start: string;
-      shift_pattern: AttendanceShiftPattern;
-      off_day_indices: number[];
-    }> = [];
-    for (const week of selectedMonthlyWeeks) {
-      if (!isMonthlyShift(week.shift_pattern)) {
-        toast.error("Choose one working shift for every week in this month.");
-        return;
-      }
-      if (!week.off_day_indices.length) {
-        toast.error("Select one or more rest days for every week in this month.");
-        return;
-      }
-      plannedWeeks.push({
-        week_start: week.week_start,
-        shift_pattern: week.shift_pattern,
-        off_day_indices: week.off_day_indices,
-      });
+  };
+  const scheduleSelection = (value: string): MonthlyShiftDayPlan => {
+    if (value === "Morning" || value === "Afternoon" || value === "Night") {
+      return { shift_pattern: value, day_status: "Scheduled" };
     }
-    if (!scheduleStaffId || !plannedWeeks.length) return;
+    if (value === "Sick" || value === "Leave") {
+      return { shift_pattern: "Off", day_status: value };
+    }
+    return { shift_pattern: "Off", day_status: "Off" };
+  };
+  const setRosterDay = (
+    staffUserId: string,
+    weekStart: string,
+    dayIndex: number,
+    value: string,
+  ) => {
+    const selection = scheduleSelection(value);
+    const key = `${staffUserId}:${weekStart}:${dayIndex}`;
+    setMonthlyShiftSelections((current) => ({ ...current, [key]: selection }));
+    if (scheduleDepartment !== "Front Office" || !["Morning", "Night"].includes(value)) return;
+    const partner = scheduleDepartmentStaff.find((member) => member.id !== staffUserId);
+    if (!partner) return;
+    const partnerSelection = scheduleSelection(value === "Morning" ? "Night" : "Morning");
+    const partnerKey = `${partner.id}:${weekStart}:${dayIndex}`;
+    setMonthlyShiftSelections((current) => ({
+      ...current,
+      [key]: selection,
+      [partnerKey]: partnerSelection,
+    }));
+  };
+  const applyRosterWeek = (staffUserId: string, value: string) => {
+    if (!visibleWeek) return;
+    const selection = scheduleSelection(value);
+    const nextSelections: Record<string, MonthlyShiftDayPlan> = {};
+    for (let dayIndex = 0; dayIndex < 7; dayIndex += 1) {
+      nextSelections[`${staffUserId}:${visibleWeek.week_start}:${dayIndex}`] = selection;
+    }
+    const partner =
+      scheduleDepartment === "Front Office" && ["Morning", "Night"].includes(value)
+        ? scheduleDepartmentStaff.find((member) => member.id !== staffUserId)
+        : undefined;
+    if (partner) {
+      const partnerSelection = scheduleSelection(value === "Morning" ? "Night" : "Morning");
+      for (let dayIndex = 0; dayIndex < 7; dayIndex += 1) {
+        nextSelections[`${partner.id}:${visibleWeek.week_start}:${dayIndex}`] = partnerSelection;
+      }
+    }
+    setMonthlyShiftSelections((current) => ({ ...current, ...nextSelections }));
+  };
+  const saveMonth = async () => {
+    if (!scheduleRoster.length || !weeks.length) return;
     setSavingMonth(true);
     try {
-      await saveMonthlyWeeklyShiftPlan({
-        data: {
-          staff_user_id: scheduleStaffId,
-          weeks: plannedWeeks,
-        },
-      });
+      await Promise.all(
+        scheduleRoster.map((member) =>
+          saveMonthlyWeeklyShiftPlan({
+            data: {
+              staff_user_id: member.id,
+              weeks: weeks.map((week) => ({
+                week_start: week.week_start,
+                shift_pattern: "Morning",
+                off_day_indices: [],
+                day_assignments: WEEKDAY_NAMES.map((_, dayIndex) =>
+                  getRosterDay(member.id, week.week_start, dayIndex),
+                ),
+              })),
+            },
+          }),
+        ),
+      );
       await monthlyQuery.refetch();
+      setMonthlyShiftSelections({});
       toast.success("Monthly shifts and rest days saved.");
     } catch (cause) {
       toast.error(cause instanceof Error ? cause.message : "Could not save monthly shift plan.");
@@ -441,45 +501,26 @@ export function AttendancePanel() {
         className="space-y-3"
       >
         <AccordionItem value="weekly-shift" className="rounded-2xl border border-brand-border px-4">
-          <AccordionTrigger className="text-left">
-            Monthly shifts and rest days · {month}
-          </AccordionTrigger>
+          <AccordionTrigger className="text-left">Monthly staff roster · {month}</AccordionTrigger>
           <AccordionContent>
             <section className="rounded-xl border border-brand-border bg-card p-4">
               <div className="flex flex-wrap items-end justify-between gap-3">
                 <div>
                   <h2 className="font-bold">
                     {data?.canManageShifts
-                      ? "Allocate monthly shifts and rest days"
-                      : "Your monthly shifts and rest days"}
+                      ? "Allocate the monthly staff roster"
+                      : "Your monthly shift roster"}
                   </h2>
                   <p className="mt-1 text-xs text-muted-foreground">
                     {data?.canManageShifts
-                      ? "Choose each week's shift and select any number of rest days. Save once for the month."
-                      : "Your scheduled shifts and rest days are listed by week below."}
+                      ? "Choose a department and week, assign each day, then save the month."
+                      : "Your scheduled shifts and days off are listed by week below."}
                   </p>
                   <p className="mt-1 text-xs text-muted-foreground">
                     Morning 07:00–17:00 · Afternoon 14:00–22:00 · Night 17:00–07:00 next day
                   </p>
                 </div>
                 <div className="flex flex-wrap items-end gap-2">
-                  {data?.canManageShifts && (
-                    <Select value={selectedStaffId} onValueChange={setSelectedStaffId}>
-                      <SelectTrigger
-                        aria-label="Staff member for monthly shift plan"
-                        className="w-52"
-                      >
-                        <SelectValue placeholder="Select staff" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {scheduleRoster.map((member) => (
-                          <SelectItem key={member.id} value={member.id}>
-                            {member.name}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  )}
                   <Input
                     type="month"
                     aria-label="Schedule month"
@@ -494,115 +535,208 @@ export function AttendancePanel() {
                   Could not load the saved monthly shifts. {monthlyQuery.error.message}
                 </p>
               )}
-              <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                {selectedMonthlyWeeks.map((week, index) => (
-                  <div key={week.week_start} className="rounded-xl border border-brand-border p-3">
-                    <p className="text-sm font-semibold">Week {index + 1}</p>
-                    <p className="mt-1 text-xs text-muted-foreground">{week.label}</p>
-                    {data?.canManageShifts ? (
-                      <>
-                        <Select
-                          value={week.shift_pattern}
-                          onValueChange={(value) => {
-                            if (value === "Morning" || value === "Afternoon" || value === "Night") {
-                              setMonthlyShiftSelections((current) => ({
-                                ...current,
-                                [week.key]: {
-                                  shift_pattern: value,
-                                  off_day_indices: week.off_day_indices,
-                                },
-                              }));
-                            }
-                          }}
-                        >
-                          <SelectTrigger
-                            aria-label={`Working shift for week ${index + 1}`}
-                            className="mt-3"
-                          >
-                            <SelectValue placeholder="Choose a working shift" />
-                          </SelectTrigger>
-                          <SelectContent>
-                            {week.shift_pattern === "mixed" && (
-                              <SelectItem value="mixed">Existing daily shifts differ</SelectItem>
-                            )}
-                            <SelectItem value="Morning">Morning · 07–17</SelectItem>
-                            <SelectItem value="Afternoon">Afternoon · 14–22</SelectItem>
-                            <SelectItem value="Night">Night · 17–07</SelectItem>
-                          </SelectContent>
-                        </Select>
-                        <div className="mt-3 grid grid-cols-2 gap-2">
-                          {WEEKDAY_NAMES.map((day, dayIndex) => {
-                            const isRestDay = week.off_day_indices.includes(dayIndex);
-                            const label = weekDayLabel(week.week_start, dayIndex);
-                            return (
-                              <Button
-                                key={day}
-                                type="button"
-                                variant={isRestDay ? "secondary" : "outline"}
-                                aria-pressed={isRestDay}
-                                aria-label={`${label} rest day`}
-                                className={`justify-start ${isRestDay ? "border-amber-400 bg-amber-100 text-amber-950 dark:bg-amber-950 dark:text-amber-50" : ""}`}
-                                onClick={() => {
-                                  const offDayIndices = isRestDay
-                                    ? week.off_day_indices.filter((item) => item !== dayIndex)
-                                    : [...week.off_day_indices, dayIndex].sort(
-                                        (left, right) => left - right,
-                                      );
-                                  setMonthlyShiftSelections((current) => ({
-                                    ...current,
-                                    [week.key]: {
-                                      shift_pattern: week.shift_pattern,
-                                      off_day_indices: offDayIndices,
-                                    },
-                                  }));
-                                }}
-                              >
-                                {label} · {isRestDay ? "Rest" : "Work"}
-                              </Button>
-                            );
-                          })}
-                        </div>
-                      </>
-                    ) : (
-                      <p className="mt-3 text-sm">
-                        Shift:{" "}
-                        {week.off_day_indices.length === 7
-                          ? "Off all week"
-                          : isMonthlyShift(week.shift_pattern)
-                            ? week.shift_pattern
-                            : week.has_saved_schedule
-                              ? "Mixed"
-                              : "Not scheduled"}
-                      </p>
-                    )}
-                    <p className="mt-3 text-sm font-medium">
-                      Rest days:{" "}
-                      {week.off_day_indices.length
-                        ? week.off_day_indices
-                            .map((dayIndex) => weekDayLabel(week.week_start, dayIndex))
-                            .join(", ")
-                        : week.has_saved_schedule
-                          ? "None assigned"
-                          : "Not scheduled yet"}
-                    </p>
-                  </div>
-                ))}
-              </div>
-              {data?.canManageShifts && (
-                <Button
-                  className="mt-4"
-                  disabled={
-                    savingMonth ||
-                    monthlyQuery.isPending ||
-                    !scheduleStaffId ||
-                    selectedMonthlyWeeks.some(
-                      (week) => !isMonthlyShift(week.shift_pattern) || !week.off_day_indices.length,
-                    )
-                  }
-                  onClick={() => void saveMonth()}
+              {data?.canManageShifts && scheduleDepartments.length > 0 && (
+                <div
+                  className="mt-4 flex gap-2 overflow-x-auto pb-2"
+                  role="tablist"
+                  aria-label="Staff departments"
                 >
-                  {savingMonth ? "Saving month…" : `Save ${month} shift plan`}
-                </Button>
+                  {scheduleDepartments.map((item) => (
+                    <Button
+                      key={item}
+                      type="button"
+                      role="tab"
+                      aria-selected={scheduleDepartment === item}
+                      variant={scheduleDepartment === item ? "default" : "outline"}
+                      className="shrink-0 rounded-full"
+                      onClick={() => setSelectedScheduleDepartment(item)}
+                    >
+                      {departmentLabel(item)} (
+                      {scheduleRoster.filter((member) => member.department === item).length})
+                    </Button>
+                  ))}
+                </div>
+              )}
+              {weeks.length > 0 && (
+                <div
+                  className="mt-3 flex gap-2 overflow-x-auto pb-2"
+                  role="tablist"
+                  aria-label="Roster weeks"
+                >
+                  {weeks.map((week, index) => (
+                    <Button
+                      key={week.week_start}
+                      type="button"
+                      role="tab"
+                      aria-selected={Math.min(selectedScheduleWeek, weeks.length - 1) === index}
+                      variant={
+                        Math.min(selectedScheduleWeek, weeks.length - 1) === index
+                          ? "default"
+                          : "outline"
+                      }
+                      className="shrink-0"
+                      onClick={() => setSelectedScheduleWeek(index)}
+                    >
+                      Week {index + 1}{" "}
+                      <span className="ml-1 text-xs font-normal">{week.label}</span>
+                    </Button>
+                  ))}
+                </div>
+              )}
+              {visibleWeek && monthlyQuery.isPending ? (
+                <p className="mt-4 text-sm text-muted-foreground">Loading saved roster…</p>
+              ) : visibleWeek && scheduleDepartmentStaff.length > 0 ? (
+                <div className="mt-3 grid gap-3 xl:grid-cols-2">
+                  {scheduleDepartmentStaff.map((member) => {
+                    const counts = new Map<string, number>();
+                    const weekDays = WEEKDAY_NAMES.map((_, dayIndex) => {
+                      const assignment = getRosterDay(member.id, visibleWeek.week_start, dayIndex);
+                      const label =
+                        assignment.day_status === "Scheduled"
+                          ? assignment.shift_pattern
+                          : assignment.day_status;
+                      counts.set(label, (counts.get(label) ?? 0) + 1);
+                      return {
+                        assignment,
+                        dayIndex,
+                        label: weekDayLabel(visibleWeek.week_start, dayIndex),
+                      };
+                    });
+                    return (
+                      <article
+                        key={member.id}
+                        className="rounded-2xl border border-brand-border bg-brand-soft/40 p-3 sm:p-4"
+                      >
+                        <header className="flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <h3 className="font-bold">{member.name}</h3>
+                            <p className="text-xs text-muted-foreground">
+                              {member.department} · Week{" "}
+                              {Math.min(selectedScheduleWeek, weeks.length - 1) + 1} ·{" "}
+                              {visibleWeek.label}
+                            </p>
+                          </div>
+                          <span className="text-xs text-muted-foreground">{member.role}</span>
+                        </header>
+                        {data?.canManageShifts && (
+                          <div className="mt-3 flex flex-wrap gap-1.5">
+                            {["Morning", "Afternoon", "Night", "Sick", "Leave"].map((shift) => (
+                              <Button
+                                key={shift}
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                onClick={() => applyRosterWeek(member.id, shift)}
+                              >
+                                {shift === "Morning"
+                                  ? "All week: Morning"
+                                  : shift === "Afternoon"
+                                    ? "All week: Afternoon"
+                                    : shift === "Night"
+                                      ? "All week: Night"
+                                      : `All week: ${shift}`}
+                              </Button>
+                            ))}
+                          </div>
+                        )}
+                        {data?.canManageShifts && (
+                          <p className="mt-2 text-xs text-muted-foreground">
+                            Set days off in each day&apos;s selector below. An off day applies only
+                            to that date.
+                          </p>
+                        )}
+                        <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4 xl:grid-cols-4 2xl:grid-cols-7">
+                          {weekDays.map(({ assignment, dayIndex, label }) => (
+                            <label
+                              key={dayIndex}
+                              className={`grid gap-1 rounded-xl border bg-background p-2 text-xs ${
+                                assignment.day_status === "Sick"
+                                  ? "border-red-400"
+                                  : assignment.day_status === "Leave"
+                                    ? "border-amber-400"
+                                    : assignment.day_status === "Off"
+                                      ? "border-dashed"
+                                      : assignment.shift_pattern === "Morning"
+                                        ? "border-emerald-500/60"
+                                        : assignment.shift_pattern === "Afternoon"
+                                          ? "border-sky-500/60"
+                                          : "border-violet-500/60"
+                              }`}
+                            >
+                              <span className="font-semibold">{label}</span>
+                              {data?.canManageShifts ? (
+                                <select
+                                  aria-label={`${member.name} ${label} shift`}
+                                  className="h-9 min-w-0 rounded-md border bg-background px-2 text-xs"
+                                  value={
+                                    assignment.day_status === "Scheduled"
+                                      ? assignment.shift_pattern
+                                      : assignment.day_status
+                                  }
+                                  onChange={(event) =>
+                                    setRosterDay(
+                                      member.id,
+                                      visibleWeek.week_start,
+                                      dayIndex,
+                                      event.currentTarget.value,
+                                    )
+                                  }
+                                >
+                                  <option value="Morning">Morning · 07–17</option>
+                                  <option value="Afternoon">Afternoon · 14–22</option>
+                                  <option value="Night">Night · 17–07</option>
+                                  <option value="Off">Day off</option>
+                                  <option value="Sick">Sick</option>
+                                  <option value="Leave">Leave</option>
+                                </select>
+                              ) : (
+                                <span>
+                                  {assignment.day_status === "Scheduled"
+                                    ? assignment.shift_pattern === "Off"
+                                      ? assignment.day_status
+                                      : `${assignment.shift_pattern} · ${SHIFT_WINDOWS[assignment.shift_pattern].start}–${SHIFT_WINDOWS[assignment.shift_pattern].end}`
+                                    : assignment.day_status}
+                                </span>
+                              )}
+                            </label>
+                          ))}
+                        </div>
+                        <div className="mt-3 flex flex-wrap gap-1.5">
+                          {[...counts.entries()].map(([label, count]) => (
+                            <span
+                              key={label}
+                              className="rounded-full border bg-background px-2.5 py-1 text-xs"
+                            >
+                              {label}: <strong>{count}</strong>
+                            </span>
+                          ))}
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
+              ) : (
+                <p className="mt-4 rounded-xl border border-dashed p-6 text-center text-sm text-muted-foreground">
+                  {data?.canManageShifts
+                    ? "No active staff are listed for this department."
+                    : "No roster is available for this week."}
+                </p>
+              )}
+              {data?.canManageShifts && scheduleRoster.length > 0 && (
+                <div className="sticky bottom-3 z-10 mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-card/95 p-3 shadow-lg backdrop-blur">
+                  <span className="text-sm text-muted-foreground">
+                    {Object.keys(monthlyShiftSelections).length
+                      ? `${Object.keys(monthlyShiftSelections).length} daily changes not saved`
+                      : "Roster changes save for all departments"}
+                  </span>
+                  <Button
+                    type="button"
+                    disabled={savingMonth || monthlyQuery.isPending || !!monthlyQuery.error}
+                    onClick={() => void saveMonth()}
+                  >
+                    {savingMonth ? "Saving month…" : `Save ${month} roster`}
+                  </Button>
+                </div>
               )}
             </section>
           </AccordionContent>

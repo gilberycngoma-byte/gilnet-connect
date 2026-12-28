@@ -60,6 +60,40 @@ describe("attendance rules", () => {
       }),
     ).toThrow("Choose one or more valid rest days for every week.");
   });
+  it("keeps off, sick and leave statuses distinct in a day-by-day roster", () => {
+    const plan = expandWeeklyShiftPlan({
+      week_start: "2026-12-07",
+      shift_pattern: "Morning",
+      off_day_indices: [],
+      day_assignments: [
+        { shift_pattern: "Morning", day_status: "Scheduled" },
+        { shift_pattern: "Afternoon", day_status: "Scheduled" },
+        { shift_pattern: "Night", day_status: "Scheduled" },
+        { shift_pattern: "Off", day_status: "Off" },
+        { shift_pattern: "Off", day_status: "Sick" },
+        { shift_pattern: "Off", day_status: "Leave" },
+        { shift_pattern: "Morning", day_status: "Scheduled" },
+      ],
+    });
+
+    expect(plan.map(({ shift_pattern, day_status }) => [shift_pattern, day_status])).toEqual([
+      ["Morning", "Scheduled"],
+      ["Afternoon", "Scheduled"],
+      ["Night", "Scheduled"],
+      ["Off", "Off"],
+      ["Off", "Sick"],
+      ["Off", "Leave"],
+      ["Morning", "Scheduled"],
+    ]);
+    expect(() =>
+      expandWeeklyShiftPlan({
+        week_start: "2026-12-07",
+        shift_pattern: "Morning",
+        off_day_indices: [],
+        day_assignments: [{ shift_pattern: "Off", day_status: "Scheduled" }],
+      }),
+    ).toThrow("Choose a valid shift or status for each day.");
+  });
   it("uses Lusaka local date and time independent of device timezone", () => {
     expect(lusakaParts("2026-11-14T05:05:00Z")).toEqual({
       date: "2026-11-14",

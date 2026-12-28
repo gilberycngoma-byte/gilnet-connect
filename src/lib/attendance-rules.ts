@@ -18,13 +18,45 @@ export const WEEKDAY_NAMES = [
 ] as const;
 
 export type PlannedShiftPattern = keyof typeof SHIFT_WINDOWS | "Off";
+export type RosterDayStatus = "Scheduled" | "Off" | "Sick" | "Leave";
+export type MonthlyShiftDayPlan = {
+  shift_pattern: PlannedShiftPattern;
+  day_status: RosterDayStatus;
+};
 export type MonthlyShiftWeekPlan = {
   week_start: string;
   shift_pattern: keyof typeof SHIFT_WINDOWS;
   off_day_indices: number[];
+  day_assignments?: MonthlyShiftDayPlan[];
 };
 
 export function expandWeeklyShiftPlan(plan: MonthlyShiftWeekPlan) {
+  if (plan.day_assignments) {
+    if (
+      plan.day_assignments.length !== 7 ||
+      plan.day_assignments.some(({ shift_pattern, day_status }) => {
+        if (!["Morning", "Afternoon", "Night", "Off"].includes(shift_pattern)) return true;
+        if (!["Scheduled", "Off", "Sick", "Leave"].includes(day_status)) return true;
+        return day_status === "Scheduled" ? shift_pattern === "Off" : shift_pattern !== "Off";
+      })
+    ) {
+      throw new Error("Choose a valid shift or status for each day.");
+    }
+
+    return plan.day_assignments.map(({ shift_pattern, day_status }, day_index) => {
+      const window =
+        shift_pattern === "Off" ? { start: "00:00", end: "00:00" } : SHIFT_WINDOWS[shift_pattern];
+      return {
+        week_start: plan.week_start,
+        day_index,
+        shift_pattern,
+        day_status,
+        start_time: window.start,
+        end_time: window.end,
+      };
+    });
+  }
+
   const offDays = new Set(plan.off_day_indices);
   if (
     !plan.off_day_indices.length ||
@@ -42,6 +74,7 @@ export function expandWeeklyShiftPlan(plan: MonthlyShiftWeekPlan) {
       week_start: plan.week_start,
       day_index,
       shift_pattern,
+      day_status: shift_pattern === "Off" ? "Off" : "Scheduled",
       start_time: window.start,
       end_time: window.end,
     };

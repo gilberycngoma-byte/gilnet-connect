@@ -15,8 +15,7 @@ const lockPath = path.join(root, "package-lock.json");
 const versionPath = path.join(root, "src", "lib", "version.ts");
 const appVersionPath = path.join(root, "src", "version.js");
 const manifestPath = path.join(root, "public", "version.json");
-const installerBaseUrl =
-  "https://qyawsbiipskhpstnemno.supabase.co/storage/v1/object/public/installers";
+const releaseBaseUrl = "https://github.com/gilberycngoma-byte/gilnet-connect/releases/download";
 const packageJson = JSON.parse(await readFile(packagePath, "utf8"));
 const currentVersion = packageJson.version;
 const packageLock = JSON.parse(await readFile(lockPath, "utf8"));
@@ -60,8 +59,8 @@ packageLock.packages[""].version = version;
 manifest.latestStable = version;
 manifest.releaseNotes = releaseNotes;
 manifest.forced = false;
-manifest.publicUrl = `${installerBaseUrl}/GILNET-GPM-CONNECT-${version}-Setup.exe`;
-manifest.apkUrl = `${installerBaseUrl}/GILNET-GPM-CONNECT.apk`;
+manifest.publicUrl = `${releaseBaseUrl}/v${version}/GILNET-GPM-CONNECT-${version}-Setup.exe`;
+manifest.apkUrl = `${releaseBaseUrl}/v${version}/gilnet-gpm.apk`;
 
 const nextVersionSource = versionSource.replace(
   /BUILD_DATE = "\d{4}-\d{2}-\d{2}"/,

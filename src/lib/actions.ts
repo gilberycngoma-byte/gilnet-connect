@@ -2122,6 +2122,16 @@ export function refundCancelledStay(
   if (!reservation) throw new Error("Stay not found; refresh and try again.");
   if (reservation.status !== "Cancelled")
     throw new Error("Refunds are available only for cancelled stays.");
+  const payments = read<PaymentRecord[]>(keys.payments(session.property_code), []);
+  if (
+    reservation.group_id ||
+    payments.some(
+      (payment) =>
+        payment.reservation_ids?.includes(reservationId) ||
+        (payment.group_id && payment.reservation_id === reservationId),
+    )
+  )
+    throw new Error("Group booking refunds require individual payment allocations.");
   assertFinancialDateOpen(session.property_code);
 
   const paid =
@@ -2132,8 +2142,6 @@ export function refundCancelledStay(
     throw new Error(
       `The refundable ${billingParty.toLowerCase()} payment balance is ${money(paid)}.`,
     );
-
-  const payments = read<PaymentRecord[]>(keys.payments(session.property_code), []);
 
   const guestPaidAfter =
     billingParty === "Guest"

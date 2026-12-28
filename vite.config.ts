@@ -26,6 +26,7 @@ function offlinePrecachePlugin(
   supabaseConfig: { url?: string; publishableKey?: string },
   appVersion: string,
   buildId: string,
+  windowsUpdateFeedUrl: string,
 ): Plugin {
   return {
     name: "gilnet-offline-precache",
@@ -55,6 +56,9 @@ function offlinePrecachePlugin(
           latestStable: appVersion,
           releaseNotes: "",
           buildId,
+          windowsUpdateFeedUrl,
+          windowsInstallerUrl: `https://github.com/gilberycngoma-byte/gilnet-connect/releases/download/v${appVersion}/GILNET-GPM-CONNECT-${appVersion}-Setup.exe`,
+          androidInstallerUrl: `https://github.com/gilberycngoma-byte/gilnet-connect/releases/download/v${appVersion}/gilnet-gpm.apk`,
         }),
         "utf8",
       );
@@ -95,7 +99,21 @@ export default defineConfig(({ mode }) => {
   const serverEnv = loadEnv(mode, process.cwd(), "SUPABASE_");
   const packageJson = JSON.parse(
     readFileSync(fileURLToPath(new URL("./package.json", import.meta.url)), "utf8"),
-  ) as { version: string };
+  ) as {
+    version: string;
+    build?: { publish?: { url?: string } };
+  };
+  const configuredUpdateFeedUrl = packageJson.build?.publish?.url;
+  if (!configuredUpdateFeedUrl) {
+    throw new Error("The Windows desktop update feed URL is missing from package.json.");
+  }
+  const windowsUpdateFeed = new URL(configuredUpdateFeedUrl);
+  if (windowsUpdateFeed.protocol !== "https:") {
+    throw new Error("The Windows desktop update feed must use HTTPS.");
+  }
+  if (!windowsUpdateFeed.pathname.endsWith("/")) {
+    windowsUpdateFeed.pathname += "/";
+  }
   const buildId =
     process.env["VERCEL_GIT_COMMIT_SHA"] ||
     process.env["VERCEL_DEPLOYMENT_ID"] ||
@@ -134,6 +152,7 @@ export default defineConfig(({ mode }) => {
         },
         packageJson.version,
         buildId,
+        windowsUpdateFeed.href,
       ),
     ],
     ...(androidCompatibilityBuild

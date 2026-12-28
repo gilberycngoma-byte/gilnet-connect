@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { MessageCircle, RefreshCw, Send, ShieldCheck } from "lucide-react";
 import { toast } from "sonner";
 import { AppShell } from "@/components/gpm/AppShell";
+import { ExpandableText } from "@/components/ui/expandable-text";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -648,7 +649,7 @@ function WhatsAppPage() {
                       key={item.provider_message_id}
                       className={`max-w-[85%] rounded-2xl px-3 py-2 text-sm ${item.direction === "outbound" ? "ml-auto bg-primary text-primary-foreground" : "bg-muted"}`}
                     >
-                      <p className="whitespace-pre-wrap break-words">{item.body}</p>
+                      <ExpandableText text={item.body} />
                       <p className="mt-1 text-right text-[10px] opacity-70">
                         {new Date(item.created_at).toLocaleTimeString()} · {item.status}
                       </p>

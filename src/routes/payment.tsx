@@ -29,6 +29,7 @@ export const Route = createFileRoute("/payment")({
 
 export function PaymentPage() {
   const session = useSession();
+  const canManageSubscription = session?.role === "Admin" || session?.role === "property_admin";
   const [data, setData] = useState<PropertySubscriptionData | null>(null);
   const [selectedPlanId, setSelectedPlanId] = useState("");
   const [checkoutStep, setCheckoutStep] = useState(false);
@@ -74,7 +75,7 @@ export function PaymentPage() {
   }, [loadPlans]);
 
   const savePlan = async () => {
-    if (session?.role !== "Admin" || !selectedPlanId) return;
+    if (!canManageSubscription || !selectedPlanId) return;
     setSaving(true);
     setError("");
     setStatusMessage("");
@@ -312,7 +313,7 @@ export function PaymentPage() {
                 {data && (
                   <p className="mt-4 text-sm">
                     <span className="font-semibold">{data.property.name}</span>
-                    {session?.role === "Admin" &&
+                    {canManageSubscription &&
                       (data.property.billingEmail || data.property.billingPhone) && (
                         <span className="text-muted-foreground">
                           {" · "}
@@ -343,7 +344,7 @@ export function PaymentPage() {
                   </p>
                 )}
 
-                {data && session?.role === "Admin" && (
+                {data && canManageSubscription && (
                   <section className="space-y-3 rounded-2xl border border-brand-border bg-background p-4">
                     <div>
                       <h3 className="font-semibold">Subscription billing contact</h3>
@@ -397,7 +398,7 @@ export function PaymentPage() {
                   <p className="py-6 text-center text-sm text-muted-foreground">
                     Loading property subscription…
                   </p>
-                ) : session?.role !== "Admin" ? (
+                ) : !canManageSubscription ? (
                   <div className="space-y-4 rounded-2xl border border-brand-border bg-background p-5">
                     <h3 className="font-semibold">Subscription status</h3>
                     <p className="text-sm text-muted-foreground">

@@ -8,6 +8,7 @@ import {
   UtensilsCrossed,
 } from "lucide-react";
 import { AppShell } from "@/components/gpm/AppShell";
+import { ExpandableText } from "@/components/ui/expandable-text";
 import { Input } from "@/components/ui/input";
 import { useSession } from "@/lib/auth";
 import { keys, useStored } from "@/lib/db";
@@ -96,7 +97,7 @@ function PaymentLedgerSection({
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0">
                 <p className="text-xs text-muted-foreground">{dateTime(payment.date)}</p>
-                <p className="mt-1 break-words text-sm font-semibold">{payment.purpose}</p>
+                <ExpandableText text={payment.purpose} className="mt-1 text-sm font-semibold" />
               </div>
               <p className="shrink-0 whitespace-nowrap text-sm font-bold">
                 {money(payment.amount)}
@@ -144,7 +145,7 @@ function PaymentLedgerSection({
                     <td className="px-4 py-3">{payment.department}</td>
                     <td className="px-4 py-3">{payment.staff}</td>
                     <td className="max-w-sm px-4 py-3">
-                      {payment.purpose}
+                      <ExpandableText text={payment.purpose} className="text-sm" />
                       {payment.order_date && (
                         <p className="mt-1 text-xs text-muted-foreground">
                           Order / stay date: {payment.order_date}
@@ -158,7 +159,7 @@ function PaymentLedgerSection({
                 ) : (
                   <>
                     <td className="max-w-sm px-4 py-3">
-                      {payment.purpose}
+                      <ExpandableText text={payment.purpose} className="text-sm" />
                       {payment.order_date && (
                         <p className="mt-1 text-xs text-muted-foreground">
                           Order / stay date: {payment.order_date}

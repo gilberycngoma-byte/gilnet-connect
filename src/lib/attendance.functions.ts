@@ -8,6 +8,7 @@ import {
   expandWeeklyShiftPlan,
   lusakaParts,
   SHIFT_WINDOWS,
+  type RosterDayStatus,
   type MonthlyShiftWeekPlan,
 } from "./attendance-rules";
 import { z } from "zod";
@@ -107,6 +108,7 @@ export type WeeklyShiftAssignment = {
   week_start: string;
   day_index: number;
   shift_pattern: AttendanceShiftPattern | "Off";
+  day_status: RosterDayStatus;
   start_time: string;
   end_time: string;
 };
@@ -427,6 +429,7 @@ const weeklyAssignmentSchema = z.object({
   week_start: DATE,
   day_index: z.number().int().min(0).max(6),
   shift_pattern: z.enum(["Morning", "Afternoon", "Night", "Off"]),
+  day_status: z.enum(["Scheduled", "Off", "Sick", "Leave"]).optional(),
   start_time: TIME,
   end_time: TIME,
 });
@@ -438,7 +441,9 @@ const listWeeklyShiftsServer = createServerFn({ method: "GET" })
     const caller = await getCaller(context.supabase, context.userId);
     let query = context.supabase
       .from("staff_shift_assignments")
-      .select("staff_user_id, week_start, day_index, shift_pattern, start_time, end_time")
+      .select(
+        "staff_user_id, week_start, day_index, shift_pattern, day_status, start_time, end_time",
+      )
       .eq("property_code", caller.property_code)
       .eq("week_start", data.week_start);
     if (!SCHEDULE_MANAGERS.includes(caller.role)) {
@@ -474,6 +479,7 @@ const saveWeeklyShiftServer = createServerFn({ method: "POST" })
         week_start: data.week_start,
         day_index: data.day_index,
         shift_pattern: data.shift_pattern,
+        day_status: data.day_status ?? (data.shift_pattern === "Off" ? "Off" : "Scheduled"),
         start_time: data.start_time,
         end_time: data.end_time,
         confirmed_by: canManage || canManageDepartment ? context.userId : null,
@@ -499,7 +505,9 @@ export async function listWeeklyShiftAssignments({
     if (operatorError) throw operatorError;
     const { data: assignments, error } = await supabase
       .from("staff_shift_assignments")
-      .select("staff_user_id, week_start, day_index, shift_pattern, start_time, end_time")
+      .select(
+        "staff_user_id, week_start, day_index, shift_pattern, day_status, start_time, end_time",
+      )
       .eq("property_code", session.property_code)
       .eq("staff_user_id", staffUserId)
       .eq("week_start", data.week_start);
@@ -523,7 +531,9 @@ export async function listWeeklyShiftAssignments({
       if (!session) throw new Error("Please sign in again to view shifts.");
       let query = supabase
         .from("staff_shift_assignments")
-        .select("staff_user_id, week_start, day_index, shift_pattern, start_time, end_time")
+        .select(
+          "staff_user_id, week_start, day_index, shift_pattern, day_status, start_time, end_time",
+        )
         .eq("property_code", session.property_code)
         .eq("week_start", data.week_start);
       if (!SCHEDULE_MANAGERS.includes(session.role)) {
@@ -578,6 +588,7 @@ export async function saveWeeklyShiftAssignment({
           week_start: data.week_start,
           day_index: data.day_index,
           shift_pattern: data.shift_pattern,
+          day_status: data.day_status,
           start_time: data.start_time,
           end_time: data.end_time,
           updated_at: new Date().toISOString(),
@@ -627,7 +638,7 @@ export async function saveMonthlyWeeklyShiftPlan({
     if (
       !DATE.safeParse(week_start).success ||
       seenWeeks.has(week_start) ||
-      !isAttendanceShiftPattern(shift_pattern)
+      (!week.day_assignments && !isAttendanceShiftPattern(shift_pattern))
     ) {
       throw new Error("The monthly shift plan contains an invalid week or shift.");
     }

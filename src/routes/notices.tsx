@@ -7,6 +7,7 @@ import { AddNoticeDialog } from "@/components/gpm/notices";
 import { PRIORITY_BAR, readFile, visibleNoticesFor } from "@/lib/notice-utils";
 import { VoiceButton } from "@/components/gpm/VoiceButton";
 import { VoicePlayer } from "@/components/gpm/VoicePlayer";
+import { ExpandableText } from "@/components/ui/expandable-text";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -152,7 +153,7 @@ function NoticeBoardPage() {
                   </span>
                 )}
               </div>
-              <p className="mt-1 whitespace-pre-wrap text-sm">{n.message}</p>
+              <ExpandableText text={n.message} className="mt-1 text-sm" />
               {n.photo && (
                 <img
                   src={n.photo}

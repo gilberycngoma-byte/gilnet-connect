@@ -5,9 +5,7 @@ import {
   Users,
   BedDouble,
   Wallet,
-  Plus,
   ShieldCheck,
-  CheckCircle2,
   AlertTriangle,
   CalendarDays,
   CreditCard,
@@ -15,7 +13,6 @@ import {
   Package,
   Settings,
   TrendingUp,
-  Bell,
   LockKeyhole,
   Utensils,
 } from "lucide-react";
@@ -162,7 +159,7 @@ export function PropertyAdminOverviewCard() {
           </section>
         ))}
       </div>
-      <div className="mt-5 grid gap-5 xl:grid-cols-[minmax(0,1.55fr)_minmax(280px,0.75fr)]">
+      <div className="mt-5 grid gap-5">
         <div className="space-y-5">
           <section className="rounded-2xl border border-brand-border bg-card p-5 shadow-sm">
             <div className="flex items-center justify-between">
@@ -232,37 +229,6 @@ export function PropertyAdminOverviewCard() {
             </div>
           </section>
         </div>
-        <div className="space-y-5">
-          <section className="rounded-2xl border border-brand-border bg-card p-5 shadow-sm">
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-xs font-bold uppercase tracking-wider text-primary">Readiness</p>
-                <h2 className="mt-1 text-xl font-bold">Setup progress</h2>
-              </div>
-              <Bell className="h-5 w-5 text-primary" />
-            </div>
-            <div className="mt-4 space-y-3 text-sm">
-              {[
-                ["Property profile", true],
-                ["Rooms configured", rooms.length > 0],
-                ["Opening bookings", reservations.length > 0],
-                ["Payment tested", sales.length > 0],
-              ].map(([label, done]) => (
-                <div
-                  key={String(label)}
-                  className="flex items-center justify-between rounded-xl border p-3"
-                >
-                  <span>{String(label)}</span>
-                  {done ? (
-                    <CheckCircle2 className="h-4 w-4 text-emerald-600" />
-                  ) : (
-                    <Plus className="h-4 w-4 text-muted-foreground" />
-                  )}
-                </div>
-              ))}
-            </div>
-          </section>
-        </div>
       </div>
     </section>
   );
@@ -307,8 +273,9 @@ export function PropertyAdminDashboard() {
                 hash: "other-bookings",
               },
               { label: "Rooms", Icon: BedDouble, to: "/dashboard" },
-              { label: "Staff", Icon: Users, to: "/staff" },
+              { label: "Staff & PINs", Icon: Users, to: "/staff" },
               { label: "Payments", Icon: CreditCard, to: "/payments" },
+              { label: "Subscription", Icon: CreditCard, to: "/payment" },
               { label: "Stock Check", Icon: Package, to: "/stock-check" },
               { label: "Messages", Icon: MessageSquare, to: "/messages" },
               { label: "Settings", Icon: Settings, to: "/settings" },

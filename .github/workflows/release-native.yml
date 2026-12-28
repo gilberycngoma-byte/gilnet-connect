@@ -85,8 +85,10 @@ jobs:
           RELEASE_NOTES: ${{ inputs.release_notes }}
 
   publish-windows-electron:
-    if: ${{ inputs.build_windows_installer }}
-    needs: read-version
+    if: ${{ always() && inputs.build_windows_installer && needs.read-version.result == 'success' && (needs.build-and-release-apk.result == 'success' || needs.build-and-release-apk.result == 'skipped') }}
+    needs:
+      - read-version
+      - build-and-release-apk
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -100,76 +102,29 @@ jobs:
         env:
           VITE_SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           VITE_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.SUPABASE_PUBLISHABLE_KEY }}
-      - name: Publish Electron update feed
-        run: node scripts/publish-electron-update.mjs
-        env:
-          APP_VERSION: ${{ needs.read-version.outputs.version }}
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
-
-  notify-supabase:
-    if: ${{ inputs.build_android_release }}
-    needs:
-      - read-version
-      - build-and-release-apk
-    runs-on: ubuntu-latest
-    steps:
-      - name: Register latest update in Supabase
+      - name: Publish Windows release assets
+        shell: bash
         run: |
-          node --input-type=module <<'NODE'
-          const supabaseUrl = process.env.SUPABASE_URL;
-          const serviceKey = process.env.SUPABASE_SERVICE_KEY;
-          if (!supabaseUrl || !serviceKey || !process.env.APP_VERSION || !process.env.APK_URL) {
-            throw new Error("Configure SUPABASE_URL and SUPABASE_SERVICE_KEY and verify release metadata.");
-          }
-          const headers = {
-            apikey: serviceKey,
-            "Content-Type": "application/json",
-            Prefer: "resolution=merge-duplicates,return=minimal",
-          };
-          if (!serviceKey.startsWith("sb_secret_")) {
-            headers.Authorization = `Bearer ${serviceKey}`;
-          }
-          const apiUrl = `${supabaseUrl.replace(/\/+$/, "")}/rest/v1`;
-          const oldLatest = await fetch(`${apiUrl}/app_versions?is_latest=eq.true`, {
-            method: "PATCH",
-            headers,
-            body: JSON.stringify({ is_latest: false }),
-          });
-          if (!oldLatest.ok) {
-            throw new Error(`Could not clear previous app version (${oldLatest.status}): ${await oldLatest.text()}`);
-          }
-          const versionResponse = await fetch(`${apiUrl}/app_versions?on_conflict=version`, {
-            method: "POST",
-            headers,
-            body: JSON.stringify({
-              version: process.env.APP_VERSION,
-              release_notes: process.env.RELEASE_MESSAGE,
-              forced: false,
-              apk_url: process.env.APK_URL,
-              is_latest: true,
-            }),
-          });
-          if (!versionResponse.ok) {
-            throw new Error(`Could not update the existing version checker (${versionResponse.status}): ${await versionResponse.text()}`);
-          }
-          const updateResponse = await fetch(`${apiUrl}/app_updates?on_conflict=version`, {
-            method: "POST",
-            headers,
-            body: JSON.stringify({
-              version: process.env.APP_VERSION,
-              apk_url: process.env.APK_URL,
-              message: process.env.RELEASE_MESSAGE,
-              force_update: false,
-            }),
-          });
-          if (!updateResponse.ok) {
-            throw new Error(`Could not register the startup update (${updateResponse.status}): ${await updateResponse.text()}`);
-          }
-          NODE
+          VERSION="${APP_VERSION}"
+          TAG="v${VERSION}"
+          INSTALLER="release/windows/GILNET-GPM-CONNECT-${VERSION}-Setup.exe"
+          BLOCKMAP="${INSTALLER}.blockmap"
+          test -f "$INSTALLER"
+          test -f "$BLOCKMAP"
+          test -f release/windows/latest.yml
+          if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$TAG" \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "GILNET GPM CONNECT v${VERSION}" \
+              --notes "${RELEASE_NOTES:-GILNET GPM CONNECT v${VERSION}}"
+          fi
+          gh release upload "$TAG" \
+            "$INSTALLER" \
+            "$BLOCKMAP" \
+            release/windows/latest.yml \
+            --repo "$GITHUB_REPOSITORY" \
+            --clobber
         env:
           APP_VERSION: ${{ needs.read-version.outputs.version }}
-          APK_URL: https://github.com/${{ github.repository }}/releases/download/v${{ needs.read-version.outputs.version }}/gilnet-gpm.apk
-          RELEASE_MESSAGE: ${{ inputs.release_notes }}
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          RELEASE_NOTES: ${{ inputs.release_notes }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

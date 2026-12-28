@@ -776,11 +776,7 @@ function Restaurant() {
           )}
         </div>
       </section>
-      <Accordion
-        type="multiple"
-        defaultValue={["active-bills", "month-sales"]}
-        className="mt-6 space-y-3"
-      >
+      <Accordion type="multiple" defaultValue={["active-bills"]} className="mt-6 space-y-3">
         <AccordionItem value="active-bills" className="rounded-2xl border bg-card px-5 shadow-sm">
           <AccordionTrigger className="text-left">
             <span>

@@ -93,13 +93,17 @@ Deno.serve(async (request) => {
       console.error("Property subscription role lookup failed.", roleError);
       return jsonResponse({ error: "Your property access could not be verified." }, 500);
     }
-    if (!role || !["Admin", "Manager", "Supervisor"].includes(role.role)) {
+    if (!role || !["Admin", "Manager", "Supervisor", "property_admin"].includes(role.role)) {
       return jsonResponse(
         { error: "Only property Admins, Managers, and Supervisors can view subscription status." },
         403,
       );
     }
-    if (input.action !== "list" && role.role !== "Admin") {
+    if (!role.property_code) {
+      return jsonResponse({ error: "Your account is not assigned to a property." }, 403);
+    }
+    const canManageSubscription = role.role === "Admin" || role.role === "property_admin";
+    if (input.action !== "list" && !canManageSubscription) {
       return jsonResponse(
         {
           error:
@@ -132,7 +136,7 @@ Deno.serve(async (request) => {
         );
       }
 
-      if (role.role !== "Admin") {
+      if (!canManageSubscription) {
         return jsonResponse({
           property: {
             code: property.code,

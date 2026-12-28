@@ -1,7 +1,7 @@
 {
-  "latestStable": "2.6.6",
-  "releaseNotes": "Early checkout repricing, combined restaurant orders, and 10 AM Night Audit cutoff.",
+  "latestStable": "2.6.7",
+  "releaseNotes": "Connect Windows desktop updates to Vercel releases",
   "forced": false,
-  "apkUrl": "https://qyawsbiipskhpstnemno.supabase.co/storage/v1/object/public/installers/GILNET-GPM-CONNECT.apk",
-  "publicUrl": "https://qyawsbiipskhpstnemno.supabase.co/storage/v1/object/public/installers/GILNET-GPM-CONNECT-2.6.6-Setup.exe"
+  "apkUrl": "https://github.com/gilberycngoma-byte/gilnet-connect/releases/download/v2.6.7/gilnet-gpm.apk",
+  "publicUrl": "https://github.com/gilberycngoma-byte/gilnet-connect/releases/download/v2.6.7/GILNET-GPM-CONNECT-2.6.7-Setup.exe"
 }

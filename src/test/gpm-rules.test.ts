@@ -1078,6 +1078,38 @@ describe("GPM operational rules", () => {
       correction_reason: "Guest cancelled booking",
     });
   });
+  it("rejects group booking refunds without individual payment allocations", () => {
+    const reservation: Reservation = {
+      id: "cancelled-group-refund-stay",
+      property_code: "TEST",
+      guest_name: "Guest",
+      room_number: "12",
+      preferred_room: null,
+      check_in_date: "2026-12-24",
+      check_out_date: "2026-12-25",
+      num_guests: 1,
+      status: "Cancelled",
+      payment_status: "Paid",
+      total_amount: 100,
+      amount_paid: 100,
+      confirmed_by: "Tester",
+      confirmed_at: "2026-12-24T10:00:00.000Z",
+      cancelled_at: "2026-12-25T10:00:00.000Z",
+      cancellation_reason: "Guest cancelled",
+      noShowReason: null,
+      noShowFee: null,
+      noShowAt: null,
+      created_at: "2026-12-24T09:00:00.000Z",
+      group_id: "group-1",
+    };
+    write(keys.reservations("TEST"), [reservation]);
+
+    expect(() =>
+      refundCancelledStay(reservation.id, 30, "Cash", "Guest", "Guest cancelled booking"),
+    ).toThrow("Group booking refunds require individual payment allocations.");
+    expect(read<Reservation[]>(keys.reservations("TEST"), [])[0]?.amount_paid).toBe(100);
+    expect(read<PaymentRecord[]>(keys.payments("TEST"), [])).toEqual([]);
+  });
   it("voids a false room payment with a reason and restores the room balance", () => {
     const reservation: Reservation = {
       id: "void-payment-stay",

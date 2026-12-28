@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#122b3b" />
+    <title>Download GILNET GPM CONNECT</title>
+    <style>
+      :root {
+        color-scheme: light;
+        font-family: system-ui, sans-serif;
+        background: #f3f7f8;
+        color: #122b3b;
+      }
+      body {
+        box-sizing: border-box;
+        display: grid;
+        min-height: 100vh;
+        margin: 0;
+        padding: 24px;
+        place-items: center;
+      }
+      main {
+        width: min(100%, 520px);
+        padding: 32px;
+        border: 1px solid #d5e0e5;
+        border-radius: 20px;
+        background: white;
+        box-shadow: 0 16px 40px rgb(18 43 59 / 8%);
+      }
+      h1 {
+        margin-top: 0;
+      }
+      p {
+        line-height: 1.5;
+      }
+      nav {
+        display: grid;
+        gap: 12px;
+        margin-top: 24px;
+      }
+      a {
+        padding: 14px 18px;
+        border-radius: 999px;
+        background: #078f7d;
+        color: white;
+        font-weight: 700;
+        text-align: center;
+        text-decoration: none;
+      }
+      a[aria-disabled="true"] {
+        pointer-events: none;
+        opacity: 0.5;
+      }
+      #status {
+        color: #506575;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Download GILNET GPM CONNECT</h1>
+      <p id="status" role="status">Checking the latest release…</p>
+      <nav aria-label="App downloads">
+        <a id="windows" aria-disabled="true">Windows installer</a>
+        <a id="android" aria-disabled="true">Android APK</a>
+      </nav>
+    </main>
+    <script>
+      const status = document.getElementById("status");
+      const windows = document.getElementById("windows");
+      const android = document.getElementById("android");
+      const releaseBase = "https://github.com/gilberycngoma-byte/gilnet-connect/releases/download/";
+
+      fetch("/deployment-version.json", { cache: "no-store" })
+        .then((response) => {
+          if (!response.ok) throw new Error("Release details are unavailable.");
+          return response.json();
+        })
+        .then((release) => {
+          if (!/^\d+\.\d+\.\d+$/.test(release.latestStable)) {
+            throw new Error("The release version is invalid.");
+          }
+          const windowsUrl = `${releaseBase}v${release.latestStable}/GILNET-GPM-CONNECT-${release.latestStable}-Setup.exe`;
+          const androidUrl = `${releaseBase}v${release.latestStable}/gilnet-gpm.apk`;
+          if (
+            release.windowsInstallerUrl !== windowsUrl ||
+            release.androidInstallerUrl !== androidUrl
+          ) {
+            throw new Error("The release download links could not be verified.");
+          }
+          windows.href = windowsUrl;
+          android.href = androidUrl;
+          windows.rel = android.rel = "noopener";
+          windows.removeAttribute("aria-disabled");
+          android.removeAttribute("aria-disabled");
+          status.textContent = `Latest release: ${release.latestStable}`;
+        })
+        .catch((error) => {
+          status.textContent =
+            error instanceof Error ? error.message : "Downloads are unavailable.";
+        });
+    </script>
+  </body>
+</html>

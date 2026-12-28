@@ -113,7 +113,7 @@ describe("monthly room sales reports", () => {
     expect(rows[0]?.guest).toBe("Guest One");
   });
 
-  it("does not count the checkout date or invent a night for a zero-length stay", () => {
+  it("does not count checkout dates, includes same-day Day Rest sales, and rejects invalid nightly stays", () => {
     const checkoutOnStart = reservation({
       check_in_date: "2026-09-30",
       check_out_date: "2026-10-01",
@@ -124,10 +124,27 @@ describe("monthly room sales reports", () => {
       check_out_date: "2026-10-02",
       discount: 0,
     });
+    const dayRest = reservation({
+      id: "day-rest",
+      check_in_date: "2026-10-12",
+      check_out_date: "2026-10-12",
+      rate_plan: "Day Rest",
+      discount: 0,
+    });
 
     expect(
-      buildSalesRows(rooms, [checkoutOnStart, validOverlap], [], "2026-10-01", "2026-10-31"),
-    ).toMatchObject([{ guest: "Guest One", nights: 1, revenue: 500 }]);
+      buildSalesRows(
+        rooms,
+        [checkoutOnStart, validOverlap, dayRest],
+        [],
+        "2026-10-01",
+        "2026-10-31",
+      ),
+    ).toMatchObject([
+      { guest: "Guest One", nights: 1, revenue: 500 },
+      { guest: "Guest One", nights: 1, revenue: 500 },
+    ]);
+    expect(buildSalesRows(rooms, [dayRest], [], "2026-10-13", "2026-10-13")).toEqual([]);
     expect(() =>
       buildSalesRows(
         rooms,

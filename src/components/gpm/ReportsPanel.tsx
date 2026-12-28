@@ -4,6 +4,7 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { RecordsArchive } from "@/components/gpm/RecordsArchive";
 import { can, useSession } from "@/lib/auth";
 import { keys, useStored } from "@/lib/db";
 import { createDailyReport } from "@/lib/report";
@@ -259,6 +260,12 @@ export function ReportsPanel() {
           Bar Sales
         </Button>
       </div>
+      <RecordsArchive
+        propertyCode={d.session?.property_code ?? ""}
+        rooms={d.rooms}
+        reservations={d.reservations}
+        sales={d.sales}
+      />
       {reportType === "room-status" ? (
         <>
           <section className="rounded-2xl border bg-card p-5 shadow-sm">

@@ -15,6 +15,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { ExpandableText } from "@/components/ui/expandable-text";
 import {
   Select,
   SelectContent,
@@ -547,12 +548,15 @@ function RoomActionDialog({
                           </p>
                         )}
                         {(res.stay_extensions ?? []).map((extension, index) => (
-                          <p key={`${extension.changed_at}-${index}`}>
-                            Extended {extension.from_date} {extension.from_time ?? ""} →{" "}
-                            {extension.to_date} {extension.to_time} by {extension.changed_by} (
-                            {extension.changed_role}) on {formatLocalDateTime(extension.changed_at)}
-                            . Reason: {extension.reason}
-                          </p>
+                          <div key={`${extension.changed_at}-${index}`}>
+                            <p>
+                              Extended {extension.from_date} {extension.from_time ?? ""} →{" "}
+                              {extension.to_date} {extension.to_time} by {extension.changed_by} (
+                              {extension.changed_role}) on{" "}
+                              {formatLocalDateTime(extension.changed_at)}
+                            </p>
+                            <ExpandableText text={`Reason: ${extension.reason}`} className="mt-1" />
+                          </div>
                         ))}
                       </>
                     )}

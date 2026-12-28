@@ -81,6 +81,7 @@ type WeeklyShiftAssignmentInput = {
   week_start: string;
   day_index: number;
   shift_pattern: "Morning" | "Afternoon" | "Night" | "Off";
+  day_status: "Scheduled" | "Off" | "Sick" | "Leave";
   start_time: string;
   end_time: string;
 };
@@ -307,6 +308,12 @@ function parseOwnStaffPinInput(value: unknown): OwnStaffPinInput {
   return { ...(currentPin ? { currentPin } : {}), newPin };
 }
 
+function generateTemporaryPassword() {
+  const bytes = crypto.getRandomValues(new Uint8Array(32));
+  const random = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  return `Gpm!${random}a9`;
+}
+
 function generateStaffPin() {
   const range = 1_000_000;
   const limit = Math.floor(0x1_0000_0000 / range) * range;
@@ -315,12 +322,6 @@ function generateStaffPin() {
     value = crypto.getRandomValues(new Uint32Array(1))[0] ?? 0;
   } while (value >= limit);
   return String(value % range).padStart(6, "0");
-}
-
-function generateTemporaryPassword() {
-  const bytes = crypto.getRandomValues(new Uint8Array(32));
-  const random = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
-  return `Gpm!${random}a9`;
 }
 
 function departmentForMessageRole(role: StaffRole) {
@@ -910,6 +911,12 @@ function parseWeeklyShiftAssignment(value: unknown): WeeklyShiftAssignmentInput 
   const weekStart = optionalString(value["week_start"], "Week start");
   const dayIndex = value["day_index"];
   const shiftPattern = optionalString(value["shift_pattern"], "Shift");
+  const dayStatus =
+    value["day_status"] === undefined
+      ? shiftPattern === "Off"
+        ? "Off"
+        : "Scheduled"
+      : optionalString(value["day_status"], "Day status");
   const startTime = optionalString(value["start_time"], "Shift start");
   const endTime = optionalString(value["end_time"], "Shift end");
   if (!staffUserId || !/^[0-9a-f-]{36}$/i.test(staffUserId)) {
@@ -924,6 +931,15 @@ function parseWeeklyShiftAssignment(value: unknown): WeeklyShiftAssignmentInput 
   if (!shiftPattern || !["Morning", "Afternoon", "Night", "Off"].includes(shiftPattern)) {
     throw apiError(400, "Choose Morning, Afternoon, Night or Off.");
   }
+  if (!dayStatus || !["Scheduled", "Off", "Sick", "Leave"].includes(dayStatus)) {
+    throw apiError(400, "Choose Scheduled, Off, Sick or Leave.");
+  }
+  if (
+    (dayStatus === "Scheduled" && shiftPattern === "Off") ||
+    (dayStatus !== "Scheduled" && shiftPattern !== "Off")
+  ) {
+    throw apiError(400, "Choose a working shift for Scheduled days and Off for other statuses.");
+  }
   if (
     !startTime ||
     !/^([01]\d|2[0-3]):[0-5]\d$/.test(startTime) ||
@@ -937,6 +953,7 @@ function parseWeeklyShiftAssignment(value: unknown): WeeklyShiftAssignmentInput 
     week_start: weekStart,
     day_index: dayIndex,
     shift_pattern: shiftPattern as "Morning" | "Afternoon" | "Night" | "Off",
+    day_status: dayStatus as "Scheduled" | "Off" | "Sick" | "Leave",
     start_time: startTime,
     end_time: endTime,
   };
@@ -949,7 +966,7 @@ async function listWeeklyShiftAssignments(
 ) {
   let query = admin
     .from("staff_shift_assignments")
-    .select("staff_user_id, week_start, day_index, shift_pattern, start_time, end_time")
+    .select("staff_user_id, week_start, day_index, shift_pattern, day_status, start_time, end_time")
     .eq("property_code", caller.propertyCode)
     .eq("week_start", weekStart);
   if (caller.role === "Head of Department") {
@@ -1009,6 +1026,7 @@ async function saveWeeklyShiftAssignment(
       week_start: input.week_start,
       day_index: input.day_index,
       shift_pattern: input.shift_pattern,
+      day_status: input.day_status,
       start_time: input.start_time,
       end_time: input.end_time,
       confirmed_by: canManage || canManageDepartment ? caller.id : null,
@@ -1070,6 +1088,15 @@ async function manageStaff(
       throw apiError(400, "Name, email and permission role are required.");
     }
     const isManagement = ["Admin", "Manager", "Supervisor"].includes(input.role);
+    if (!isManagement && !input.pin) {
+      throw apiError(400, "Set a temporary six-digit PIN for this staff account.");
+    }
+    if (input.pin && !/^\d{6}$/.test(input.pin)) {
+      throw apiError(400, "Temporary staff PINs must contain exactly six digits.");
+    }
+    if (isManagement && input.pin) {
+      throw apiError(400, "Management accounts use email and password, not a staff PIN.");
+    }
     const companyEmail = input.email.trim().toLowerCase();
     const email = isManagement ? input.loginIdentifier?.trim().toLowerCase() : companyEmail;
     if (!email) {
@@ -1089,9 +1116,8 @@ async function manageStaff(
       );
     }
 
-    const pin = input.pin ?? generateStaffPin();
     const { data: hashedPin, error: hashError } = await admin.rpc("gpm_hash_staff_pin", {
-      p_pin: pin,
+      p_pin: isManagement ? generateStaffPin() : input.pin!,
     });
     if (hashError || !hashedPin) throw hashError ?? new Error("Could not secure the staff PIN.");
 
@@ -1106,7 +1132,6 @@ async function manageStaff(
         company_email: companyEmail,
         property_code: caller.propertyCode,
         department: input.department ?? departmentForMessageRole(input.role),
-        ...(isManagement ? {} : { initial_password: initialPassword }),
       },
     });
     if (creationError || !created.user)
@@ -1170,23 +1195,6 @@ async function manageStaff(
         const cleanupErrors = await rollbackCreatedAccount();
         throw new Error(
           `Could not send the management account confirmation code: ${error.message}${cleanupErrors.length ? ` Account cleanup failed: ${cleanupErrors.join("; ")}` : ""}`,
-        );
-      }
-    } else {
-      const { error: emailError } = await admin.auth.resetPasswordForEmail(email);
-      if (emailError) {
-        const cleanupErrors = await rollbackCreatedAccount();
-        throw new Error(
-          `Could not send the staff login details: ${emailError.message}${cleanupErrors.length ? ` Account cleanup failed: ${cleanupErrors.join("; ")}` : ""}`,
-        );
-      }
-      const { error: metadataCleanupError } = await admin.auth.admin.updateUserById(userId, {
-        user_metadata: { initial_password: null },
-      });
-      if (metadataCleanupError) {
-        const rollbackErrors = await rollbackCreatedAccount();
-        throw new Error(
-          `Could not remove the emailed password from account metadata. ${rollbackErrors.length ? `Account cleanup also failed: ${rollbackErrors.join("; ")}` : "The staff account was removed; retry creation."}`,
         );
       }
     }
@@ -1358,43 +1366,25 @@ async function manageStaff(
         .maybeSingle();
       if (member.error) throw member.error;
       if (!member.data) throw apiError(404, "Staff account not found.");
-      const setupRequired = await admin
-        .from("staff_members")
-        .update({ pin_setup_required: true })
-        .eq("auth_user_id", input.id)
-        .eq("property_code", caller.propertyCode);
-      if (setupRequired.error) throw setupRequired.error;
-      const { data: authUser, error: authLookupError } = await admin.auth.admin.getUserById(
-        input.id,
-      );
-      if (authLookupError || !authUser.user?.email) {
-        const rollback = await admin
-          .from("staff_members")
-          .update({ pin_setup_required: member.data.pin_setup_required })
-          .eq("auth_user_id", input.id)
-          .eq("property_code", caller.propertyCode);
-        if (rollback.error)
-          throw new Error(
-            `Could not find the staff login email: ${authLookupError?.message ?? "email is missing"}. The PIN setup state could not be restored: ${rollback.error.message}`,
-          );
-        throw authLookupError ?? apiError(400, "The staff account has no login email.");
+      if (!input.pin || !/^\d{6}$/.test(input.pin)) {
+        throw apiError(400, "Set a temporary six-digit PIN for this staff account.");
       }
-      const reset = await admin.auth.resetPasswordForEmail(authUser.user.email, {
-        redirectTo: GILNET_AUTH_CALLBACK,
+      const { data: pinHash, error: hashError } = await admin.rpc("gpm_hash_staff_pin", {
+        p_pin: input.pin,
       });
-      if (reset.error) {
-        const rollback = await admin
-          .from("staff_members")
-          .update({ pin_setup_required: member.data.pin_setup_required })
-          .eq("auth_user_id", input.id)
-          .eq("property_code", caller.propertyCode);
-        if (rollback.error) {
-          throw new Error(
-            `Could not send the PIN reset link: ${reset.error.message}. The PIN setup state could not be restored: ${rollback.error.message}`,
-          );
-        }
-        throw new Error(`Could not send the PIN reset link: ${reset.error.message}`);
+      if (hashError || !pinHash) {
+        throw hashError ?? apiError(500, "Could not secure the temporary staff PIN.");
       }
+      const reset = await admin
+        .from("staff_members")
+        .update({ pin_hash: pinHash, pin_setup_required: true })
+        .eq("auth_user_id", input.id)
+        .eq("property_code", caller.propertyCode)
+        .eq("active", true)
+        .select("auth_user_id")
+        .maybeSingle();
+      if (reset.error) throw reset.error;
+      if (!reset.data) throw apiError(404, "Staff account not found.");
     } else {
       const { data: authUser, error } = await admin.auth.admin.getUserById(input.id);
       if (error || !authUser.user?.email) {

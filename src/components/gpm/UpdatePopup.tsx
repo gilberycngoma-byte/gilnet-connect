@@ -15,7 +15,9 @@ export function UpdatePopup() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  if (!showUpdate || !update) return null;
+  if (!showUpdate || !update || (update.target === "android-bundle" && !session?.property_code)) {
+    return null;
+  }
 
   const updateNow = async () => {
     setBusy(true);

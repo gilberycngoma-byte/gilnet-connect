@@ -1,4 +1,5 @@
-import { Fragment, useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import {
   AlertTriangle,
   CalendarDays,
@@ -14,6 +15,7 @@ import { AppShell } from "@/components/gpm/AppShell";
 import { AccommodationRefundDialog } from "@/components/gpm/AccommodationRefundDialog";
 import { MenuInventoryDialog } from "@/components/gpm/MenuInventoryDialog";
 import { SaleAmountCorrectionDialog } from "@/components/gpm/SaleAmountCorrectionDialog";
+import { ExpandableText } from "@/components/ui/expandable-text";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -37,6 +39,7 @@ import { keys, uid, useStored, write } from "@/lib/db";
 import { manageStaff } from "@/lib/staff.functions";
 import {
   checkoutClearanceSummary,
+  emptyTenderTotals,
   expectedTenderTotals,
   nightAuditStaysForDate,
   parseTenderTotals,
@@ -86,6 +89,15 @@ import {
 import { usePropertyActivity } from "@/lib/activity";
 import { propertyLocalDate, propertySaleDate } from "@/lib/stockCheck";
 import { businessDate, isAfterBusinessDayStart, previousCalendarDate } from "@/lib/financialLedger";
+import { archiveWeekDays, archiveWeekStart } from "@/lib/records-archive";
+import {
+  closeRestaurantSalesAudit,
+  expectedRestaurantSalesTenderTotals,
+  listRestaurantSalesAudits,
+  updateRestaurantSalesAudit,
+  type RestaurantSalesAuditReport,
+} from "@/lib/restaurant-sales-audit";
+import { groupActivityByWeek } from "@/lib/activity-groups";
 import { supabase } from "@/integrations/supabase/client";
 import { normalizeRoomNumber } from "@/lib/room-occupancy";
 
@@ -579,200 +591,211 @@ export function GuestMemoryModule() {
         <p className="text-xs font-semibold uppercase tracking-wide text-primary">
           Permanent guest records
         </p>
-        <h1 className="mt-2 text-3xl font-semibold">Guest Memory</h1>
-      </div>
-      <div className="grid gap-5 lg:grid-cols-[320px_minmax(0,1fr)]">
-        <section className="rounded-2xl border bg-card p-4">
-          <div className="relative">
-            <Search className="absolute left-3 top-3 h-4 w-4 text-muted-foreground" />
-            <Input
-              className="pl-9"
-              placeholder="Search name or phone"
-              value={search}
-              onChange={(event) => setSearch(event.target.value)}
-            />
-          </div>
-          <div className="mt-4 space-y-2">
-            {shown.map((guest) => (
-              <button
-                key={guest.id}
-                type="button"
-                onClick={() => setSelectedId(guest.id)}
-                className={`w-full rounded-xl border p-3 text-left ${
-                  selected?.id === guest.id ? "border-primary bg-brand-soft" : "bg-background"
-                }`}
-              >
-                <span className="flex items-center gap-2 font-semibold">
-                  {guest.full_name}
-                  {guest.vip && (
-                    <span className="rounded bg-amber-100 px-2 py-0.5 text-xs text-amber-800">
-                      VIP
-                    </span>
-                  )}
-                  {guest.blacklist && (
-                    <span className="rounded bg-red-100 px-2 py-0.5 text-xs text-red-800">
-                      Blacklisted
-                    </span>
-                  )}
-                </span>
-                <span className="mt-1 block text-xs text-muted-foreground">
-                  {guest.phone} · {guest.total_stays} stays · {money(guest.total_spent)}
-                </span>
-              </button>
-            ))}
-          </div>
-        </section>
-        {selected ? (
-          <section className="rounded-2xl border bg-card p-5">
-            <div className="flex flex-wrap items-start justify-between gap-3">
-              <div>
-                <h2 className="text-2xl font-bold">{selected.full_name}</h2>
-                <p className="text-sm text-muted-foreground">
-                  {selected.phone} · {selected.address ?? "Address not recorded"}
-                </p>
-              </div>
-              {selected.blacklist && (
-                <span className="flex items-center gap-2 rounded-xl bg-red-50 px-3 py-2 text-sm font-semibold text-red-700">
-                  <AlertTriangle className="h-4 w-4" /> Manager approval required
-                </span>
-              )}
-            </div>
-            <div className="mt-4 flex flex-wrap gap-2">
-              <Button
-                size="sm"
-                variant={selected.vip ? "default" : "outline"}
-                onClick={() => updateGuest({ vip: !selected.vip })}
-              >
-                {selected.vip ? "VIP Guest" : "Mark as VIP"}
-              </Button>
-              <Button
-                size="sm"
-                variant={selected.blacklist ? "destructive" : "outline"}
-                onClick={() => updateGuest({ blacklist: !selected.blacklist })}
-              >
-                {selected.blacklist ? "Remove Blacklist" : "Blacklist Guest"}
-              </Button>
-            </div>
-            <div className="mt-5 grid gap-3 sm:grid-cols-3">
-              <div className="rounded-xl bg-brand-soft p-4">
-                <p className="text-xs text-muted-foreground">Total stays</p>
-                <p className="text-2xl font-bold">{selected.total_stays}</p>
-              </div>
-              <div className="rounded-xl bg-brand-soft p-4">
-                <p className="text-xs text-muted-foreground">Total spent</p>
-                <p className="text-2xl font-bold">{money(selected.total_spent)}</p>
-              </div>
-              <div className="rounded-xl bg-brand-soft p-4">
-                <p className="text-xs text-muted-foreground">Preferences</p>
-                <p className="mt-1 text-sm">{selected.preferences.join(", ") || "None"}</p>
-              </div>
-            </div>
-            <Accordion
-              type="multiple"
-              defaultValue={["guest-stays", "guest-documents", "guest-notes"]}
-              className="mt-6 space-y-3"
-            >
-              <AccordionItem value="guest-stays" className="rounded-xl border px-4">
-                <AccordionTrigger className="text-left">
-                  Stay history · {stays.length}
-                </AccordionTrigger>
-                <AccordionContent>
-                  {!stays.length ? (
-                    <p className="text-sm text-muted-foreground">
-                      No stays recorded in this workspace.
-                    </p>
-                  ) : (
-                    stays.map((stay) => (
-                      <div
-                        key={stay.id}
-                        className="mt-2 flex justify-between rounded-xl border p-3 text-sm"
-                      >
-                        <span>
-                          Room {stay.room_number ?? stay.preferred_room ?? "—"} ·{" "}
-                          {stay.check_in_date} → {stay.check_out_date}
-                        </span>
-                        <span className="font-semibold">{stay.status}</span>
-                      </div>
-                    ))
-                  )}
-                </AccordionContent>
-              </AccordionItem>
-              <AccordionItem value="guest-documents" className="rounded-xl border px-4">
-                <AccordionTrigger className="text-left">Guest documents</AccordionTrigger>
-                <AccordionContent>
-                  {signedDocumentUrl ? (
-                    <a
-                      className="block text-sm font-semibold text-primary underline"
-                      href={signedDocumentUrl}
-                      target="_blank"
-                      rel="noreferrer"
-                    >
-                      Open NRC / Passport document
-                    </a>
-                  ) : selected.document_path ? (
-                    <p className="text-sm text-muted-foreground">
-                      Creating a private document link…
-                    </p>
-                  ) : selected.document_url ? (
-                    <p className="text-sm text-amber-700">
-                      A legacy external link is recorded. Re-upload it to store the document
-                      privately.
-                    </p>
-                  ) : (
-                    <p className="text-sm text-muted-foreground">
-                      No NRC or passport document recorded.
-                    </p>
-                  )}
-                  <p className="mt-2 text-xs text-muted-foreground">
-                    Private PDF, JPG, PNG or WebP · 10 MB max. Access links expire after 60 seconds.
-                  </p>
-                  <div className="mt-3 flex flex-wrap gap-2">
+        <Accordion type="single" collapsible defaultValue="guest-memory-records">
+          <AccordionItem value="guest-memory-records" className="border-0">
+            <AccordionTrigger className="text-left hover:no-underline">
+              <h1 className="mt-2 text-3xl font-semibold">Guest Memory</h1>
+            </AccordionTrigger>
+            <AccordionContent>
+              <div className="grid gap-5 lg:grid-cols-[320px_minmax(0,1fr)]">
+                <section className="rounded-2xl border bg-card p-4">
+                  <div className="relative">
+                    <Search className="absolute left-3 top-3 h-4 w-4 text-muted-foreground" />
                     <Input
-                      aria-label="Choose NRC or passport document"
-                      type="file"
-                      accept="application/pdf,image/jpeg,image/png,image/webp"
-                      onChange={(event) => setDocumentFile(event.target.files?.[0] ?? null)}
+                      className="pl-9"
+                      placeholder="Search name or phone"
+                      value={search}
+                      onChange={(event) => setSearch(event.target.value)}
                     />
-                    <Button
-                      variant="outline"
-                      disabled={!documentFile}
-                      onClick={() => void uploadGuestDocument()}
-                    >
-                      Upload privately
-                    </Button>
                   </div>
-                </AccordionContent>
-              </AccordionItem>
-              <AccordionItem value="guest-notes" className="rounded-xl border px-4">
-                <AccordionTrigger className="text-left">
-                  Permanent notes · {selected.notes.length}
-                </AccordionTrigger>
-                <AccordionContent>
-                  <ul className="space-y-2">
-                    {selected.notes.map((item, index) => (
-                      <li key={index} className="rounded-lg bg-muted/50 p-3 text-sm">
-                        {item}
-                      </li>
+                  <div className="mt-4 space-y-2">
+                    {shown.map((guest) => (
+                      <button
+                        key={guest.id}
+                        type="button"
+                        onClick={() => setSelectedId(guest.id)}
+                        className={`w-full rounded-xl border p-3 text-left ${
+                          selected?.id === guest.id
+                            ? "border-primary bg-brand-soft"
+                            : "bg-background"
+                        }`}
+                      >
+                        <span className="flex items-center gap-2 font-semibold">
+                          {guest.full_name}
+                          {guest.vip && (
+                            <span className="rounded bg-amber-100 px-2 py-0.5 text-xs text-amber-800">
+                              VIP
+                            </span>
+                          )}
+                          {guest.blacklist && (
+                            <span className="rounded bg-red-100 px-2 py-0.5 text-xs text-red-800">
+                              Blacklisted
+                            </span>
+                          )}
+                        </span>
+                        <span className="mt-1 block text-xs text-muted-foreground">
+                          {guest.phone} · {guest.total_stays} stays · {money(guest.total_spent)}
+                        </span>
+                      </button>
                     ))}
-                  </ul>
-                  <div className="mt-3 flex gap-2">
-                    <Textarea
-                      aria-label="Guest note"
-                      placeholder="Add a guest note"
-                      value={note}
-                      onChange={(event) => setNote(event.target.value)}
-                    />
-                    <Button onClick={addNote}>Add note</Button>
                   </div>
-                </AccordionContent>
-              </AccordionItem>
-            </Accordion>
-          </section>
-        ) : (
-          <section className="grid min-h-64 place-items-center rounded-2xl border text-muted-foreground">
-            No guest selected
-          </section>
-        )}
+                </section>
+                {selected ? (
+                  <section className="rounded-2xl border bg-card p-5">
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div>
+                        <h2 className="text-2xl font-bold">{selected.full_name}</h2>
+                        <p className="text-sm text-muted-foreground">
+                          {selected.phone} · {selected.address ?? "Address not recorded"}
+                        </p>
+                      </div>
+                      {selected.blacklist && (
+                        <span className="flex items-center gap-2 rounded-xl bg-red-50 px-3 py-2 text-sm font-semibold text-red-700">
+                          <AlertTriangle className="h-4 w-4" /> Manager approval required
+                        </span>
+                      )}
+                    </div>
+                    <div className="mt-4 flex flex-wrap gap-2">
+                      <Button
+                        size="sm"
+                        variant={selected.vip ? "default" : "outline"}
+                        onClick={() => updateGuest({ vip: !selected.vip })}
+                      >
+                        {selected.vip ? "VIP Guest" : "Mark as VIP"}
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant={selected.blacklist ? "destructive" : "outline"}
+                        onClick={() => updateGuest({ blacklist: !selected.blacklist })}
+                      >
+                        {selected.blacklist ? "Remove Blacklist" : "Blacklist Guest"}
+                      </Button>
+                    </div>
+                    <div className="mt-5 grid gap-3 sm:grid-cols-3">
+                      <div className="rounded-xl bg-brand-soft p-4">
+                        <p className="text-xs text-muted-foreground">Total stays</p>
+                        <p className="text-2xl font-bold">{selected.total_stays}</p>
+                      </div>
+                      <div className="rounded-xl bg-brand-soft p-4">
+                        <p className="text-xs text-muted-foreground">Total spent</p>
+                        <p className="text-2xl font-bold">{money(selected.total_spent)}</p>
+                      </div>
+                      <div className="rounded-xl bg-brand-soft p-4">
+                        <p className="text-xs text-muted-foreground">Preferences</p>
+                        <p className="mt-1 text-sm">{selected.preferences.join(", ") || "None"}</p>
+                      </div>
+                    </div>
+                    <Accordion
+                      type="multiple"
+                      defaultValue={["guest-stays", "guest-documents", "guest-notes"]}
+                      className="mt-6 space-y-3"
+                    >
+                      <AccordionItem value="guest-stays" className="rounded-xl border px-4">
+                        <AccordionTrigger className="text-left">
+                          Stay history · {stays.length}
+                        </AccordionTrigger>
+                        <AccordionContent>
+                          {!stays.length ? (
+                            <p className="text-sm text-muted-foreground">
+                              No stays recorded in this workspace.
+                            </p>
+                          ) : (
+                            stays.map((stay) => (
+                              <div
+                                key={stay.id}
+                                className="mt-2 flex justify-between rounded-xl border p-3 text-sm"
+                              >
+                                <span>
+                                  Room {stay.room_number ?? stay.preferred_room ?? "—"} ·{" "}
+                                  {stay.check_in_date} → {stay.check_out_date}
+                                </span>
+                                <span className="font-semibold">{stay.status}</span>
+                              </div>
+                            ))
+                          )}
+                        </AccordionContent>
+                      </AccordionItem>
+                      <AccordionItem value="guest-documents" className="rounded-xl border px-4">
+                        <AccordionTrigger className="text-left">Guest documents</AccordionTrigger>
+                        <AccordionContent>
+                          {signedDocumentUrl ? (
+                            <a
+                              className="block text-sm font-semibold text-primary underline"
+                              href={signedDocumentUrl}
+                              target="_blank"
+                              rel="noreferrer"
+                            >
+                              Open NRC / Passport document
+                            </a>
+                          ) : selected.document_path ? (
+                            <p className="text-sm text-muted-foreground">
+                              Creating a private document link…
+                            </p>
+                          ) : selected.document_url ? (
+                            <p className="text-sm text-amber-700">
+                              A legacy external link is recorded. Re-upload it to store the document
+                              privately.
+                            </p>
+                          ) : (
+                            <p className="text-sm text-muted-foreground">
+                              No NRC or passport document recorded.
+                            </p>
+                          )}
+                          <p className="mt-2 text-xs text-muted-foreground">
+                            Private PDF, JPG, PNG or WebP · 10 MB max. Access links expire after 60
+                            seconds.
+                          </p>
+                          <div className="mt-3 flex flex-wrap gap-2">
+                            <Input
+                              aria-label="Choose NRC or passport document"
+                              type="file"
+                              accept="application/pdf,image/jpeg,image/png,image/webp"
+                              onChange={(event) => setDocumentFile(event.target.files?.[0] ?? null)}
+                            />
+                            <Button
+                              variant="outline"
+                              disabled={!documentFile}
+                              onClick={() => void uploadGuestDocument()}
+                            >
+                              Upload privately
+                            </Button>
+                          </div>
+                        </AccordionContent>
+                      </AccordionItem>
+                      <AccordionItem value="guest-notes" className="rounded-xl border px-4">
+                        <AccordionTrigger className="text-left">
+                          Permanent notes · {selected.notes.length}
+                        </AccordionTrigger>
+                        <AccordionContent>
+                          <ul className="space-y-2">
+                            {selected.notes.map((item, index) => (
+                              <li key={index} className="rounded-lg bg-muted/50 p-3 text-sm">
+                                <ExpandableText text={item} />
+                              </li>
+                            ))}
+                          </ul>
+                          <div className="mt-3 flex gap-2">
+                            <Textarea
+                              aria-label="Guest note"
+                              placeholder="Add a guest note"
+                              value={note}
+                              onChange={(event) => setNote(event.target.value)}
+                            />
+                            <Button onClick={addNote}>Add note</Button>
+                          </div>
+                        </AccordionContent>
+                      </AccordionItem>
+                    </Accordion>
+                  </section>
+                ) : (
+                  <section className="grid min-h-64 place-items-center rounded-2xl border text-muted-foreground">
+                    No guest selected
+                  </section>
+                )}
+              </div>
+            </AccordionContent>
+          </AccordionItem>
+        </Accordion>
       </div>
     </AppShell>
   );
@@ -1381,54 +1404,72 @@ export function SecurityModule() {
           </Button>
         </div>
       </section>
-      <div className="mt-6 overflow-x-auto rounded-2xl border bg-card">
-        <table className="w-full min-w-[1000px] text-left text-sm">
-          <thead className="border-b text-muted-foreground">
-            <tr>
-              {[
-                "Visitor",
-                "Vehicle plate",
-                "Room",
-                "Purpose",
-                "Check-in",
-                "Officer",
-                "Status",
-                "",
-              ].map((heading) => (
-                <th key={heading} className="p-3">
-                  {heading}
-                </th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {gateLogs.map((log) => (
-              <tr key={log.id} className="border-b">
-                <td className="p-3 font-medium">
-                  {log.visitor_name}
-                  <span className="block text-xs text-muted-foreground">
-                    {log.phone}
-                    {log.id_number ? ` · ID ${log.id_number}` : ""}
-                  </span>
-                </td>
-                <td className="p-3">{log.vehicle_plate ?? "—"}</td>
-                <td className="p-3">{log.visiting_room}</td>
-                <td className="p-3">{log.purpose}</td>
-                <td className="p-3">{new Date(log.check_in_time).toLocaleTimeString()}</td>
-                <td className="p-3">{log.security_officer}</td>
-                <td className="p-3">{log.check_out_time ? "Checked out" : "On property"}</td>
-                <td className="p-3">
-                  {!log.check_out_time && (
-                    <Button size="sm" variant="outline" onClick={() => checkout(log.id)}>
-                      Check-out
-                    </Button>
+      <Accordion type="single" collapsible className="mt-6">
+        <AccordionItem value="visitor-log" className="rounded-2xl border bg-card px-4">
+          <AccordionTrigger className="text-left">
+            Visitor log · {gateLogs.length} records
+          </AccordionTrigger>
+          <AccordionContent>
+            <div className="overflow-x-auto pb-2">
+              <table className="w-full min-w-[1000px] text-left text-sm">
+                <thead className="border-b text-muted-foreground">
+                  <tr>
+                    {[
+                      "Visitor",
+                      "Vehicle plate",
+                      "Room",
+                      "Purpose",
+                      "Check-in",
+                      "Officer",
+                      "Status",
+                      "",
+                    ].map((heading) => (
+                      <th key={heading} className="p-3">
+                        {heading}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {gateLogs.map((log) => (
+                    <tr key={log.id} className="border-b">
+                      <td className="p-3 font-medium">
+                        {log.visitor_name}
+                        <span className="block text-xs text-muted-foreground">
+                          {log.phone}
+                          {log.id_number ? ` · ID ${log.id_number}` : ""}
+                        </span>
+                      </td>
+                      <td className="p-3">{log.vehicle_plate ?? "—"}</td>
+                      <td className="p-3">{log.visiting_room}</td>
+                      <td className="p-3">
+                        <ExpandableText text={log.purpose} />
+                      </td>
+                      <td className="p-3">{new Date(log.check_in_time).toLocaleTimeString()}</td>
+                      <td className="p-3">{log.security_officer}</td>
+                      <td className="p-3">{log.check_out_time ? "Checked out" : "On property"}</td>
+                      <td className="p-3">
+                        {!log.check_out_time && (
+                          <Button size="sm" variant="outline" onClick={() => checkout(log.id)}>
+                            Check-out
+                          </Button>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                  {!gateLogs.length && (
+                    <tr>
+                      <td colSpan={8} className="p-4 text-center text-muted-foreground">
+                        No visitor records found.
+                      </td>
+                    </tr>
                   )}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+                </tbody>
+              </table>
+            </div>
+          </AccordionContent>
+        </AccordionItem>
+      </Accordion>
       <div className="mt-6 grid gap-5 lg:grid-cols-2">
         <section className="rounded-2xl border bg-card p-5">
           <h2 className="font-bold">Night patrol</h2>
@@ -1624,7 +1665,7 @@ export function SecurityModule() {
                 {incident.type} · {new Date(incident.date).toLocaleString()} · Room{" "}
                 {incident.room ?? "—"}
               </p>
-              <p className="mt-1">{incident.description}</p>
+              <ExpandableText text={incident.description} className="mt-1" />
               {incident.photo_url && (
                 <img
                   src={incident.photo_url}
@@ -1653,6 +1694,7 @@ export function ActivityModule() {
       .toLowerCase()
       .includes(query.toLowerCase()),
   );
+  const activityWeeks = groupActivityByWeek(shown);
 
   return (
     <AppShell title="Activity Log" allow="reports" hidePageHeading>
@@ -1690,38 +1732,74 @@ export function ActivityModule() {
             Activity entries · {shown.length}
           </AccordionTrigger>
           <AccordionContent>
-            <div className="overflow-x-auto rounded-xl border">
-              <table className="w-full min-w-[720px] text-left text-sm">
-                <thead className="border-b text-muted-foreground">
-                  <tr>
-                    {["Time", "User", "Role", "Action", "Room", "Amount"].map((heading) => (
-                      <th key={heading} className="p-3">
-                        {heading}
-                      </th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  {!shown.length && (
-                    <tr>
-                      <td colSpan={6} className="p-8 text-center text-muted-foreground">
-                        No activity recorded.
-                      </td>
-                    </tr>
-                  )}
-                  {shown.map((log) => (
-                    <tr key={log.id} className="border-b">
-                      <td className="p-3">{new Date(log.timestamp).toLocaleString()}</td>
-                      <td className="p-3 font-medium">{log.user_name}</td>
-                      <td className="p-3">{log.role}</td>
-                      <td className="p-3">{log.action}</td>
-                      <td className="p-3">{log.room_number ?? "—"}</td>
-                      <td className="p-3">{log.amount == null ? "—" : money(log.amount)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            {!activityWeeks.length ? (
+              <p className="rounded-xl border border-dashed p-8 text-center text-muted-foreground">
+                No activity recorded.
+              </p>
+            ) : (
+              <Accordion type="multiple" className="space-y-2">
+                {activityWeeks.map((week) => (
+                  <AccordionItem
+                    key={week.start}
+                    value={`activity-week-${week.start}`}
+                    className="rounded-xl border px-4"
+                  >
+                    <AccordionTrigger className="text-left">
+                      Week folder · {week.start} – {week.end} ·{" "}
+                      {week.days.reduce((total, day) => total + day.activities.length, 0)} entries
+                    </AccordionTrigger>
+                    <AccordionContent>
+                      <Accordion type="multiple" className="space-y-2">
+                        {week.days.map((day) => (
+                          <AccordionItem
+                            key={day.date}
+                            value={`activity-day-${day.date}`}
+                            className="rounded-xl border px-4"
+                          >
+                            <AccordionTrigger className="text-left">
+                              Day folder · {day.date} · {day.activities.length} entries
+                            </AccordionTrigger>
+                            <AccordionContent>
+                              <div className="overflow-x-auto rounded-xl border">
+                                <table className="w-full min-w-[720px] text-left text-sm">
+                                  <thead className="border-b text-muted-foreground">
+                                    <tr>
+                                      {["Time", "User", "Role", "Action", "Room", "Amount"].map(
+                                        (heading) => (
+                                          <th key={heading} className="p-3">
+                                            {heading}
+                                          </th>
+                                        ),
+                                      )}
+                                    </tr>
+                                  </thead>
+                                  <tbody>
+                                    {day.activities.map((log) => (
+                                      <tr key={log.id} className="border-b">
+                                        <td className="p-3">
+                                          {new Date(log.timestamp).toLocaleString()}
+                                        </td>
+                                        <td className="p-3 font-medium">{log.user_name}</td>
+                                        <td className="p-3">{log.role}</td>
+                                        <td className="p-3">{log.action}</td>
+                                        <td className="p-3">{log.room_number ?? "—"}</td>
+                                        <td className="p-3">
+                                          {log.amount == null ? "—" : money(log.amount)}
+                                        </td>
+                                      </tr>
+                                    ))}
+                                  </tbody>
+                                </table>
+                              </div>
+                            </AccordionContent>
+                          </AccordionItem>
+                        ))}
+                      </Accordion>
+                    </AccordionContent>
+                  </AccordionItem>
+                ))}
+              </Accordion>
+            )}
           </AccordionContent>
         </AccordionItem>
       </Accordion>
@@ -1880,6 +1958,12 @@ export function NightAuditModule() {
   const sales = useStored<Sale[]>(keys.sales(code), []);
   const payments = useStored<PaymentRecord[]>(keys.payments(code), []);
   const reports = useStored<NightAuditReport[]>(keys.nightAuditReports(code), []);
+  const restaurantSalesAuditQuery = useQuery({
+    queryKey: ["restaurant-sales-audits", code],
+    queryFn: () => listRestaurantSalesAudits(code),
+    enabled: !!code,
+  });
+  const restaurantSalesAuditReports = restaurantSalesAuditQuery.data ?? [];
   const canEditClosedAudits = canEditNightAudit(session?.role);
   const canAssignNightAudit = ["Admin", "property_admin", "super_admin"].includes(
     session?.role ?? "",
@@ -1896,6 +1980,50 @@ export function NightAuditModule() {
   }, []);
   const now = auditNow;
   const auditDate = previousCalendarDate(now);
+  const [restaurantAuditDate, setRestaurantAuditDate] = useState(auditDate);
+  const [restaurantAuditInputs, setRestaurantAuditInputs] = useState<Record<TenderChannel, string>>(
+    {
+      Cash: "",
+      Mobile: "",
+      Card: "",
+      Bank: "",
+    },
+  );
+  const [restaurantAuditSearch, setRestaurantAuditSearch] = useState("");
+  const [savingRestaurantAudit, setSavingRestaurantAudit] = useState(false);
+  const restaurantAuditReport = restaurantSalesAuditReports.find(
+    (report) => report.audit_date === restaurantAuditDate,
+  );
+  const restaurantAuditCalculation = useMemo(() => {
+    try {
+      return {
+        expected: expectedRestaurantSalesTenderTotals(sales, restaurantAuditDate),
+        error: "",
+      };
+    } catch (error) {
+      return {
+        expected: emptyTenderTotals(),
+        error:
+          error instanceof Error ? error.message : "Could not calculate restaurant sales totals.",
+      };
+    }
+  }, [restaurantAuditDate, sales]);
+  const actualRestaurantAudit = parseTenderTotals(restaurantAuditInputs);
+  const restaurantAuditVariance =
+    actualRestaurantAudit && restaurantAuditCalculation.expected
+      ? tenderVariance(restaurantAuditCalculation.expected, actualRestaurantAudit)
+      : null;
+  const visibleRestaurantSalesAudits = restaurantSalesAuditReports.filter((report) =>
+    report.audit_date.includes(restaurantAuditSearch.trim()),
+  );
+  const restaurantAuditWeeks = Array.from(
+    visibleRestaurantSalesAudits.reduce((weeks, report) => {
+      const weekStart = archiveWeekStart(report.audit_date);
+      weeks.set(weekStart, [...(weeks.get(weekStart) ?? []), report]);
+      return weeks;
+    }, new Map<string, RestaurantSalesAuditReport[]>()),
+    ([weekStart, weekReports]) => ({ weekStart, reports: weekReports }),
+  );
   const pendingAuditDates = unclosedNightAuditDates(
     sales,
     payments,
@@ -1906,19 +2034,45 @@ export function NightAuditModule() {
   const closedAuditReports = reports
     .filter((report) => report.status === "Closed")
     .sort((left, right) => right.date.localeCompare(left.date));
-  const closedAuditDates = [...new Set(closedAuditReports.map((report) => report.date))].sort(
-    (left, right) => right.localeCompare(left),
+  const [closedAuditDateFilter, setClosedAuditDateFilter] = useState("");
+  const visibleAuditReports = !closedAuditDateFilter.trim()
+    ? closedAuditReports
+    : closedAuditReports.filter((report) => report.date.includes(closedAuditDateFilter.trim()));
+  const closedAuditWeeks = Array.from(
+    visibleAuditReports.reduce((weeks, report) => {
+      const weekStart = archiveWeekStart(report.date);
+      weeks.set(weekStart, [...(weeks.get(weekStart) ?? []), report]);
+      return weeks;
+    }, new Map<string, NightAuditReport[]>()),
+    ([weekStart, weekReports]) => ({ weekStart, reports: weekReports }),
   );
-  const [closedAuditDateFilter, setClosedAuditDateFilter] = useState("all");
-  const visibleAuditReports =
-    closedAuditDateFilter === "all"
-      ? closedAuditReports
-      : closedAuditReports.filter((report) => report.date === closedAuditDateFilter);
   const [selectedAuditDate, setSelectedAuditDate] = useState(auditDate);
   const reviewDate = pendingAuditDates.includes(selectedAuditDate)
     ? selectedAuditDate
     : (pendingAuditDates[0] ?? auditDate);
   const withinCloseWindow = isAfterBusinessDayStart(now);
+  useEffect(() => {
+    setRestaurantAuditInputs({
+      Cash:
+        restaurantAuditReport?.actual.Cash == null ? "" : String(restaurantAuditReport.actual.Cash),
+      Mobile:
+        restaurantAuditReport?.actual.Mobile == null
+          ? ""
+          : String(restaurantAuditReport.actual.Mobile),
+      Card:
+        restaurantAuditReport?.actual.Card == null ? "" : String(restaurantAuditReport.actual.Card),
+      Bank:
+        restaurantAuditReport?.actual.Bank == null ? "" : String(restaurantAuditReport.actual.Bank),
+    });
+  }, [
+    restaurantAuditDate,
+    restaurantAuditReport?.id,
+    restaurantAuditReport?.updated_at,
+    restaurantAuditReport?.actual.Bank,
+    restaurantAuditReport?.actual.Card,
+    restaurantAuditReport?.actual.Cash,
+    restaurantAuditReport?.actual.Mobile,
+  ]);
   const [actualInputs, setActualInputs] = useState<Record<TenderChannel, string>>({
     Cash: "",
     Mobile: "",
@@ -2149,6 +2303,60 @@ export function NightAuditModule() {
     ]);
     setActualInputs({ Cash: "", Mobile: "", Card: "", Bank: "" });
     toast.success(`Business date ${reviewDate} closed. Today's financial records remain open.`);
+  };
+
+  const saveRestaurantSalesAudit = async () => {
+    if (!withinCloseWindow) {
+      toast.error("Restaurant Sales Audit can close business dates from 10:00 AM onward.");
+      return;
+    }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(restaurantAuditDate) || restaurantAuditDate > auditDate) {
+      toast.error("Choose a valid past business date for the Restaurant Sales Audit.");
+      return;
+    }
+    if (restaurantAuditCalculation.error) {
+      toast.error(restaurantAuditCalculation.error);
+      return;
+    }
+    if (!actualRestaurantAudit) {
+      toast.error("Enter valid non-negative actual totals for all tender channels.");
+      return;
+    }
+    if (restaurantAuditReport && !canEditClosedAudits) {
+      toast.error("Only a Front Desk Supervisor or management can edit a closed sales audit.");
+      return;
+    }
+
+    setSavingRestaurantAudit(true);
+    try {
+      if (restaurantAuditReport) {
+        await updateRestaurantSalesAudit({
+          propertyCode: code,
+          reportId: restaurantAuditReport.id,
+          expected: restaurantAuditCalculation.expected,
+          actual: actualRestaurantAudit,
+        });
+        toast.success("Restaurant and Bar Sales Audit totals updated.");
+      } else {
+        await closeRestaurantSalesAudit({
+          propertyCode: code,
+          date: restaurantAuditDate,
+          expected: restaurantAuditCalculation.expected,
+          actual: actualRestaurantAudit,
+          closedBy: session?.user_name ?? "Night Audit",
+        });
+        toast.success(`Restaurant and Bar Sales Audit for ${restaurantAuditDate} closed.`);
+      }
+      await restaurantSalesAuditQuery.refetch();
+    } catch (error) {
+      toast.error(
+        error instanceof Error
+          ? error.message
+          : "Could not save the Restaurant and Bar Sales Audit.",
+      );
+    } finally {
+      setSavingRestaurantAudit(false);
+    }
   };
 
   const beginAuditEdit = (report: NightAuditReport) => {
@@ -2461,7 +2669,7 @@ export function NightAuditModule() {
                                       {(stay.stay_extensions ?? []).map((extension, index) => (
                                         <li key={`${extension.changed_at}-${index}`}>
                                           {extension.from_date} → {extension.to_date} ·{" "}
-                                          {extension.reason}
+                                          <ExpandableText text={extension.reason} />
                                         </li>
                                       ))}
                                     </ul>
@@ -2710,64 +2918,6 @@ export function NightAuditModule() {
               })}
             </Accordion>
           )}
-          {closedAuditReports.length > 0 && (
-            <div className={pendingAuditDates.length > 0 ? "mt-5" : ""}>
-              <h3 className="mb-3 text-sm font-semibold">Closed audits</h3>
-              <ul className="space-y-2">
-                {closedAuditReports.map((report) => (
-                  <li key={report.id} className="rounded-xl border bg-background p-4">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <p className="font-semibold">{report.date}</p>
-                      <span className="rounded-full bg-emerald-100 px-2.5 py-1 text-xs font-semibold text-emerald-900">
-                        Closed
-                      </span>
-                    </div>
-                    <p className="mt-1 text-xs text-muted-foreground">
-                      {[
-                        report.closed_by ? `Closed by ${report.closed_by}` : null,
-                        report.closed_at ? `Closed at ${report.closed_at}` : null,
-                      ]
-                        .filter(Boolean)
-                        .join(" · ") || "Audit complete"}
-                    </p>
-                    <div className="mt-3 grid grid-cols-2 gap-2 text-xs text-muted-foreground sm:grid-cols-3 lg:grid-cols-5">
-                      <span>{report.rooms_sold} rooms sold</span>
-                      <span>{report.occupancy}% occupancy</span>
-                      <span>Revenue {money(report.revenue)}</span>
-                      <span>{report.check_ins} check-ins</span>
-                      <span>{report.check_outs} check-outs</span>
-                    </div>
-                    {!!report.late_entries?.length && (
-                      <div className="mt-3 rounded-lg bg-amber-50 p-3 text-xs text-amber-950">
-                        <p className="font-semibold">Late entries</p>
-                        <ul className="mt-1 space-y-1">
-                          {report.late_entries.map((entry, index) => (
-                            <li key={`${report.id}-late-${index}`}>{entry}</li>
-                          ))}
-                        </ul>
-                      </div>
-                    )}
-                    {can(session?.role, "night_audit") && (
-                      <Button
-                        className="mt-3"
-                        size="sm"
-                        variant="outline"
-                        onClick={() => {
-                          setLateEntryDate(report.date);
-                          setLateEntryReservationId("");
-                          setPaymentOrderDate(report.date);
-                          setPaymentReservationId(null);
-                          setAuditReplacementForPaymentId(null);
-                        }}
-                      >
-                        Record late room payment
-                      </Button>
-                    )}
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
         </section>
         <div className="mt-6 rounded-xl border p-4">
           <div className="mb-3">
@@ -2826,159 +2976,363 @@ export function NightAuditModule() {
                 ? "Clear guest folios before closing"
                 : `Close ${reviewDate} and leave today open`}
         </Button>
-        {reports.length > 0 && (
+        {closedAuditReports.length > 0 && (
           <div className="mt-6">
-            <div className="mb-3 flex flex-wrap items-end justify-between gap-3">
+            <div className="mb-3 grid gap-2">
               <Label htmlFor="closed-audit-date-filter">Find closed audit by date</Label>
-              <Select value={closedAuditDateFilter} onValueChange={setClosedAuditDateFilter}>
-                <SelectTrigger id="closed-audit-date-filter" className="w-full sm:w-64">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">All closed audit dates</SelectItem>
-                  {closedAuditDates.map((date) => (
-                    <SelectItem key={date} value={date}>
-                      {date}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              <Input
+                id="closed-audit-date-filter"
+                type="search"
+                placeholder="Search a date or year (YYYY-MM-DD)"
+                value={closedAuditDateFilter}
+                onChange={(event) => setClosedAuditDateFilter(event.currentTarget.value)}
+              />
             </div>
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-sm">
-                <thead className="border-b">
-                  <tr>
-                    {[
-                      "Date",
-                      "Rooms Sold",
-                      "Occupancy",
-                      "Revenue",
-                      "Check-ins",
-                      "Check-outs",
-                      "Tender Variance",
-                      ...(canEditClosedAudits || can(session?.role, "night_audit")
-                        ? ["Actions"]
-                        : []),
-                    ].map((heading) => (
-                      <th key={heading} className="p-3">
-                        {heading}
-                      </th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  {visibleAuditReports.map((report) => (
-                    <Fragment key={report.id}>
-                      <tr className="border-b">
-                        <td className="p-3">{report.date}</td>
-                        <td className="p-3">{report.rooms_sold}</td>
-                        <td className="p-3">{report.occupancy}%</td>
-                        <td className="p-3">{money(report.revenue)}</td>
-                        <td className="p-3">{report.check_ins}</td>
-                        <td className="p-3">{report.check_outs}</td>
-                        <td className="p-3">
-                          {report.variance
-                            ? money(
-                                TENDER_CHANNELS.reduce(
-                                  (total, channel) =>
-                                    total + Math.abs(report.variance?.[channel] ?? 0),
-                                  0,
-                                ),
-                              )
-                            : "—"}
-                        </td>
-                        {(canEditClosedAudits || can(session?.role, "night_audit")) && (
-                          <td className="p-3">
-                            <div className="flex flex-wrap gap-2">
-                              {canEditClosedAudits &&
-                                (editingAuditId === report.id ? (
-                                  <>
-                                    <Button className="h-8" onClick={() => saveAuditEdit(report)}>
-                                      Save
-                                    </Button>
-                                    <Button
-                                      className="h-8"
-                                      variant="outline"
-                                      onClick={() => setEditingAuditId(null)}
-                                    >
-                                      Cancel
-                                    </Button>
-                                  </>
-                                ) : (
-                                  <Button
-                                    className="h-8"
-                                    variant="outline"
-                                    onClick={() => beginAuditEdit(report)}
-                                  >
-                                    Edit totals
-                                  </Button>
-                                ))}
-                              {can(session?.role, "night_audit") && (
-                                <Button
-                                  className="h-8"
-                                  variant="outline"
-                                  onClick={() => {
-                                    setLateEntryDate(report.date);
-                                    setLateEntryReservationId("");
-                                    setPaymentOrderDate(report.date);
-                                    setPaymentReservationId(null);
-                                    setAuditReplacementForPaymentId(null);
-                                  }}
+            {closedAuditWeeks.length ? (
+              <Accordion type="multiple" className="space-y-2">
+                {closedAuditWeeks.map(({ weekStart, reports: weekReports }) => {
+                  const weekDays = archiveWeekDays(weekStart);
+                  return (
+                    <AccordionItem
+                      key={weekStart}
+                      value={weekStart}
+                      className="rounded-xl border bg-background px-4"
+                    >
+                      <AccordionTrigger className="text-left hover:no-underline">
+                        Week folder · {weekStart} – {weekDays[6]} · {weekReports.length} closed
+                        audit
+                        {weekReports.length === 1 ? "" : "s"}
+                      </AccordionTrigger>
+                      <AccordionContent>
+                        <div className="space-y-3">
+                          {weekDays.map((date) => {
+                            const report = weekReports.find((item) => item.date === date);
+                            if (!report) {
+                              return (
+                                <div
+                                  key={date}
+                                  className="rounded-xl border border-dashed p-4 text-sm text-muted-foreground"
                                 >
-                                  Late payment
-                                </Button>
-                              )}
-                            </div>
-                          </td>
-                        )}
-                      </tr>
-                      {canEditClosedAudits && editingAuditId === report.id && (
-                        <tr className="border-b bg-muted/30">
-                          <td
-                            colSpan={
-                              canEditClosedAudits || can(session?.role, "night_audit") ? 8 : 7
-                            }
-                            className="p-3"
-                          >
-                            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-                              {TENDER_CHANNELS.map((channel) => (
-                                <div key={channel}>
-                                  <Label htmlFor={`audit-edit-${report.id}-${channel}`}>
-                                    Actual {channel}
-                                  </Label>
-                                  <Input
-                                    id={`audit-edit-${report.id}-${channel}`}
-                                    type="number"
-                                    min="0"
-                                    step="0.01"
-                                    value={editActualInputs[channel]}
-                                    onChange={(event) =>
-                                      setEditActualInputs((current) => ({
-                                        ...current,
-                                        [channel]: event.target.value,
-                                      }))
-                                    }
-                                  />
+                                  <p className="font-semibold">{date}</p>
+                                  <p className="mt-1">No closed audit recorded for this day.</p>
                                 </div>
-                              ))}
-                            </div>
-                          </td>
-                        </tr>
-                      )}
-                    </Fragment>
-                  ))}
-                  {!visibleAuditReports.length && (
-                    <tr>
-                      <td colSpan={8} className="p-4 text-center text-sm text-muted-foreground">
-                        No closed audits found for this date.
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
+                              );
+                            }
+                            return (
+                              <article key={report.id} className="rounded-xl border p-4">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <h4 className="font-semibold">{report.date}</h4>
+                                  <span className="rounded-full bg-emerald-100 px-2.5 py-1 text-xs font-semibold text-emerald-900">
+                                    Closed
+                                  </span>
+                                </div>
+                                <p className="mt-1 text-xs text-muted-foreground">
+                                  {[
+                                    report.closed_by ? `Closed by ${report.closed_by}` : null,
+                                    report.closed_at ? `Closed at ${report.closed_at}` : null,
+                                  ]
+                                    .filter(Boolean)
+                                    .join(" · ") || "Audit complete"}
+                                </p>
+                                <div className="mt-3 grid grid-cols-2 gap-2 text-xs text-muted-foreground sm:grid-cols-3 lg:grid-cols-4">
+                                  <span>{report.rooms_sold} rooms sold</span>
+                                  <span>{report.occupancy}% occupancy</span>
+                                  <span>Revenue {money(report.revenue)}</span>
+                                  <span>{report.check_ins} check-ins</span>
+                                  <span>{report.check_outs} check-outs</span>
+                                  <span>
+                                    Tender variance{" "}
+                                    {report.variance
+                                      ? money(
+                                          TENDER_CHANNELS.reduce(
+                                            (total, channel) =>
+                                              total + Math.abs(report.variance?.[channel] ?? 0),
+                                            0,
+                                          ),
+                                        )
+                                      : "—"}
+                                  </span>
+                                </div>
+                                {!!report.late_entries?.length && (
+                                  <div className="mt-3 rounded-lg bg-amber-50 p-3 text-xs text-amber-950">
+                                    <p className="font-semibold">Late entries</p>
+                                    <ul className="mt-1 space-y-1">
+                                      {report.late_entries.map((entry, index) => (
+                                        <li key={`${report.id}-late-${index}`}>{entry}</li>
+                                      ))}
+                                    </ul>
+                                  </div>
+                                )}
+                                {(canEditClosedAudits || can(session?.role, "night_audit")) && (
+                                  <div className="mt-3 flex flex-wrap gap-2">
+                                    {canEditClosedAudits &&
+                                      (editingAuditId === report.id ? (
+                                        <>
+                                          <Button size="sm" onClick={() => saveAuditEdit(report)}>
+                                            Save totals
+                                          </Button>
+                                          <Button
+                                            size="sm"
+                                            variant="outline"
+                                            onClick={() => setEditingAuditId(null)}
+                                          >
+                                            Cancel
+                                          </Button>
+                                        </>
+                                      ) : (
+                                        <Button
+                                          size="sm"
+                                          variant="outline"
+                                          onClick={() => beginAuditEdit(report)}
+                                        >
+                                          Edit totals
+                                        </Button>
+                                      ))}
+                                    {can(session?.role, "night_audit") && (
+                                      <Button
+                                        size="sm"
+                                        variant="outline"
+                                        onClick={() => {
+                                          setLateEntryDate(report.date);
+                                          setLateEntryReservationId("");
+                                          setPaymentOrderDate(report.date);
+                                          setPaymentReservationId(null);
+                                          setAuditReplacementForPaymentId(null);
+                                        }}
+                                      >
+                                        Record late room payment
+                                      </Button>
+                                    )}
+                                  </div>
+                                )}
+                                {canEditClosedAudits && editingAuditId === report.id && (
+                                  <div className="mt-3 grid gap-3 rounded-lg bg-muted/30 p-3 sm:grid-cols-2 lg:grid-cols-4">
+                                    {TENDER_CHANNELS.map((channel) => (
+                                      <div key={channel}>
+                                        <Label htmlFor={`audit-edit-${report.id}-${channel}`}>
+                                          Actual {channel}
+                                        </Label>
+                                        <Input
+                                          id={`audit-edit-${report.id}-${channel}`}
+                                          type="number"
+                                          min="0"
+                                          step="0.01"
+                                          value={editActualInputs[channel]}
+                                          onChange={(event) =>
+                                            setEditActualInputs((current) => ({
+                                              ...current,
+                                              [channel]: event.currentTarget.value,
+                                            }))
+                                          }
+                                        />
+                                      </div>
+                                    ))}
+                                  </div>
+                                )}
+                              </article>
+                            );
+                          })}
+                        </div>
+                      </AccordionContent>
+                    </AccordionItem>
+                  );
+                })}
+              </Accordion>
+            ) : (
+              <p className="rounded-lg border border-dashed p-4 text-center text-sm text-muted-foreground">
+                No closed audits match that date.
+              </p>
+            )}
           </div>
         )}
+      </section>
+      <section className="mt-6 rounded-2xl border bg-card p-6">
+        <div>
+          <h2 className="text-lg font-bold">Restaurant and Bar Sales Audit</h2>
+          <p className="mt-1 text-sm text-muted-foreground">
+            Close restaurant, room-service, and bar tenders separately from the room Night Audit.
+            Room charges and unsettled orders are excluded from these tender totals.
+          </p>
+        </div>
+        {restaurantSalesAuditQuery.error && (
+          <p role="alert" className="mt-4 text-sm text-destructive">
+            Could not load Restaurant and Bar audits. {restaurantSalesAuditQuery.error.message}
+          </p>
+        )}
+        {restaurantAuditCalculation.error && (
+          <p role="alert" className="mt-4 text-sm text-destructive">
+            {restaurantAuditCalculation.error}
+          </p>
+        )}
+        <div className="mt-4 flex flex-wrap items-end gap-3">
+          <div>
+            <Label htmlFor="restaurant-audit-date">Business date</Label>
+            <Input
+              id="restaurant-audit-date"
+              type="date"
+              max={auditDate}
+              value={restaurantAuditDate}
+              onChange={(event) => setRestaurantAuditDate(event.currentTarget.value)}
+            />
+          </div>
+          {restaurantAuditReport && (
+            <p className="rounded-full bg-emerald-100 px-3 py-1.5 text-xs font-semibold text-emerald-900">
+              Closed · {restaurantAuditReport.closed_at.slice(0, 16).replace("T", " ")}
+            </p>
+          )}
+        </div>
+        <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          {TENDER_CHANNELS.map((channel) => (
+            <div key={channel} className="rounded-xl border p-3">
+              <Label htmlFor={`restaurant-audit-actual-${channel}`}>Actual {channel}</Label>
+              <Input
+                id={`restaurant-audit-actual-${channel}`}
+                type="number"
+                min="0"
+                step="0.01"
+                value={restaurantAuditInputs[channel]}
+                disabled={
+                  savingRestaurantAudit ||
+                  (restaurantAuditReport !== undefined && !canEditClosedAudits)
+                }
+                onChange={(event) =>
+                  setRestaurantAuditInputs((current) => ({
+                    ...current,
+                    [channel]: event.currentTarget.value,
+                  }))
+                }
+              />
+              <p className="mt-2 text-xs text-muted-foreground">
+                Expected {money(restaurantAuditCalculation.expected[channel])}
+                {restaurantAuditVariance && (
+                  <span
+                    className={
+                      restaurantAuditVariance[channel] === 0 ? "" : "font-semibold text-amber-700"
+                    }
+                  >
+                    {" · "}Variance {money(restaurantAuditVariance[channel])}
+                  </span>
+                )}
+              </p>
+            </div>
+          ))}
+        </div>
+        <div className="mt-4 flex flex-wrap items-center gap-3">
+          <Button
+            disabled={
+              savingRestaurantAudit ||
+              restaurantSalesAuditQuery.isPending ||
+              !withinCloseWindow ||
+              !restaurantAuditDate ||
+              restaurantAuditDate > auditDate ||
+              !actualRestaurantAudit ||
+              !!restaurantAuditCalculation.error ||
+              (!!restaurantAuditReport && !canEditClosedAudits)
+            }
+            onClick={() => void saveRestaurantSalesAudit()}
+          >
+            {savingRestaurantAudit
+              ? "Saving audit…"
+              : restaurantAuditReport
+                ? canEditClosedAudits
+                  ? "Save adjusted totals"
+                  : "Closed audit · View only"
+                : "Close Restaurant and Bar Audit"}
+          </Button>
+          {!withinCloseWindow && (
+            <span className="text-xs text-muted-foreground">
+              Available from 10:00 AM, as with the room Night Audit.
+            </span>
+          )}
+        </div>
+        <div className="mt-6">
+          <div className="mb-3 grid gap-2">
+            <Label htmlFor="restaurant-audit-search">Find closed restaurant audit by date</Label>
+            <Input
+              id="restaurant-audit-search"
+              type="search"
+              placeholder="Search a date or year (YYYY-MM-DD)"
+              value={restaurantAuditSearch}
+              onChange={(event) => setRestaurantAuditSearch(event.currentTarget.value)}
+            />
+          </div>
+          {restaurantAuditWeeks.length ? (
+            <Accordion type="multiple" className="space-y-2">
+              {restaurantAuditWeeks.map(({ weekStart, reports: weekReports }) => {
+                const weekDays = archiveWeekDays(weekStart);
+                return (
+                  <AccordionItem
+                    key={weekStart}
+                    value={`restaurant-${weekStart}`}
+                    className="rounded-xl border px-4"
+                  >
+                    <AccordionTrigger className="text-left">
+                      Week folder · {weekStart} – {weekDays[6]}
+                    </AccordionTrigger>
+                    <AccordionContent>
+                      <div className="space-y-2">
+                        {weekDays.map((date) => {
+                          const report = weekReports.find((item) => item.audit_date === date);
+                          if (!report) {
+                            return (
+                              <div
+                                key={date}
+                                className="rounded-lg border border-dashed p-3 text-sm text-muted-foreground"
+                              >
+                                {date} · No closed restaurant audit
+                              </div>
+                            );
+                          }
+                          return (
+                            <article key={report.id} className="rounded-xl border p-4">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div>
+                                  <h3 className="font-semibold">{report.audit_date} · Closed</h3>
+                                  <p className="text-xs text-muted-foreground">
+                                    Closed by {report.closed_by} ·{" "}
+                                    {report.closed_at.slice(0, 16).replace("T", " ")}
+                                  </p>
+                                </div>
+                                {canEditClosedAudits && (
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="outline"
+                                    onClick={() => setRestaurantAuditDate(report.audit_date)}
+                                  >
+                                    Review / edit totals
+                                  </Button>
+                                )}
+                              </div>
+                              <div className="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+                                {TENDER_CHANNELS.map((channel) => (
+                                  <div key={channel} className="rounded-lg bg-muted/40 p-3 text-xs">
+                                    <p className="font-semibold">{channel}</p>
+                                    <p>Expected {money(report.expected[channel])}</p>
+                                    <p>Actual {money(report.actual[channel])}</p>
+                                    <p>Variance {money(report.variance[channel])}</p>
+                                  </div>
+                                ))}
+                              </div>
+                            </article>
+                          );
+                        })}
+                      </div>
+                    </AccordionContent>
+                  </AccordionItem>
+                );
+              })}
+            </Accordion>
+          ) : restaurantSalesAuditQuery.isPending ? (
+            <p className="text-sm text-muted-foreground">
+              Loading closed Restaurant and Bar audits…
+            </p>
+          ) : (
+            <p className="rounded-lg border border-dashed p-4 text-center text-sm text-muted-foreground">
+              No closed restaurant audits match that date.
+            </p>
+          )}
+        </div>
       </section>
       <NightAuditPaymentDialog
         reservation={paymentReservation}

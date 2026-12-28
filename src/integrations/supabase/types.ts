@@ -130,6 +130,56 @@ export type Database = {
         };
         Relationships: [];
       };
+      restaurant_sales_audits: {
+        Row: {
+          actual: { Cash: number; Mobile: number; Card: number; Bank: number };
+          audit_date: string;
+          closed_at: string;
+          closed_by: string;
+          expected: { Cash: number; Mobile: number; Card: number; Bank: number };
+          id: string;
+          property_code: string;
+          status: string;
+          updated_at: string | null;
+          updated_by: string | null;
+          variance: { Cash: number; Mobile: number; Card: number; Bank: number };
+        };
+        Insert: {
+          actual: { Cash: number; Mobile: number; Card: number; Bank: number };
+          audit_date: string;
+          closed_at?: string;
+          closed_by: string;
+          expected: { Cash: number; Mobile: number; Card: number; Bank: number };
+          id?: string;
+          property_code: string;
+          status?: string;
+          updated_at?: string | null;
+          updated_by?: string | null;
+          variance: { Cash: number; Mobile: number; Card: number; Bank: number };
+        };
+        Update: {
+          actual?: { Cash: number; Mobile: number; Card: number; Bank: number };
+          audit_date?: string;
+          closed_at?: string;
+          closed_by?: string;
+          expected?: { Cash: number; Mobile: number; Card: number; Bank: number };
+          id?: string;
+          property_code?: string;
+          status?: string;
+          updated_at?: string | null;
+          updated_by?: string | null;
+          variance?: { Cash: number; Mobile: number; Card: number; Bank: number };
+        };
+        Relationships: [
+          {
+            foreignKeyName: "restaurant_sales_audits_property_code_fkey";
+            columns: ["property_code"];
+            isOneToOne: false;
+            referencedRelation: "properties";
+            referencedColumns: ["code"];
+          },
+        ];
+      };
       night_audit_reminders: {
         Row: {
           business_date: string;
@@ -382,6 +432,7 @@ export type Database = {
           confirmed_by: string | null;
           created_at: string;
           day_index: number;
+          day_status: string;
           end_time: string;
           id: string;
           property_code: string;
@@ -395,6 +446,7 @@ export type Database = {
           confirmed_by?: string | null;
           created_at?: string;
           day_index: number;
+          day_status?: string;
           end_time: string;
           id?: string;
           property_code: string;
@@ -408,6 +460,7 @@ export type Database = {
           confirmed_by?: string | null;
           created_at?: string;
           day_index?: number;
+          day_status?: string;
           end_time?: string;
           id?: string;
           property_code?: string;

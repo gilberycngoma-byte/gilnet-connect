@@ -1,6 +1,6 @@
 {
   "name": "gilnet-gpm-app",
-  "version": "2.6.6",
+  "version": "2.6.7",
   "productName": "GILNET GPM CONNECT - Property Management System",
   "description": "GILNET GPM CONNECT - Property Management System",
   "author": {
@@ -71,7 +71,7 @@
     },
     "publish": {
       "provider": "generic",
-      "url": "https://qyawsbiipskhpstnemno.supabase.co/storage/v1/object/public/installers"
+      "url": "https://github.com/gilberycngoma-byte/gilnet-connect/releases/latest/download/"
     }
   },
   "overrides": {

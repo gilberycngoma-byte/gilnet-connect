@@ -247,7 +247,7 @@ const SIDEBAR: NavItem[] = [
     allow: "frontdesk",
     roles: ["Front Desk", "Admin", "property_admin"],
   },
-  { to: "/staff", label: "Staff Management", icon: Users, allow: "users" },
+  { to: "/staff", label: "Staff & PIN Management", icon: Users, allow: "users" },
   { to: "/attendance", label: "Staff Attendance", icon: CalendarCheck },
   { to: "/settings", label: "Settings", icon: Settings },
   { to: "/payment", label: "Payment", icon: CreditCard, allow: "billing" },
@@ -498,6 +498,7 @@ function AppShellContent({
             { to: "/bar", label: "Bar POS", icon: UtensilsCrossed, section: "F&B & Inventory" },
             { to: "/stock-check", label: "Stock Check", icon: Package, section: "F&B & Inventory" },
             { to: "/payments", label: "Payments", icon: CreditCard, section: "Finance & Audit" },
+            { to: "/payment", label: "Subscription", icon: CreditCard, section: "Finance & Audit" },
             { to: "/reports", label: "Reports", icon: BarChart3, section: "Finance & Audit" },
             {
               to: "/night-audit",
@@ -513,7 +514,7 @@ function AppShellContent({
             },
             {
               to: "/staff",
-              label: "Staff",
+              label: "Staff & PINs",
               icon: Users,
               section: "People, Security & Integrations",
             },
@@ -550,7 +551,7 @@ function AppShellContent({
               { to: "/dashboard", label: "Rooms", icon: BedDouble },
               { to: "/restaurant", label: "Bar / Restaurant", icon: UtensilsCrossed },
               { to: "/payment", label: "Payments", icon: CreditCard },
-              { to: "/staff", label: "Staff", icon: Users },
+              { to: "/staff", label: "Staff & PINs", icon: Users },
               { to: "/night-audit", label: "Close Day", icon: CreditCard },
               { to: "/settings", label: "Settings", icon: Settings },
             ]

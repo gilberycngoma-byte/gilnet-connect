@@ -136,8 +136,8 @@ export function FirstTimeGuide() {
           )}
           {isManager && (
             <li>
-              <strong>Staff Management, Attendance, and Reports:</strong> access team administration
-              and reporting tools allowed for managers.
+              <strong>Staff &amp; PIN Management, Attendance, and Reports:</strong> access team
+              administration and reporting tools allowed for managers.
             </li>
           )}
         </ul>

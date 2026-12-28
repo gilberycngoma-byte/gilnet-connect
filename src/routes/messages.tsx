@@ -15,6 +15,7 @@ import { AppShell } from "@/components/gpm/AppShell";
 import { timeAgo } from "@/lib/time";
 import { readFile } from "@/lib/notice-utils";
 import { VoicePlayer } from "@/components/gpm/VoicePlayer";
+import { ExpandableText } from "@/components/ui/expandable-text";
 import { Input } from "@/components/ui/input";
 import { markDeptRead, postMessage, postPrivateMessage } from "@/lib/actions";
 import { useSession } from "@/lib/auth";
@@ -544,11 +545,14 @@ function DepartmentChat({
                   <>
                     <VoicePlayer src={m.audio_url} duration={m.audio_duration} mine={me} />
                     {m.transcription && (
-                      <p className="text-xs italic opacity-90">“{m.transcription}”</p>
+                      <ExpandableText
+                        text={`“${m.transcription}”`}
+                        className="text-xs italic opacity-90"
+                      />
                     )}
                   </>
                 ) : (
-                  <p className="whitespace-pre-wrap">{m.message}</p>
+                  <ExpandableText text={m.message} />
                 )}
                 {m.image && <img src={m.image} alt="Shared" className="mt-1 max-h-48 rounded-xl" />}
                 <div className="mt-1 flex items-center gap-2 text-[10px] opacity-70">

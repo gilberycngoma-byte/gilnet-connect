@@ -125,16 +125,22 @@ export function buildSalesRows(
         r.guest_name.trim().length > 0,
     )
     .flatMap((r) => {
+      const isDayRest = r.rate_plan === "Day Rest";
       if (
         !isIsoDate(r.check_in_date) ||
         !isIsoDate(r.check_out_date) ||
-        r.check_out_date <= r.check_in_date
+        r.check_out_date < r.check_in_date ||
+        (r.check_out_date === r.check_in_date && !isDayRest) ||
+        (isDayRest && r.check_out_date !== r.check_in_date)
       ) {
         throw new Error(
           `Reservation ${r.id} has invalid stay dates and cannot be included in the report.`,
         );
       }
-      const nights = nightsInRange(r.check_in_date, r.check_out_date, from, to);
+      const nights =
+        isDayRest && r.check_in_date === r.check_out_date
+          ? Number(r.check_in_date >= from && r.check_in_date <= to)
+          : nightsInRange(r.check_in_date, r.check_out_date, from, to);
       if (!nights) return [];
 
       const room = rooms.find((x) => x.number === r.room_number);

@@ -52,6 +52,7 @@ logStartup("Main process loaded");
 process.on("exit", (code) => logStartup(`Process exiting with code ${code}`));
 
 const { autoUpdater } = require("electron-updater");
+const { checkForVercelUpdate, installVercelUpdate } = require("./desktop-updater.cjs");
 let mainWindow = null;
 let serviceKeyWindow = null;
 let floatingBubbleWindow = null;
@@ -277,33 +278,13 @@ ipcMain.handle("gilnet-check-for-updates", async (event) => {
   assertTrustedRenderer(event);
   if (!app.isPackaged)
     throw new Error("Installer updates are available in the installed desktop app.");
-  const result = await autoUpdater.checkForUpdates();
-  if (!result) throw new Error("The release server did not return update information.");
-  const notes = result.updateInfo.releaseNotes;
-  const releaseNotes =
-    typeof notes === "string"
-      ? notes
-      : Array.isArray(notes)
-        ? notes
-            .map((entry) => (typeof entry === "string" ? entry : entry.note))
-            .filter(Boolean)
-            .join("\n")
-        : "";
-  return {
-    available: result.isUpdateAvailable,
-    version: result.updateInfo.version,
-    releaseNotes,
-  };
+  return checkForVercelUpdate(autoUpdater, app.getVersion());
 });
 ipcMain.handle("gilnet-update", async (event) => {
   assertTrustedRenderer(event);
   if (!app.isPackaged)
     throw new Error("Installer updates are available in the installed desktop app.");
-  const result = await autoUpdater.checkForUpdates();
-  if (!result) throw new Error("The release server did not return update information.");
-  if (!result.isUpdateAvailable) throw new Error("There is no newer desktop update to install.");
-  await autoUpdater.downloadUpdate();
-  autoUpdater.quitAndInstall();
+  await installVercelUpdate(autoUpdater, app.getVersion());
 });
 ipcMain.handle("gilnet-save-supabase-service-role-key", async (event, value) => {
   assertServiceKeyWindow(event);

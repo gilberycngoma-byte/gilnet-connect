@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { PaymentPage } from "./payment";
 
 const mocks = vi.hoisted(() => ({
+  role: "Admin",
   fetchPropertySubscription: vi.fn(),
   selectPropertySubscriptionPlan: vi.fn(),
   updatePropertyBillingContact: vi.fn(),
@@ -16,7 +17,7 @@ vi.mock("@/integrations/supabase/client", () => ({ supabase: {} }));
 
 vi.mock("@/lib/auth", () => ({
   can: () => true,
-  useSession: () => ({ role: "Admin", property_code: "P001" }),
+  useSession: () => ({ role: mocks.role, property_code: "P001" }),
 }));
 
 vi.mock("@/lib/subscriptions", () => ({
@@ -50,6 +51,7 @@ const subscriptionData = {
 describe("property subscription checkout preview", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.role = "Admin";
     mocks.fetchPropertySubscription.mockResolvedValue(subscriptionData);
     mocks.selectPropertySubscriptionPlan.mockResolvedValue(undefined);
     mocks.updatePropertyBillingContact.mockResolvedValue(undefined);
@@ -102,5 +104,29 @@ describe("property subscription checkout preview", () => {
       expect(mocks.updatePropertyBillingContact).toHaveBeenCalledWith({}, null, "+260 977 000 000");
     });
     expect(await screen.findByText("Subscription billing contact saved.")).toBeInTheDocument();
+  });
+
+  it("lets the property_admin role view and select subscription plans", async () => {
+    mocks.role = "property_admin";
+    render(<PaymentPage />);
+
+    expect(await screen.findByLabelText("Billing email")).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole("button", { name: /Standard/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+
+    expect(await screen.findByRole("heading", { name: "Payment method" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+
+    await waitFor(() => {
+      expect(mocks.selectPropertySubscriptionPlan).toHaveBeenCalledWith({}, "plan-1");
+    });
+  });
+
+  it("keeps subscription plan selection unavailable to managers", async () => {
+    mocks.role = "Manager";
+    render(<PaymentPage />);
+
+    expect(await screen.findByText("Subscription status")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Standard/ })).not.toBeInTheDocument();
   });
 });

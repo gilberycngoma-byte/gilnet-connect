@@ -52,7 +52,7 @@ import {
   type VersionInfo,
 } from "@/lib/version";
 import { applyNativeBundleUpdate, fetchNativeBundleRelease } from "@/lib/native-app-updates";
-import { manageStaff } from "@/lib/staff.functions";
+import { generateTemporaryStaffPin, manageStaff, resetStaffPin } from "@/lib/staff.functions";
 import { isValidEmail } from "@/lib/auth-identifier";
 import { supabase } from "@/integrations/supabase/client";
 import { useQueryClient } from "@tanstack/react-query";
@@ -661,7 +661,7 @@ export function AccountPage({ title = "Account" }: { title?: string }) {
               onClick={() => setSwitchAccountOpen(true)}
             />
             {can(session?.role, "users") && (
-              <Row icon={Users} label="Manage Users" onClick={() => setUsersOpen(true)} />
+              <Row icon={Users} label="Staff & PINs" onClick={() => setUsersOpen(true)} />
             )}
             <Row icon={LogOut} label="Log Out" danger onClick={() => setConfirmOut(true)} />
           </section>
@@ -991,6 +991,7 @@ export function AccountPage({ title = "Account" }: { title?: string }) {
         onOpenChange={setUsersOpen}
         actorRole={session?.role}
         actorId={session?.token}
+        propertyCode={code}
       />
     </AppShell>
   );
@@ -1001,16 +1002,19 @@ function ManageUsers({
   onOpenChange,
   actorRole,
   actorId,
+  propertyCode,
 }: {
   open: boolean;
   onOpenChange: (o: boolean) => void;
   actorRole: Role | undefined;
   actorId: string | undefined;
+  propertyCode: string;
 }) {
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [loginIdentifier, setLoginIdentifier] = useState("");
   const [password, setPassword] = useState("");
+  const [pin, setPin] = useState("");
   const [role, setRole] = useState<StaffRole>("Front Desk");
   const [staff, setStaff] = useState<User[]>([]);
   const [error, setError] = useState("");
@@ -1019,6 +1023,7 @@ function ManageUsers({
   const isManagementRole = role === "Admin" || role === "Manager" || role === "Supervisor";
   const validCompanyEmail = isValidEmail(email);
   const validLoginEmail = isValidEmail(loginIdentifier);
+  const validPin = /^\d{6}$/.test(pin);
   const refresh = async () => {
     try {
       const result = await manageStaff({ data: { action: "list" } });
@@ -1042,18 +1047,20 @@ function ManageUsers({
           email,
           ...(isManagementRole ? { loginIdentifier } : {}),
           ...(isManagementRole ? { password } : {}),
+          ...(!isManagementRole ? { pin } : {}),
           role,
         },
       });
       setStatus(
         isManagementRole
           ? `Management account created. A six-digit confirmation email was requested for ${loginIdentifier}.`
-          : `Staff account created. An email with the property code and generated login password was requested for ${email}. They can change it under Account > Edit Profile > Change Password. Check Spam/Junk if it does not arrive.`,
+          : `Staff account created. Temporary PIN: ${pin}. Give property code ${propertyCode}, the staff member's name, and this PIN directly to them. They must choose a new PIN at first sign-in.`,
       );
       setName("");
       setEmail("");
       setLoginIdentifier("");
       setPassword("");
+      setPin("");
       await refresh();
     } catch (e) {
       setError((e as Error).message);
@@ -1071,11 +1078,23 @@ function ManageUsers({
       setError((e as Error).message);
     }
   };
+  const resetPin = async (member: User) => {
+    setError("");
+    setStatus("");
+    try {
+      const temporaryPin = await resetStaffPin(member.id);
+      setStatus(
+        `Temporary PIN for ${member.name}: ${temporaryPin}. Share it directly; they sign in with property code ${propertyCode} and their name, then choose a new PIN.`,
+      );
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="rounded-3xl">
         <DialogHeader>
-          <DialogTitle>Manage Staff</DialogTitle>
+          <DialogTitle>Staff & PIN Management</DialogTitle>
         </DialogHeader>
         <ul className="space-y-1">
           {staff.map((u) => (
@@ -1093,8 +1112,13 @@ function ManageUsers({
                 <span className="text-xs text-muted-foreground">{u.role}</span>
               </span>
               {!["Admin", "Manager", "Supervisor"].includes(u.role) && (
-                <Button size="sm" variant="outline" onClick={() => void sendPasswordReset(u)}>
-                  Send password reset link
+                <Button
+                  size="sm"
+                  variant="outline"
+                  aria-label={`Reset PIN for ${u.name}`}
+                  onClick={() => void resetPin(u)}
+                >
+                  Reset PIN
                 </Button>
               )}
               {actorRole === "Admin" &&
@@ -1160,8 +1184,9 @@ function ManageUsers({
           ))}
         </ul>
         <p className="text-xs text-muted-foreground">
-          Staff receive the property code and a secure password setup link at their sign-in email.
-          Admins, managers and supervisors use email and password.
+          Staff sign in with the property code, their name, and a temporary six-digit PIN. They must
+          choose a private PIN at first sign-in. Admins, managers, and supervisors use email and
+          password.
         </p>
         <form
           className="space-y-3"
@@ -1217,9 +1242,51 @@ function ManageUsers({
               minLength={8}
             />
           )}
+          {!isManagementRole && (
+            <div className="space-y-1">
+              <label
+                htmlFor="manage-users-temporary-pin"
+                className="text-xs font-medium text-muted-foreground"
+              >
+                Temporary six-digit PIN
+              </label>
+              <div className="flex gap-2">
+                <Input
+                  id="manage-users-temporary-pin"
+                  aria-label="Temporary six-digit PIN"
+                  type="password"
+                  inputMode="numeric"
+                  autoComplete="new-password"
+                  maxLength={6}
+                  pattern="[0-9]{6}"
+                  value={pin}
+                  onChange={(e) => setPin(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                  required
+                />
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setPin(generateTemporaryStaffPin())}
+                >
+                  Generate PIN
+                </Button>
+              </div>
+              <p className="text-xs text-muted-foreground">
+                Give the temporary PIN directly to the employee; they will replace it at first
+                sign-in.
+              </p>
+            </div>
+          )}
           <div className="space-y-1">
             <p className="text-xs font-medium text-muted-foreground">Permission role</p>
-            <Select value={role} onValueChange={(v) => setRole(v as StaffRole)}>
+            <Select
+              value={role}
+              onValueChange={(v) => {
+                const nextRole = v as StaffRole;
+                setRole(nextRole);
+                if (["Admin", "Manager", "Supervisor"].includes(nextRole)) setPin("");
+              }}
+            >
               <SelectTrigger aria-label="Permission role">
                 <SelectValue />
               </SelectTrigger>
@@ -1251,6 +1318,7 @@ function ManageUsers({
               busy ||
               !name.trim() ||
               !validCompanyEmail ||
+              (!isManagementRole && !validPin) ||
               (isManagementRole && !validLoginEmail) ||
               (isManagementRole && password.length < 8)
             }

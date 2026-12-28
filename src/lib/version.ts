@@ -3,7 +3,7 @@ import { APP_VERSION } from "../version.js";
 
 export const APP_NAME = "GILNET GPM CONNECT - Property Management System";
 export { APP_VERSION };
-export const BUILD_DATE = "2026-12-10";
+export const BUILD_DATE = "2026-12-28";
 export const MIN_SUPPORTED_VERSION = "2.0.0";
 export const SUPPORT_EMAIL = "support.gilnet.property.manager@gmail.com";
 declare const __GPM_BUILD_ID__: string;

@@ -23,6 +23,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { AppShell } from "@/components/gpm/AppShell";
+import { ExpandableText } from "@/components/ui/expandable-text";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -1046,7 +1047,7 @@ export function AdminHubPage() {
                           {" · "}
                           {formatDate(reply.created_at)}
                         </p>
-                        <p className="mt-2 whitespace-pre-wrap text-sm">{reply.body_text}</p>
+                        <ExpandableText text={reply.body_text} className="mt-2 text-sm" />
                       </article>
                     ))}
                   </div>
@@ -1322,7 +1323,7 @@ export function AdminHubPage() {
                 key={announcement.id}
                 className="rounded-2xl border border-brand-border bg-card p-5"
               >
-                <p className="font-semibold">{announcement.message}</p>
+                <ExpandableText text={announcement.message} className="font-semibold" />
                 <p className="mt-2 text-sm text-muted-foreground">
                   {announcement.property_code || "All properties"} ·{" "}
                   {announcement.active ? "Active" : "Inactive"}
