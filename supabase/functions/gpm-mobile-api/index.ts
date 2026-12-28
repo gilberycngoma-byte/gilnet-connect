@@ -1,4 +1,10 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
+import {
+  getStaffRolePermissionError,
+  isAssignableStaffRole,
+  isPermissionRole,
+} from "../../../src/lib/staff-role-permissions.ts";
+import type { Role, StaffRole } from "../../../src/lib/types.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -7,21 +13,6 @@ const corsHeaders = {
   "Content-Type": "application/json",
 };
 
-const roles = [
-  "Admin",
-  "Manager",
-  "Supervisor",
-  "Head of Department",
-  "Front Desk",
-  "Housekeeping",
-  "Maintenance",
-  "Restaurant",
-  "staff",
-  "property_admin",
-  "property_manager",
-  "super_admin",
-] as const;
-type StaffRole = (typeof roles)[number];
 type Action = "list" | "create" | "update" | "delete" | "reset_pin" | "send_password_reset";
 type StaffInput = {
   action: Action;
@@ -38,7 +29,7 @@ type StaffInput = {
 type Caller = {
   id: string;
   propertyCode: string;
-  role: StaffRole;
+  role: Role;
 };
 type AttendanceRow = {
   id: string;
@@ -109,11 +100,12 @@ const attendanceSelect =
 const shiftSelect =
   "id, shift_date, department, shift_pattern, reporting_time, shift_start, shift_end, grace_minutes";
 
-const departmentForRole: Record<StaffRole, string> = {
+const departmentForRole: Record<Role, string> = {
   Admin: "Admin",
   Manager: "Admin",
   Supervisor: "Admin",
   "Head of Department": "Admin",
+  "Front Desk Supervisor": "Front Office",
   property_admin: "Admin",
   property_manager: "Admin",
   super_admin: "Admin",
@@ -260,10 +252,10 @@ function parseStaffInput(value: unknown): StaffInput {
   input.pin = optionalString(value["pin"], "PIN");
   const role = value["role"];
   if (role !== undefined) {
-    if (typeof role !== "string" || !roles.includes(role as StaffRole)) {
+    if (!isAssignableStaffRole(role)) {
       throw apiError(400, "The permission role is invalid.");
     }
-    input.role = role as StaffRole;
+    input.role = role;
   }
   const department = optionalString(value["department"], "Department");
   if (department) input.department = department;
@@ -381,10 +373,10 @@ async function getCaller(
     .eq("user_id", authData.user.id)
     .maybeSingle();
   if (error) throw error;
-  if (!data || !roles.includes(data.role as StaffRole)) {
+  if (!data || !isPermissionRole(data.role)) {
     throw apiError(403, "This account is not assigned to a property.");
   }
-  return { id: authData.user.id, propertyCode: data.property_code, role: data.role as StaffRole };
+  return { id: authData.user.id, propertyCode: data.property_code, role: data.role };
 }
 
 function requireManager(caller: Caller) {
@@ -1076,9 +1068,12 @@ async function manageStaff(
   input: StaffInput,
 ) {
   requireManager(caller);
-  if (input.role === "Admin" && caller.role !== "Admin") {
-    throw apiError(403, "Only an administrator can assign the Admin role.");
-  }
+  const rolePermissionError = getStaffRolePermissionError({
+    callerRole: caller.role,
+    action: input.action,
+    assignedRole: input.role,
+  });
+  if (rolePermissionError) throw apiError(403, rolePermissionError);
   if (input.action === "update" && input.password) {
     throw apiError(400, "Management passwords must be reset with the email confirmation code.");
   }
@@ -1212,6 +1207,13 @@ async function manageStaff(
     if (target.data.role === "Admin") {
       throw apiError(400, "Administrator accounts cannot be removed or demoted here.");
     }
+    const targetRolePermissionError = getStaffRolePermissionError({
+      callerRole: caller.role,
+      action: input.action,
+      assignedRole: input.role,
+      currentRole: target.data.role,
+    });
+    if (targetRolePermissionError) throw apiError(403, targetRolePermissionError);
     if (input.action === "update" && input.role) {
       const wasManagement = ["Admin", "Manager", "Supervisor"].includes(target.data.role);
       const becomesManagement = ["Admin", "Manager", "Supervisor"].includes(input.role);

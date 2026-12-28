@@ -28,6 +28,12 @@ import {
   saveWorkShift,
 } from "@/lib/attendance.functions";
 import { manageStaff, resetStaffPin } from "@/lib/staff.functions";
+import { STAFF_ROLES } from "@/lib/types";
+import {
+  getStaffRolePermissionError,
+  isAssignableStaffRole,
+  isPermissionRole,
+} from "@/lib/staff-role-permissions";
 
 beforeEach(() => {
   invoke.mockReset();
@@ -39,6 +45,39 @@ beforeEach(() => {
 });
 
 describe("GILNET mobile API errors", () => {
+  it("accepts every staff role defined by the app as a valid permission role", () => {
+    expect(STAFF_ROLES.every(isAssignableStaffRole)).toBe(true);
+    expect(isPermissionRole("unknown-role")).toBe(false);
+    expect(isPermissionRole("super_admin")).toBe(true);
+    expect(isAssignableStaffRole("super_admin")).toBe(false);
+    expect(isAssignableStaffRole("property_admin")).toBe(false);
+  });
+
+  it("limits assigning or changing the Front Desk Supervisor role to admins", () => {
+    expect(
+      getStaffRolePermissionError({
+        callerRole: "Manager",
+        action: "create",
+        assignedRole: "Front Desk Supervisor",
+      }),
+    ).toBe("Only an administrator can assign the Front Desk Supervisor role.");
+    expect(
+      getStaffRolePermissionError({
+        callerRole: "Manager",
+        action: "update",
+        currentRole: "Front Desk Supervisor",
+        assignedRole: "Front Desk",
+      }),
+    ).toBe("Only an administrator can change the Front Desk Supervisor assignment.");
+    expect(
+      getStaffRolePermissionError({
+        callerRole: "Admin",
+        action: "delete",
+        currentRole: "Front Desk Supervisor",
+      }),
+    ).toBeUndefined();
+  });
+
   it("surfaces the Supabase gateway message when the Edge Function is unavailable", async () => {
     invoke.mockResolvedValue({
       data: null,

@@ -1,6 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { deptForRole, STAFF_ROLES, type StaffDepartment, type StaffRole } from "@/lib/types";
+import { getStaffRolePermissionError } from "@/lib/staff-role-permissions";
 import { parseAuthIdentifier } from "@/lib/auth-identifier";
 import { isMissingStaffMembersTable, recipientsFromProfiles } from "@/lib/staffRecipients";
 import { invokeGpmMobileApi, usesGpmMobileApi } from "@/lib/gpmMobileApi";
@@ -87,12 +88,12 @@ const manageStaffServer = createServerFn({ method: "POST" })
     if (error || !["Admin", "Manager", "Supervisor"].includes(caller?.role ?? "")) {
       throw new Error("Only an administrator, manager or supervisor can manage staff.");
     }
-    if (data.role === "Admin" && caller.role !== "Admin") {
-      throw new Error("Only an administrator can assign the Admin role.");
-    }
-    if (data.role === "Front Desk Supervisor" && caller.role !== "Admin") {
-      throw new Error("Only an administrator can assign the Front Desk Supervisor role.");
-    }
+    const rolePermissionError = getStaffRolePermissionError({
+      callerRole: caller.role,
+      action: data.action,
+      assignedRole: data.role,
+    });
+    if (rolePermissionError) throw new Error(rolePermissionError);
     if (data.action === "update" && data.password) {
       throw new Error("Management passwords must be reset with the email confirmation code.");
     }
@@ -230,15 +231,15 @@ const manageStaffServer = createServerFn({ method: "POST" })
         .single();
       if (target.data?.property_code !== caller.property_code)
         throw new Error("Staff account not found.");
-      if (
-        target.data.role === "Front Desk Supervisor" &&
-        caller.role !== "Admin" &&
-        (data.action === "delete" || !!data.role)
-      ) {
-        throw new Error("Only an administrator can change the Front Desk Supervisor assignment.");
-      }
       if (target.data.role === "Admin")
         throw new Error("Administrator accounts cannot be removed or demoted here.");
+      const targetRolePermissionError = getStaffRolePermissionError({
+        callerRole: caller.role,
+        action: data.action,
+        assignedRole: data.role,
+        currentRole: target.data.role,
+      });
+      if (targetRolePermissionError) throw new Error(targetRolePermissionError);
       if (data.action === "update" && data.role) {
         const wasManagement = ["Admin", "Manager", "Supervisor"].includes(target.data.role);
         const becomesManagement = ["Admin", "Manager", "Supervisor"].includes(data.role);
